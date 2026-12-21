@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Senior Pomidor</title>
+<link rel="stylesheet" href="vendor/katex/katex.min.css">
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="app.css">
+<script src="vendor/marked.min.js"></script>
+<script src="vendor/katex/katex.min.js"></script>
+<script src="vendor/highlight.min.js"></script>
+</head>
+<body>
+<div id="win" class="window">
+  <header id="head" class="drag">
+    <button class="ib" id="bMenu" data-ic="menu" aria-label="Все чаты" data-tip="Все чаты"></button>
+    <button id="shield" class="ok" data-ic="eyeoff" aria-label="Невидимо для показа и записи экрана" data-tip="Невидимо для показа и записи экрана"></button>
+    <div id="mid">
+      <div class="seg" id="tabs"><button data-tab="ask" aria-pressed="true">Спросить</button><button data-tab="listen" aria-pressed="false">Слушать</button></div>
+      <button id="pill"><span class="dot"></span><span id="pillTxt"></span><kbd id="pillKey"></kbd></button>
+    </div>
+    <button class="ib" id="bGear" data-ic="sliders" aria-label="Настройки" data-tip="Настройки"></button>
+    <button class="ib" id="bCompact" aria-label="Свернуть до шапки" data-tip="Свернуть до шапки"></button>
+    <button class="ib" id="bHide" data-ic="minus" aria-label="Спрятать окно" data-tip="Спрятать окно"></button>
+  </header>
+
+  <main id="body">
+    <div id="clickBadge" hidden></div>
+    <section id="viewAsk" class="view">
+      <div class="feed scroll" id="feedAsk" tabindex="-1"></div>
+    </section>
+    <section id="viewListen" class="view" hidden>
+      <div id="lstate"><span class="dot"></span><span id="lstateTxt"></span><canvas id="wave" width="240" height="36"></canvas><span id="recT"></span></div>
+      <div class="feed scroll" id="feedListen" tabindex="-1"></div>
+    </section>
+    <button id="down" class="ib" data-ic="arrowdown" aria-label="К последнему ответу" data-tip="К последнему ответу"></button>
+
+    <footer id="foot">
+      <div id="status"><span class="dot"></span><span id="statusTxt"></span><span id="heard"></span></div>
+      <div id="chips"></div>
+      <div id="ask">
+        <input id="inp" type="text" autocomplete="off" spellcheck="false" aria-label="Вопрос" placeholder="Спроси что угодно">
+        <div class="bar">
+          <button id="model" data-tip="Кто отвечает. Щёлкни, чтобы сменить"><span id="modelTxt"></span></button>
+          <button class="ib" id="bMat" data-ic="clip" aria-label="Прикрепить файл" data-tip="Прикрепить файл"></button>
+          <button class="ib" id="bShot" data-ic="camera" aria-label="Добавить снимок экрана"></button>
+          <button class="ib" id="bMic" data-ic="mic" aria-label="Сказать голосом"></button>
+          <button class="ib" id="send" aria-label="Отправить"></button>
+        </div>
+      </div>
+      <div id="lbar"><button id="bPause" class="btn"></button><button id="bListen" class="btn pri"></button></div>
+    </footer>
+  </main>
+
+  <div id="scrim"></div>
+  <nav id="chats" aria-label="Все чаты">
+    <div class="top"><button class="ib" id="bNew" data-ic="plus" aria-label="Новый чат" data-tip="Новый чат"></button>
+      <input id="find" type="text" autocomplete="off" spellcheck="false" aria-label="Поиск в чатах" placeholder="Поиск в чатах"></div>
+    <div id="chatList" class="scroll"></div>
+    <div class="end"><button id="bHelp" data-ic="book"><span>Справка</span></button><button id="bQuit" data-ic="power"><span>Выйти</span></button></div>
+  </nav>
+
+  <div id="panel"><div id="panelBody" class="scroll"></div></div>
+  <div id="hideHint"><div class="box"><div class="row"><kbd id="hhKey"></kbd><div><h1>Окно сейчас спрячется</h1><p id="hhTxt"></p></div></div>
+    <button class="btn pri" id="hhOk">Понятно</button></div></div>
+  <div id="zoom"><img id="zoomImg" alt=""></div>
+  <div class="rz" data-e="l"></div><div class="rz" data-e="r"></div><div class="rz" data-e="b"></div><div class="rz" data-e="bl"></div><div class="rz" data-e="br"></div>
+</div>
+<script src="base.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

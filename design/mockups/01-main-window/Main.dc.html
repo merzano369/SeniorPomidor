@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Головне вікно</title>
+<link rel="stylesheet" href="./vendor/google-fonts/fonts.css">
+<script src="./vendor/open-from-disk.js" data-key="157cd38b-fce7-4754-b480-6e31fac00568" data-page="Main.dc.html" onerror="if(location.protocol==='file:')document.addEventListener('DOMContentLoaded',function(){document.body.textContent='This page needs the files beside it. Extract the whole .zip file first, then open the page from the extracted folder.'})"></script>
+<script src="./vendor/react.js"></script>
+<script src="./vendor/react-dom.js"></script>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&amp;family=Onest:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0}
+::placeholder{color:#c3c8d0;opacity:1}
+button,input{font:inherit}
+button{cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #a9cdfb;outline-offset:2px}
+a{color:#f3f4f6}a:hover{color:#ffffff}
+</style>
+</helmet>
+<div style="width: 1000px; height: 780px; box-sizing: border-box; position: relative; overflow: hidden; background: #8d96a3; font-family: Onest, system-ui, sans-serif; color: #f3f4f6">
+<div aria-hidden="true" style="position: absolute; left: 56px; top: 56px; width: 720px; height: 668px; border-radius: 15px; background: #e9ebee; padding: 56px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="width: 300px; height: 26px; border-radius: 5px; background: #a9b0ba"></div>
+<div style="width: 560px; height: 12px; border-radius: 4px; background: #c6cbd2"></div>
+<div style="width: 600px; height: 12px; border-radius: 4px; background: #c6cbd2"></div>
+<div style="width: 480px; height: 12px; border-radius: 4px; background: #c6cbd2"></div>
+<div style="width: 608px; height: 210px; border-radius: 8px; background: #cfd4da"></div>
+<div style="width: 590px; height: 12px; border-radius: 4px; background: #c6cbd2"></div>
+<div style="width: 540px; height: 12px; border-radius: 4px; background: #c6cbd2"></div>
+<div style="width: 600px; height: 12px; border-radius: 4px; background: #c6cbd2"></div>
+<div style="width: 360px; height: 12px; border-radius: 4px; background: #c6cbd2"></div>
+</div>
+
+<div style="position: absolute; right: 48px; top: 36px; width: 480px; height: {{winH}}; box-sizing: border-box; border-radius: 28px; background: {{winBg}}; box-shadow: 0 24px 60px rgba(20,24,32,0.35); display: flex; flex-direction: column; overflow: hidden">
+
+<div style="display: flex; align-items: center; gap: 8px; padding: {{headPad}}; cursor: grab">
+<button onClick="{{toggleMenu}}" aria-label="Усі чати" aria-expanded="{{menuOpen}}" style="width: 44px; height: 44px; border: 0; border-radius: 15px; background: {{menuBtnBg}}; color: #e3e6ea; display: grid; place-items: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 6h14M3 10h14M3 14h9"></path></svg></button>
+<span role="img" aria-label="Невидиме для показу й запису екрана" title="Невидиме для показу й запису екрана" style="width: 28px; height: 44px; flex-shrink: 0; color: #cfd3d9; display: grid; place-items: center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l14 14M8.300 5.200A7.800 7.800 0 0 1 10 5c4.500 0 7 5 7 5a12.600 12.600 0 0 1-2.100 2.800M5.600 6.600C3.900 7.900 3 10 3 10s2.500 5 7 5a7 7 0 0 0 3.300-.8"></path></svg></span>
+<div style="flex: 1; min-width: 0; display: flex; justify-content: center">
+<sc-if value="{{expanded}}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; gap: 2px; padding: 3px; border-radius: 20px; background: rgba(15,17,20,0.45)">
+<sc-for list="{{tabs}}" as="t" hint-placeholder-count="2">
+<button onClick="{{t.pick}}" aria-pressed="{{t.on}}" style="height: 40px; padding: 0 16px; border: 0; border-radius: 17px; font-size: 15px; font-weight: 500; background: {{t.bg}}; color: {{t.fg}}">{{t.label}}</button>
+</sc-for>
+</div>
+</sc-if>
+<sc-if value="{{collapsed}}" hint-placeholder-val="{{ false }}">
+<button onClick="{{fold}}" style="height: 44px; max-width: 100%; padding: 0 14px; border: 0; border-radius: 17px; background: rgba(15,17,20,0.45); color: #f3f4f6; font-size: 14px; font-weight: 500; display: flex; align-items: center; gap: 8px; white-space: nowrap"><span aria-hidden="true" style="width: 10px; height: 10px; flex-shrink: 0; border-radius: 5px; background: {{statusDot}}"></span><span>{{statusLabel}}</span><sc-if value="{{showKey}}" hint-placeholder-val="{{ false }}"><kbd style="padding: 2px 7px; border-radius: 7px; background: rgba(255,255,255,0.14); font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #e3e6ea">F7 підказка</kbd></sc-if></button>
+</sc-if>
+</div>
+<a href="Settings.dc.html" aria-label="Налаштування" style="width: 44px; height: 44px; border-radius: 15px; color: #e3e6ea; display: grid; place-items: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 6h7M14 6h3M3 14h3M10 14h7"></path><circle cx="12" cy="6" r="2"></circle><circle cx="8" cy="14" r="2"></circle></svg></a>
+<button onClick="{{fold}}" aria-label="{{foldAria}}" aria-expanded="{{expanded}}" style="width: 44px; height: 44px; border: 0; border-radius: 15px; background: transparent; color: #e3e6ea; display: grid; place-items: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="{{foldPath}}"></path></svg></button>
+<a href="Hidden.dc.html" aria-label="Сховати вікно" style="width: 44px; height: 44px; border-radius: 15px; color: #e3e6ea; display: grid; place-items: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 10h12"></path></svg></a>
+</div>
+
+
+
+<sc-if value="{{isAsk}}" hint-placeholder-val="{{ true }}">
+<div style="flex: 1; min-height: 0; overflow-y: auto; padding: 12px 20px 16px; display: flex; flex-direction: column; gap: 16px">
+<div style="align-self: flex-end; max-width: 340px; padding: 10px 16px; border-radius: 24px; background: rgba(255,255,255,0.14); font-size: 15px; line-height: 22px">Як перевірити дужки в рядку через стек?</div>
+<div style="font-size: 15px; line-height: 23px">Клади кожну відкриту дужку в стек. Коли трапляється закрита, забирай верхню й порівнюй. Якщо пара не збіглася або стек не порожній у кінці, рядок неправильний.</div>
+<div style="flex-shrink: 0; border-radius: 20px; background: #1b1d21; overflow: hidden">
+<div style="display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 0 16px; font-size: 13px; color: #b9bfc8"><span>C#</span><button onClick="{{copy}}" style="height: 44px; padding: 0 12px; border: 0; border-radius: 15px; background: transparent; color: #e3e6ea; font-size: 13px; font-weight: 500">{{copyLabel}}</button></div>
+<pre style="margin: 0; padding: 2px 16px 8px; overflow-x: auto; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 20px; color: #e6e9ee">bool IsBalanced(string s)
+{
+    var stack = new Stack&lt;char&gt;();
+    foreach (char c in s)
+    {
+        if (c is '(' or '[')
+            stack.Push(c);
+        else if (c is ')' or ']')
+        {
+            if (stack.Count == 0) return false;</pre>
+<sc-if value="{{open}}" hint-placeholder-val="{{ false }}">
+<pre style="margin: 0; padding: 0 16px 8px; margin-top: -8px; overflow-x: auto; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 20px; color: #e6e9ee">            char o = stack.Pop();
+            if (c == ')' &amp;&amp; o != '(') return false;
+            if (c == ']' &amp;&amp; o != '[') return false;
+        }
+    }
+    return stack.Count == 0;
+}</pre>
+</sc-if>
+<button onClick="{{toggle}}" aria-expanded="{{open}}" style="width: 100%; height: 44px; border: 0; border-top: 1px solid rgba(255,255,255,0.1); background: transparent; color: #e3e6ea; font-size: 13px; font-weight: 500">{{moreLabel}}</button>
+</div>
+</div>
+<div style="padding: 0 14px 14px">
+<div style="border-radius: 24px; background: rgba(15,17,20,0.5); padding: 6px 8px 8px 16px">
+<label for="ask" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)">Запитання</label>
+<input id="ask" type="text" placeholder="Запитай що завгодно" style="width: 100%; box-sizing: border-box; height: 44px; border: 0; background: transparent; color: #f3f4f6; font-size: 15px">
+<div style="display: flex; align-items: center; gap: 4px">
+<a href="Settings.dc.html" style="flex: 1; font-size: 13px; color: #cfd3d9; text-decoration: none">Claude Sonnet</a>
+<button aria-label="Прикріпити файл" style="width: 44px; height: 44px; border: 0; border-radius: 15px; background: transparent; color: #e3e6ea; display: grid; place-items: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15.500 9.500l-5.800 5.800a3.500 3.500 0 0 1-5-5l6.100-6.100a2.300 2.300 0 0 1 3.300 3.300L8.100 13.500a1.100 1.100 0 0 1-1.600-1.600L12 6.400"></path></svg></button>
+<button aria-label="Додати знімок екрана" style="width: 44px; height: 44px; border: 0; border-radius: 15px; background: transparent; color: #e3e6ea; display: grid; place-items: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.500A1.500 1.500 0 0 1 4.500 6h2l1.500-2h4l1.500 2h2A1.500 1.500 0 0 1 17 7.500v7a1.500 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 3 14.500z"></path><circle cx="10" cy="11" r="3"></circle></svg></button>
+<button aria-label="Сказати голосом" style="width: 44px; height: 44px; border: 0; border-radius: 15px; background: transparent; color: #e3e6ea; display: grid; place-items: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="7.500" y="2.500" width="5" height="9" rx="2.500"></rect><path d="M4.500 9.500a5.500 5.500 0 0 0 11 0M10 15v2.500"></path></svg></button>
+<button aria-label="Надіслати" style="width: 44px; height: 44px; border: 0; border-radius: 20px; background: #a9cdfb; color: #14202f; display: grid; place-items: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.900" stroke-linecap="round" stroke-linejoin="round"><path d="M10 16V4M5 9l5-5 5 5"></path></svg></button>
+</div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{isListen}}" hint-placeholder-val="{{ false }}">
+<div style="flex: 1; min-height: 0; overflow-y: auto; padding: 12px 20px 16px; display: flex; flex-direction: column; gap: 18px">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 14px; color: #e3e6ea"><span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 5px; background: {{dot}}"></span><span>{{listenLabel}}</span></div>
+<div style="display: flex; flex-direction: column; gap: 10px; font-size: 15px; line-height: 23px; color: #d3d7dd">
+<div>Черга працює за принципом «першим прийшов, першим вийшов».</div>
+<div>А стек навпаки: останній елемент виходить першим.</div>
+<div style="color: #ffffff; font-weight: 500">Де в житті ми бачимо стек?</div>
+</div>
+<div style="padding: 16px; border-radius: 20px; background: rgba(15,17,20,0.5); display: flex; flex-direction: column; gap: 6px">
+<div style="font-size: 13px; color: #cfd3d9">Підказка</div>
+<div style="font-size: 15px; line-height: 23px">Стос тарілок: береш ту, яку поклали останньою. Так само працює скасування дії в редакторі.</div>
+</div>
+</div>
+<div style="display: flex; gap: 10px; padding: 0 14px 14px">
+<button onClick="{{pause}}" style="height: 52px; padding: 0 22px; border: 0; border-radius: 20px; background: rgba(255,255,255,0.14); color: #f3f4f6; font-size: 15px; font-weight: 500">{{pauseLabel}}</button>
+<button style="flex: 1; height: 52px; border: 0; border-radius: 20px; background: #a9cdfb; color: #14202f; font-size: 15px; font-weight: 600">Підказати зараз, F7</button>
+</div>
+</sc-if>
+
+<sc-if value="{{menuOpen}}" hint-placeholder-val="{{ false }}">
+<button onClick="{{closeMenu}}" aria-label="Закрити меню" style="position: absolute; left: 0; right: 0; top: 0; bottom: 0; border: 0; padding: 0; background: rgba(15,17,20,0.4); cursor: default"></button>
+<nav aria-label="Усі чати" style="position: absolute; left: 10px; top: 64px; bottom: 10px; width: 300px; box-sizing: border-box; padding: 12px; background: rgba(38,41,46,0.98); border-radius: 24px; box-shadow: 0 18px 44px rgba(20,24,32,0.45); display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; gap: 8px; flex-shrink: 0">
+<button onClick="{{newChat}}" aria-label="Новий чат" title="Новий чат" style="width: 44px; height: 44px; flex-shrink: 0; padding: 0; border: 0; border-radius: 17px; background: rgba(255,255,255,0.14); color: #f3f4f6; display: grid; place-items: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M10 4v12M4 10h12"></path></svg></button>
+<label for="find" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)">Пошук у чатах</label>
+<input id="find" type="text" placeholder="Пошук у чатах" value="{{q}}" onInput="{{setQ}}" style="flex: 1; min-width: 0; height: 44px; box-sizing: border-box; padding: 0 14px; border: 0; border-radius: 17px; background: rgba(15,17,20,0.5); color: #f3f4f6; font-size: 15px">
+</div>
+<div style="flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px">
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="8">
+<sc-if value="{{r.head}}" hint-placeholder-val="{{ false }}"><div style="padding: 12px 14px 4px; font-size: 13px; color: #cfd3d9">{{r.label}}</div></sc-if>
+<sc-if value="{{r.isChat}}" hint-placeholder-val="{{ true }}"><button onClick="{{r.pick}}" aria-current="{{r.current}}" style="min-height: 52px; flex-shrink: 0; padding: 7px 14px; border: 0; border-radius: 15px; text-align: left; background: {{r.bg}}; color: #f3f4f6; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; line-height: 21px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{r.title}}</span><span style="font-size: 12px; line-height: 17px; color: #cfd3d9">{{r.meta}}</span></button></sc-if>
+</sc-for>
+<sc-if value="{{noResults}}" hint-placeholder-val="{{ false }}"><div style="padding: 16px 14px; font-size: 14px; color: #cfd3d9">Нічого не знайдено</div></sc-if>
+</div>
+</nav>
+</sc-if>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"opacity":{"editor":"range","min":60,"max":100,"step":1,"unit":"%","default":84},"$preview":{"width":1000,"height":780}}'>
+class Component extends DCLogic {
+constructor(props) {
+super(props);
+this.state = { tab: 'ask', open: false, paused: false, copied: false, collapsed: false, menu: false, chat: 'c1', q: '' };
+}
+renderVals() {
+const s = this.state;
+const tab = (id, label) => ({
+label, on: s.tab === id,
+bg: s.tab === id ? 'rgba(255,255,255,0.18)' : 'transparent',
+fg: s.tab === id ? '#ffffff' : '#d3d7dd',
+pick: () => this.setState({ tab: id })
+});
+const chats = [
+{ id: 'c1', title: 'Перевірка дужок через стек', mode: 'Запитати', time: '14:32', group: 'Сьогодні' },
+{ id: 'c2', title: 'Лекція: черга і стек', mode: 'Слухати', time: '13:05', group: 'Сьогодні' },
+{ id: 'c3', title: 'Сортування злиттям', mode: 'Запитати', time: '18:40', group: 'Вчора' },
+{ id: 'c4', title: 'Пояснення рекурсії на прикладах', mode: 'Запитати', time: '11:12', group: 'Вчора' },
+{ id: 'c5', title: 'Семінар із баз даних', mode: 'Слухати', time: '17 грудня', group: 'Раніше' },
+{ id: 'c6', title: 'Як працює хеш-таблиця', mode: 'Запитати', time: '15 грудня', group: 'Раніше' }
+];
+const q = (s.q || '').trim().toLowerCase();
+const found = chats.filter((c) => !q || c.title.toLowerCase().includes(q));
+const rows = [];
+let g = '';
+found.forEach((c) => {
+if (c.group !== g) { g = c.group; rows.push({ head: true, isChat: false, label: g }); }
+rows.push({ head: false, isChat: true, title: c.title, meta: c.mode + ' · ' + c.time, current: s.chat === c.id ? 'page' : 'false', bg: s.chat === c.id ? 'rgba(255,255,255,0.16)' : 'transparent', pick: () => this.setState({ chat: c.id, menu: false }) });
+});
+const menuOpen = s.menu && !s.collapsed;
+return {
+menuOpen, rows, noResults: found.length === 0, q: s.q,
+menuBtnBg: menuOpen ? 'rgba(255,255,255,0.16)' : 'transparent',
+toggleMenu: () => this.setState({ menu: !menuOpen, collapsed: false }),
+closeMenu: () => this.setState({ menu: false }),
+newChat: () => this.setState({ menu: false, q: '' }),
+setQ: (e) => this.setState({ q: e.target.value }),
+winBg: 'rgba(48,51,57,' + (this.props.opacity ?? 84) / 100 + ')',
+tabs: [tab('ask', 'Запитати'), tab('listen', 'Слухати')],
+isAsk: s.tab === 'ask' && !s.collapsed,
+isListen: s.tab === 'listen' && !s.collapsed,
+collapsed: s.collapsed, expanded: !s.collapsed,
+fold: () => this.setState({ collapsed: !s.collapsed }),
+foldAria: s.collapsed ? 'Розгорнути вікно' : 'Згорнути до шапки',
+foldPath: s.collapsed ? 'M5 8l5 5 5-5' : 'M5 12l5-5 5 5',
+winH: s.collapsed ? 'auto' : '708px',
+headPad: s.collapsed ? '10px 12px' : '12px 12px 8px',
+statusLabel: s.tab === 'ask' ? 'Запитати' : (s.paused ? 'Слухання на паузі' : 'Слухаю'),
+statusDot: s.tab === 'ask' ? '#aab0b9' : (s.paused ? '#aab0b9' : '#a9cdfb'),
+showKey: s.tab === 'listen' && !s.paused,
+open: s.open,
+toggle: () => this.setState({ open: !s.open }),
+moreLabel: s.open ? 'Згорнути код' : 'Показати ще 7 рядків',
+copy: () => this.setState({ copied: true }),
+copyLabel: s.copied ? 'Скопійовано' : 'Копіювати',
+pause: () => this.setState({ paused: !s.paused }),
+pauseLabel: s.paused ? 'Продовжити' : 'Пауза',
+listenLabel: s.paused ? 'Призупинено' : 'Слухаю звук комп’ютера',
+dot: s.paused ? '#aab0b9' : '#a9cdfb'
+};
+}
+}
+</script>
+</body>
+</html>

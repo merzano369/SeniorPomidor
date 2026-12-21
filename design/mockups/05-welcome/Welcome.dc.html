@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Привітання</title>
+<link rel="stylesheet" href="./vendor/google-fonts/fonts.css">
+<script src="./vendor/open-from-disk.js" data-key="027d1b3e-f1b6-42cd-9cec-08863141ec57" data-page="Welcome.dc.html" onerror="if(location.protocol==='file:')document.addEventListener('DOMContentLoaded',function(){document.body.textContent='This page needs the files beside it. Extract the whole .zip file first, then open the page from the extracted folder.'})"></script>
+<script src="./vendor/react.js"></script>
+<script src="./vendor/react-dom.js"></script>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&amp;family=Onest:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0}
+button{font:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:2px solid #a9cdfb;outline-offset:2px}
+a{color:#f3f4f6}a:hover{color:#ffffff}
+</style>
+</helmet>
+<div style="width: 1000px; height: 700px; box-sizing: border-box; background: #8d96a3; font-family: Onest, system-ui, sans-serif; color: #f3f4f6; display: grid; place-items: center">
+<div style="width: 680px; height: 600px; box-sizing: border-box; border-radius: 30px; background: rgba(48,51,57,0.94); box-shadow: 0 24px 60px rgba(20,24,32,0.35); padding: 24px 32px 28px; display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; justify-content: space-between"><span style="font-size: 14px; color: #d6dae0">Крок {{num}} з 3</span><a href="Main.dc.html" style="min-height: 44px; display: flex; align-items: center; padding: 0 8px; font-size: 14px; font-weight: 500; text-decoration: none">Пропустити</a></div>
+<h1 style="margin: 8px 0 8px; font-size: 28px; line-height: 36px; font-weight: 600">{{title}}</h1>
+<p style="margin: 0; font-size: 16px; line-height: 25px; color: #e3e6ea">{{text}}</p>
+
+<div style="flex: 1; min-height: 0; margin: 22px 0; border-radius: 22px; background: rgba(15,17,20,0.4); display: flex; align-items: center; justify-content: center; padding: 20px">
+<sc-if value="{{s1}}" hint-placeholder-val="{{ true }}">
+<div style="width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px">
+<div style="padding: 20px; border-radius: 20px; background: rgba(255,255,255,0.1); display: flex; flex-direction: column; gap: 10px"><div style="font-size: 17px; font-weight: 600">Запитати</div><div style="font-size: 15px; line-height: 23px; color: #e3e6ea">Пишеш запитання або додаєш знімок екрана, як у звичайному чаті.</div></div>
+<div style="padding: 20px; border-radius: 20px; background: rgba(255,255,255,0.1); display: flex; flex-direction: column; gap: 10px"><div style="font-size: 17px; font-weight: 600">Слухати</div><div style="font-size: 15px; line-height: 23px; color: #e3e6ea">Помічник слухає лекцію чи відео та пояснює незрозуміле.</div></div>
+</div>
+</sc-if>
+<sc-if value="{{s2}}" hint-placeholder-val="{{ false }}">
+<div style="width: 100%; display: flex; flex-direction: column; align-items: center; gap: 26px">
+<div style="display: flex; gap: 14px"><sc-for list="{{keys}}" as="k" hint-placeholder-count="3"><button onClick="{{k.pick}}" aria-pressed="{{k.on}}" style="width: 92px; height: 76px; border: 0; border-radius: 20px; font-family: 'JetBrains Mono', monospace; font-size: 20px; background: {{k.bg}}; color: {{k.fg}}; transform: {{k.move}}; box-shadow: {{k.shadow}}; transition: transform 120ms ease-out">{{k.key}}</button></sc-for></div>
+<div aria-live="polite" style="font-size: 16px; line-height: 24px; text-align: center; min-height: 48px; max-width: 420px">{{action}}</div>
+</div>
+</sc-if>
+<sc-if value="{{s3}}" hint-placeholder-val="{{ false }}">
+<div style="width: 100%; display: flex; align-items: center; justify-content: center; gap: 48px">
+<div aria-hidden="true" style="width: 270px; height: 190px; border-radius: 12px; background: #c6cbd2; position: relative"><div style="position: absolute; left: 20px; top: 24px; width: 110px; height: 10px; border-radius: 4px; background: #949ca8"></div><div style="position: absolute; left: 20px; top: 46px; width: 84px; height: 10px; border-radius: 4px; background: #949ca8"></div><div style="position: absolute; right: 16px; top: 16px; width: 104px; height: 156px; border-radius: 12px; background: #34373d; opacity: {{miniOpacity}}; transform: {{miniMove}}; transition: opacity 180ms ease-out, transform 180ms ease-out"></div></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 14px"><button onClick="{{flip}}" aria-pressed="{{hidden}}" style="width: 92px; height: 76px; border: 0; border-radius: 20px; font-family: 'JetBrains Mono', monospace; font-size: 20px; background: #e3e6ea; color: #14202f; box-shadow: 0 5px 0 #9ea5af">F9</button><div aria-live="polite" style="width: 170px; text-align: center; font-size: 15px; line-height: 22px">{{flipText}}</div></div>
+</div>
+</sc-if>
+</div>
+
+<div style="display: flex; align-items: center; gap: 12px">
+<span style="flex: 1; font-size: 14px; color: #e3e6ea">Повернути сховане вікно: <strong style="font-weight: 600; color: #ffffff">F9</strong></span>
+<sc-if value="{{canBack}}" hint-placeholder-val="{{ false }}"><button onClick="{{back}}" style="height: 48px; padding: 0 20px; border: 0; border-radius: 17px; background: rgba(255,255,255,0.14); color: #f3f4f6; font-size: 15px; font-weight: 500">Назад</button></sc-if>
+<sc-if value="{{canNext}}" hint-placeholder-val="{{ true }}"><button onClick="{{next}}" style="height: 48px; padding: 0 28px; border: 0; border-radius: 17px; background: #a9cdfb; color: #14202f; font-size: 15px; font-weight: 600">Далі</button></sc-if>
+<sc-if value="{{s3}}" hint-placeholder-val="{{ false }}"><a href="Main.dc.html" style="height: 48px; padding: 0 28px; border-radius: 17px; background: #a9cdfb; color: #14202f; font-size: 15px; font-weight: 600; text-decoration: none; display: flex; align-items: center">Почати</a></sc-if>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1000,"height":700}}'>
+class Component extends DCLogic {
+constructor(props) {
+super(props);
+this.state = { step: 1, key: '', hidden: false };
+}
+renderVals() {
+const s = this.state;
+const copy = {
+1: ['Два режими, одне вікно', 'Перемикай їх угорі вікна. У кожному лише потрібні кнопки.'],
+2: ['Спробуй головні клавіші', 'Натисни клавішу й подивись, що вона робить.'],
+3: ['Сховай вікно й поверни його', 'Одна клавіша робить і те, і те. Спробуй двічі.']
+};
+const actions = { F7: 'Помічник підказує за тим, що щойно почув.', F8: 'Кажеш запитання голосом замість набирати.', F10: 'Обводиш частину екрана й питаєш про неї.' };
+return {
+num: s.step, title: copy[s.step][0], text: copy[s.step][1],
+s1: s.step === 1, s2: s.step === 2, s3: s.step === 3,
+canBack: s.step > 1, canNext: s.step < 3,
+next: () => this.setState({ step: s.step + 1 }),
+back: () => this.setState({ step: s.step - 1 }),
+keys: ['F7', 'F8', 'F10'].map((key) => ({ key, on: s.key === key, bg: s.key === key ? '#a9cdfb' : '#e3e6ea', fg: '#14202f', move: s.key === key ? 'translateY(4px)' : 'none', shadow: s.key === key ? '0 1px 0 #6f9bd0' : '0 5px 0 #9ea5af', pick: () => this.setState({ key }) })),
+action: actions[s.key] || 'Почни з будь-якої.',
+hidden: s.hidden, flip: () => this.setState({ hidden: !s.hidden }),
+miniOpacity: s.hidden ? 0 : 1, miniMove: s.hidden ? 'scale(0.94)' : 'none',
+flipText: s.hidden ? 'Сховано. Натисни ще раз, щоб повернути.' : 'Натисни, щоб сховати вікно.'
+};
+}
+}
+</script>
+</body>
+</html>

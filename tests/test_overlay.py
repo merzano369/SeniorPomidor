@@ -1,0 +1,1667 @@
+# -*- coding: utf-8 -*-
+"""Тесты Senior Pomidor. Запуск из папки программы:
+
+    .venv\\Scripts\\python.exe tests\\test_overlay.py            — логика, без окон и устройств
+    .venv\\Scripts\\python.exe tests\\test_overlay.py --ui       — плюс окна: логика главного окна, настоящее окно на движке Edge,
+                                                               настройки, мастер (окна прозрачные)
+    .venv\\Scripts\\python.exe tests\\test_overlay.py --whisper  — плюс настоящее распознавание «Клод, …» (нужна модель small)
+
+Рабочая папка — временная (SENIOR_POMIDOR_WORKDIR): настоящие настройки и материалы не трогаются.
+Микрофон, звук компьютера, перехват клавиш и Claude в тестах окон заменены заглушками."""
+
+import json
+import os
+import queue
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP = tempfile.mkdtemp(prefix="overlay_test_")
+os.environ["SENIOR_POMIDOR_WORKDIR"] = os.path.join(TMP, "workspace")
+sys.path.insert(0, ROOT)
+
+import numpy as np  # noqa: E402
+
+from app.config import S, Settings, DEFAULTS, WORKDIR  # noqa: E402
+from app import stt as _stt  # noqa: E402
+
+REAL_TRANSCRIBER = _stt.Transcriber   # тесты окон подменяют его заглушкой
+
+assert WORKDIR.startswith(TMP), "тесты должны работать во временной папке"
+UI = "--ui" in sys.argv
+WHISPER = "--whisper" in sys.argv
+RESULTS = []
+
+
+def test(fn):
+    RESULTS.append(fn)
+    return fn
+
+
+# ---------------------------------------------------------------- настройки
+
+@test
+def test_settings_roundtrip():
+    p = os.path.join(TMP, "s1.json")
+    s = Settings(p)
+    assert s.width == DEFAULTS["width"] and not os.path.exists(p)
+    assert s.update(width=700, font_size=13) == {"width", "font_size"}
+    data = json.load(open(p, encoding="utf-8"))
+    assert data == {"width": 700, "font_size": 13}, data      # в файле только отличия
+    s2 = Settings(p)
+    assert s2.width == 700 and s2.font_size == 13 and s2.alpha == DEFAULTS["alpha"]
+    s2.reset("width")
+    assert Settings(p).width == DEFAULTS["width"]
+
+
+@test
+def test_settings_corrupt_and_types():
+    p = os.path.join(TMP, "s2.json")
+    open(p, "w").write("{ испорчено")
+    s = Settings(p)
+    assert s.load_error and os.path.exists(p + ".bad") and s.width == DEFAULTS["width"]
+    json.dump({"width": "широко", "tray": 1, "font_size": 14, "unknown": 5}, open(p, "w"))
+    s = Settings(p)
+    assert s.width == DEFAULTS["width"] and s.tray is False and s.font_size == 14
+    changed = []
+    s.on_change(changed.append)
+    s.update(tray=True)
+    assert changed == [{"tray"}]
+
+
+# ---------------------------------------------------------------- «Клод», Markdown, формулы
+
+@test
+def test_wake_words():
+    from app.textfmt import split_wake, is_junk, strip_tail_junk
+    assert split_wake("Клод, реши задачу") == "реши задачу"
+    assert split_wake("Окей, Клод, объясни") == "объясни"
+    assert split_wake("Кладик, что тут") == "что тут"
+    assert split_wake("Claude, help") == "help"
+    assert split_wake("я сказал другу что клод молодец") is None   # «Клод» не в начале
+    assert split_wake("сколько будет два плюс два") is None
+    assert is_junk("Продолжение следует...") and not is_junk("Клод, стоп")
+    assert strip_tail_junk("Вопрос про интеграл. Продолжение следует...") == "Вопрос про интеграл."
+
+
+@test
+def test_markdown_and_code():
+    from app.textfmt import md_segments, code_blocks, last_code_block, MATH, CODE
+    src = "Ответ $x^2$ и\n$$\\frac{1}{2}$$\n```python\nprint(1)\n```\nещё\n```\nb = 2\n```"
+    segs = md_segments(src, code_marks=True)
+    codes = [t for s, t in segs if s == CODE]
+    assert codes == [(0, "python"), (1, "")], codes
+    assert code_blocks(src) == ["print(1)", "b = 2"]
+    assert any(s == MATH and t == ("x^2", False) for s, t in segs)
+    assert any(s == MATH and t[1] for s, t in segs)
+    assert last_code_block("```js\nlet a\n") == "let a"           # блок ещё не закрыт
+    assert last_code_block("без кода") is None
+
+
+@test
+def test_formula_shorthand_and_fallback():
+    """Claude пишет \\frac52 и \\sqrt2 без скобок — раньше такие формулы печатались исходным текстом."""
+    from app.textfmt import fix_shorthand, tex_rows, render_tex, tex_to_text
+    assert fix_shorthand(r"\frac52") == r"\frac{5}{2}" and fix_shorthand(r"\sqrt2") == r"\sqrt{2}"
+    assert fix_shorthand(r"\dfrac\pi 2+\frac{1}{\frac34}") == r"\dfrac{\pi}{2}+\frac{1}{\frac{3}{4}}"
+    assert fix_shorthand(r"\sqrt[3]{8}") == r"\sqrt[3]{8}" and fix_shorthand(r"\frac{a}{b}") == r"\frac{a}{b}"
+    for tex in (r"x_F=\frac{x_A+\lambda x_C}{1+\lambda}=\frac{-3+\frac52\cdot(-1)}{\frac72}=-\frac{11}{7}",
+                r"\overrightarrow{BF}=\left(-\frac{11}{7}-1;\ \frac{22}{7}-4\right)=-\frac67(3;1)",
+                r"\dfrac{AF}{FC}=\dfrac52=\lambda", r"\sqrt2+\sqrt[3]{8}"):
+        for row in tex_rows(tex, True):
+            assert render_tex(row, 14, 96, "#eeeeee", "#111111").width > 10, row
+    assert tex_to_text(r"\frac{-3+\frac52\cdot(-1)}{\frac72}") == "(-3+5/2·(-1))/(7/2)"
+    assert tex_to_text(r"x^2\geq0,\ \alpha\in\mathbb{R}") == "x²≥0, α∈ℝ"
+
+
+@test
+def test_formula_render():
+    from app.textfmt import render_tex, tex_rows
+    img = render_tex(r"\frac{1}{2}", 14, 96, "#e8e8e8", "#16181d")
+    assert img.width > 5 and img.height > 5
+    assert tex_rows(r"\begin{cases} a \\ b \end{cases}", True) == ["a", "b"]
+
+
+# ---------------------------------------------------------------- клавиши
+
+@test
+def test_hotkeys():
+    from app.hotkeys import parse_spec, make_spec, display, problems
+    assert parse_spec("<f7>") == ((), "f7") and display("<f7>") == "F7"
+    assert parse_spec("<ctrl>+<alt>+q") == (("ctrl", "alt"), "q") and display("<ctrl>+<alt>+q") == "Ctrl+Alt+Q"
+    assert make_spec(("shift",), "f8") == "<shift>+<f8>"
+    assert parse_spec("что-то") is None and display("") == "нет"
+    pr = problems({"listen": "<f7>", "talk": "<f7>", "toggle": "a"})
+    assert any("дважды" in p for p in pr) and any("нельзя" in p for p in pr)
+    assert not problems({"listen": "<f7>", "talk": "<f8>", "toggle": "<f9>"})
+
+
+@test
+def test_hotkey_hook_esc_repeat():
+    """Esc отменяет запись F7 каждый раз (раньше — только первый: отпускание Esc «залипало»)."""
+    from app import hotkeys
+
+    class Suppress(Exception):
+        pass
+
+    class FakeListener:
+        def __init__(self, win32_event_filter):
+            self.flt = win32_event_filter
+            self.daemon = False
+
+        def start(self):
+            pass
+
+        def suppress_event(self):
+            raise Suppress()
+
+    class FakeKB:
+        Listener = FakeListener
+
+    class Data:
+        def __init__(self, vk):
+            self.vkCode = vk
+
+    hotkeys._held = lambda vks: False
+    events, rec = [], {"on": False}
+    hk = hotkeys.HotkeyManager(events.append, esc_active=lambda: rec["on"])
+    hk.set_binds({"listen": "<f7>"})
+    hk._start_win(FakeKB)
+    flt = hk.listener.flt
+
+    def press(vk, down):
+        try:
+            return flt(0x0100 if down else 0x0101, Data(vk))
+        except Suppress:
+            return "suppressed"
+
+    for _ in range(3):
+        assert press(0x76, True) == "suppressed" and press(0x76, False) == "suppressed"   # F7 — наша
+        rec["on"] = True
+        assert press(0x1B, True) == "suppressed"
+        rec["on"] = False                                     # окно уже отменило запись
+        assert press(0x1B, False) == "suppressed"
+    assert events == ["listen", "listen_cancel"] * 3, events
+    assert press(0x1B, True) is True and press(0x1B, False) is True   # без записи Esc — обычная клавиша
+    assert press(0x41, True) is True                                  # чужие клавиши проходят
+
+
+# ---------------------------------------------------------------- материалы
+
+def _make_docx(path, paras):
+    body = "".join(f"<w:p><w:r><w:t>{p}</w:t></w:r></w:p>" for p in paras)
+    xml = ('<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/'
+           f'wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>')
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("word/document.xml", xml)
+
+
+def _make_pptx(path, slides):
+    with zipfile.ZipFile(path, "w") as z:
+        for i, text in enumerate(slides, 1):
+            z.writestr(f"ppt/slides/slide{i}.xml",
+                       '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                       'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:p><a:r><a:t>'
+                       f"{text}</a:t></a:r></a:p></p:sld>")
+
+
+@test
+def test_materials_formats():
+    from app.materials import extract_material
+    d = os.path.join(TMP, "mats")
+    os.makedirs(d, exist_ok=True)
+    _make_docx(os.path.join(d, "a.docx"), ["Нормальная форма Бойса — Кодда", "Вторая строка"])
+    t, kind = extract_material(os.path.join(d, "a.docx"), None)
+    assert "Бойса" in t and kind == "Word"
+    _make_pptx(os.path.join(d, "b.pptx"), ["Слайд про ACID", "Транзакции"])
+    t, kind = extract_material(os.path.join(d, "b.pptx"), None)
+    assert "[Слайд 2]" in t and "2 слайда" in kind
+    open(os.path.join(d, "c.txt"), "wb").write("Привет, мир".encode("cp1251"))
+    assert extract_material(os.path.join(d, "c.txt"), None)[0] == "Привет, мир"
+    open(os.path.join(d, "u.txt"), "wb").write("Юникод".encode("utf-16"))
+    assert extract_material(os.path.join(d, "u.txt"), None)[0] == "Юникод"
+    from matplotlib.backends.backend_pdf import PdfPages
+    from matplotlib.figure import Figure
+    with PdfPages(os.path.join(d, "p.pdf")) as pdf:
+        fig = Figure()
+        fig.text(0.1, 0.5, "Lecture about transactions and isolation levels " * 3, fontsize=8)
+        pdf.savefig(fig)
+    t, kind = extract_material(os.path.join(d, "p.pdf"), None)
+    assert "transactions" in t and kind.startswith("PDF"), (t[:80], kind)
+    try:
+        extract_material(os.path.join(d, "x.doc"), None)
+        raise AssertionError("старый .doc должен давать понятную ошибку")
+    except ValueError as e:
+        assert ".docx" in str(e)
+
+
+@test
+def test_materials_store_and_terms():
+    from app.materials import Materials, material_terms
+    m = Materials()
+    m.clear()
+    m.add("Конспект", "## Ключевые слова\nACID, нормализация, Бойс-Кодд\n## Термины\nтекст " * 2, "текст")
+    m.add("Второй", "x" * 3000, "текст")
+    assert len(Materials().items) == 2                    # переживает «перезапуск»
+    terms = material_terms(m.full_text()[0])
+    assert "ACID" in terms and "нормализация" in terms, terms
+    S.update(materials_max_chars=1000)
+    text, cut = m.full_text()
+    assert cut and len(text) < 1200
+    S.reset("materials_max_chars")
+    mid = m.items[0]["id"]
+    assert "ACID" in m.text(mid) and m.remove(mid) and len(Materials().items) == 1
+    m.clear()
+    assert Materials().items == []
+
+
+# ---------------------------------------------------------------- звук
+
+@test
+def test_audio_processing():
+    from app.audio import prepare_audio, to_16k, Segmenter, SystemAudio
+    sr = 48000
+    t = np.arange(sr * 2) / sr
+    a = (0.05 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+    out = prepare_audio(a, sr)
+    assert abs(len(out) - 32000) <= 2 and 0.8 < float(np.max(np.abs(out))) <= 0.91
+    assert len(to_16k(a, 44100)) == int(len(a) * 16000 / 44100)
+    got = []
+    seg = Segmenter(16000, 3.0, 0.01, 0.5, 40, on_start=lambda: got.append("start"), on_utterance=got.append)
+    silence = np.zeros(480, np.float32)
+    tone = (0.2 * np.sin(2 * np.pi * 440 * np.arange(480) / 16000)).astype(np.float32)
+    for b in [silence] * 20 + [tone] * 40 + [silence] * 30:
+        seg.feed(b)
+    assert got[0] == "start" and isinstance(got[1], np.ndarray) and len(got[1]) > 16000
+
+    sa = SystemAudio(queue.Queue())
+    now = time.time()
+    from collections import deque
+    quiet = deque((now - 3 + i * 0.05, np.full(2400, 0.001, np.float32)) for i in range(60))
+    loud = deque((now - 3 + i * 0.05, np.full(2400, 0.2, np.float32)) for i in range(60))
+    sa.devices = [{"name": "Тихое", "rate": 48000, "chunks": quiet}, {"name": "Громкое", "rate": 48000, "chunks": loud}]
+    audio, rate, name = sa.segment(now - 2, now - 1)
+    assert name == "Громкое" and rate == 48000 and abs(len(audio) / rate - 1.0) < 0.1
+    assert sa.segment(now + 10, now + 11) == (None, 0, "")
+    assert [n for n, _ in sa.device_levels(5)] == ["Тихое", "Громкое"]
+
+
+# ---------------------------------------------------------------- Claude, установка, конфликты
+
+@test
+def test_claude_env_and_errors():
+    from app.claude import clean_env, explain_error
+    os.environ.update({"ANTHROPIC_API_KEY": "x", "ANTHROPIC_BASE_URL": "https://openrouter.ai", "CLAUDECODE": "1",
+                       "CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_GIT_BASH_PATH": "C:\\git\\bash.exe"})
+    env = clean_env()
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID"):
+        assert k not in env, k
+    assert env["CLAUDE_CODE_GIT_BASH_PATH"] == "C:\\git\\bash.exe"
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID",
+              "CLAUDE_CODE_GIT_BASH_PATH"):
+        os.environ.pop(k, None)
+    assert "чужой сервер" in explain_error('API Error: 401 {"message":"User not found."}')
+    assert "/login" in explain_error("Not logged in · Please run /login")
+    assert "/login" in explain_error("Failed to authenticate: OAuth session expired and could not be refreshed")
+    assert "лимит" in explain_error("Claude AI usage limit reached|1793970000")
+    assert "интернет" in explain_error("getaddrinfo ENOTFOUND api.anthropic.com")
+    assert explain_error("что-то непонятное") == ""
+
+
+@test
+def test_conflicts_and_npm():
+    from app import setup_tools as st
+    cfg = os.path.join(TMP, "claude_cfg")
+    os.makedirs(cfg, exist_ok=True)
+    p = os.path.join(cfg, "settings.json")
+    json.dump({"env": {"ANTHROPIC_BASE_URL": "https://openrouter.ai/api", "ANTHROPIC_AUTH_TOKEN": "sk-SECRET",
+                       "OTHER": "1"}, "apiKeyHelper": "x.cmd", "model": "opus"}, open(p, "w"))
+    items = st.find_conflicts(p, registry=False)
+    assert {i["name"] for i in items} == {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "apiKeyHelper"}
+    assert not any("SECRET" in i["text"] for i in items)             # ключ не показывается
+    log = []
+    st.fix_conflicts(items, log.append)
+    assert json.load(open(p)) == {"env": {"OTHER": "1"}, "model": "opus"}
+    assert any(f.startswith("settings.json.bak-") for f in os.listdir(cfg))
+    assert not any("SECRET" in line for line in log)
+    assert st.find_conflicts(p, registry=False) == []
+    old = os.environ.get("APPDATA")
+    fake = os.path.join(TMP, "appdata")
+    os.makedirs(os.path.join(fake, "npm"), exist_ok=True)
+    open(os.path.join(fake, "npm", "claude.cmd"), "w").write("x")
+    os.environ["APPDATA"] = fake
+    try:
+        assert [os.path.basename(x) for x in st.npm_claude_files()] == ["claude.cmd"]
+        real_which = shutil.which
+        st.shutil.which = lambda *a, **k: None
+        try:
+            assert st.remove_npm_claude(lambda s: None) and st.npm_claude_files() == []
+        finally:
+            st.shutil.which = real_which
+    finally:
+        os.environ["APPDATA"] = old
+
+
+@test
+def test_installer_progress_parsing():
+    """Разбор вывода установщика: полоски winget с «МБ / МБ», проценты, строки текста, «молчание» установщика."""
+    from app.setup_tools import _stream
+    code = ("import sys, time\n"
+            "print('Found Claude Code [Anthropic.ClaudeCode]', flush=True)\n"
+            "for d in (10, 25, 50): sys.stdout.write(f'  ██▒▒  {d}.0 MB / 50.0 MB\\r'); sys.stdout.flush(); time.sleep(0.05)\n"
+            "print('', flush=True); print('  45%', flush=True); time.sleep(3.2); print('Successfully installed', flush=True)\n")
+    lines, prog, beats = [], [], []
+    rc = _stream([sys.executable, "-c", code], lines.append, lambda f, t: prog.append(round(f, 2)),
+                 heartbeat=beats.append)
+    assert rc == 0
+    assert lines == ["Found Claude Code [Anthropic.ClaudeCode]", "Successfully installed"], lines
+    assert prog[:3] == [0.2, 0.5, 1.0] and 0.45 in prog, prog
+    assert beats, "во время молчания установщика должен идти отсчёт «идёт установка… N с»"
+
+
+class FakeOpenAI:
+    """Поддельный сервис в формате OpenAI: потоковый ответ, список моделей, ошибки — как у настоящих."""
+
+    def __init__(self):
+        import http.server
+        fake = self
+        self.bodies, self.auth = [], []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _json(self, code, obj):
+                data = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                fake.auth.append(self.headers.get("Authorization"))
+                self._json(200, {"data": [{"id": "m1"}, {"id": "models/m2"}]})
+
+            def do_POST(self):
+                fake.auth.append(self.headers.get("Authorization"))
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                fake.bodies.append(body)
+                if self.headers.get("Authorization") != "Bearer good-key":
+                    return self._json(401, {"error": {"message": "Incorrect API key provided"}})
+                if body["model"] == "bad":
+                    return self._json(404, {"error": {"message": "The model `bad` does not exist"}})
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for piece in ("**Скажи:** ", "Процесс — ", "программа."):
+                    ev = {"choices": [{"delta": {"content": piece}}]}
+                    self.wfile.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode())
+                    self.wfile.flush()
+                self.wfile.write(b": keep-alive\n\ndata: [DONE]\n\n")
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/v1"
+
+
+@test
+def test_providers():
+    from app import providers as pv
+    fake = FakeOpenAI()
+    S.update(backend="provider", provider="custom", provider_base_url=fake.url, provider_model="m1",
+             provider_vision="yes")
+    assert pv.current()["model"] == "m1"
+    pv.save_key("custom", "good-key")
+    cfg = pv.current()
+    assert cfg["key"] == "good-key" and pv.problem(cfg) == ""
+    assert "good-key" not in open(os.path.join(WORKDIR, "settings.json"), encoding="utf-8").read()
+    assert pv.list_models(cfg) == ["m1", "m2"]
+    ok, msg = pv.check(cfg)
+    assert ok and msg.startswith("**Скажи:**"), msg
+    img = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}
+    msgs = [{"role": "user", "content": [img, {"type": "text", "text": "вопрос"}]}]
+    q, cancel = queue.Queue(), threading.Event()
+    pv.provider_ask(q, cfg, 7, "m1", "инструкция", msgs, cancel)
+    got = []
+    while not q.empty():
+        got.append(q.get())
+    assert got[-1] == ("done", 7) and "".join(m[2] for m in got if m[0] == "delta") == "**Скажи:** Процесс — программа."
+    sent = fake.bodies[-1]
+    assert sent["stream"] and sent["messages"][0] == {"role": "system", "content": "инструкция"}
+    assert sent["messages"][1]["content"][0]["image_url"]["url"] == "data:image/png;base64,QUJD"
+    S.update(provider_vision="no")                                    # модель без «зрения» — картинку не шлём
+    pv.provider_ask(q, pv.current(), 8, "m1", "", msgs, cancel)
+    assert isinstance(fake.bodies[-1]["messages"][0]["content"], str) and "не передан" in fake.bodies[-1]["messages"][0]["content"]
+    pv.provider_ask(q, pv.current(), 9, "bad", "", msgs, cancel)       # ошибки — понятным текстом
+    err = [m for m in list(q.queue) if m[0] == "error"][-1][2]
+    assert "404" in err and "Загрузить список" in pv.explain(err)
+    pv.save_key("custom", "wrong")
+    ok, msg = pv.check(pv.current())
+    assert not ok and "Ключ не подходит" in pv.explain(msg)
+    pv.save_key("custom", "")
+    for k in ("backend", "provider", "provider_base_url", "provider_model", "provider_vision"):
+        S.reset(k)
+    fake.srv.shutdown()
+
+
+class FakeGroq:
+    """Поддельный Groq: разбирает multipart и отвечает тем, что положили в replies (код, тело, заголовки)."""
+
+    def __init__(self):
+        import http.server
+        from email.parser import BytesParser
+        fake = self
+        self.requests, self.replies = [], []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                msg = BytesParser().parsebytes(b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + raw)
+                parts = {p.get_param("name", header="content-disposition"): p for p in msg.get_payload()}
+                got = {k: p.get_payload(decode=True) for k, p in parts.items()}
+                fake.requests.append({k: v if k == "file" else v.decode("utf-8") for k, v in got.items()})
+                fake.auth, fake.filename = self.headers.get("Authorization"), parts["file"].get_filename()
+                code, obj, headers = fake.replies.pop(0) if fake.replies else (200, fake.reply("привіт"), {})
+                data = obj if isinstance(obj, bytes) else json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/openai/v1/audio/transcriptions"
+
+    @staticmethod
+    def reply(text, lang="Ukrainian"):
+        return {"task": "transcribe", "language": lang, "duration": 1.0, "text": text,
+                "segments": [{"id": i, "text": " " + t} for i, t in enumerate(text.split("|"))]}
+
+    def __enter__(self):
+        from app import providers as pv, stt_groq
+        self.real_url, stt_groq.URL = stt_groq.URL, self.url
+        pv.save_key("groq", "gsk_test")
+        stt_groq.clear_pause()
+        S.update(listen_languages=["uk", "en"])
+        return self
+
+    def __exit__(self, *exc):
+        from app import providers as pv, stt_groq
+        stt_groq.URL = self.real_url
+        pv.save_key("groq", "")
+        stt_groq.clear_pause()
+        S.reset("listen_languages", "listen_stt_engine", "mic_stt_engine", "groq_stt_model", "listen_language",
+                "language")
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+TONE = (0.5 * np.sin(np.arange(16000) / 10)).astype(np.float32)     # секунда звука
+
+
+@test
+def test_groq_adapter():
+    """Запрос к Groq: multipart, WAV, подсказка, язык; разбор verbose_json."""
+    import io
+    import wave
+    from app import stt, stt_groq
+    with FakeGroq() as fake:
+        fake.replies = [(200, fake.reply("Що таке процес?|І потік?"), {})]
+        loud = np.concatenate([TONE, np.float32([2.0, -2.0, np.nan])])
+        segs, info = stt_groq.GroqWhisper().transcribe(loud, language="uk", initial_prompt="Лекція.", hotwords="потік, ядро",
+                                                       beam_size=5, condition_on_previous_text=False)
+        assert [x.text for x in segs] == [" Що таке процес?", " І потік?"] and info.language == "uk"
+        r = fake.requests[-1]
+        assert {k: v for k, v in r.items() if k != "file"} == {
+            "model": "whisper-large-v3-turbo", "response_format": "verbose_json", "temperature": "0", "language": "uk",
+            "prompt": "Лекція. потік, ядро"}, r.keys()
+        assert fake.auth == "Bearer gsk_test" and fake.filename == "audio.wav"
+        with wave.open(io.BytesIO(r["file"])) as w:
+            assert (w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()) == (16000, 1, 2, 16003)
+            a = np.frombuffer(w.readframes(16003), "<i2")
+        assert np.abs(a[:16000] / 32767 - TONE).max() < 1e-4 and list(a[-3:]) == [32767, -32767, 0]
+
+        # язык определяет Groq тем же запросом; не из разрешённых — второй запрос с первым разрешённым
+        S.update(groq_stt_model="whisper-large-v3")
+        n = len(fake.requests)
+        assert stt_groq.GroqWhisper().transcribe(TONE)[1].language == "uk" and len(fake.requests) == n + 1
+        assert "language" not in fake.requests[-1] and fake.requests[-1]["model"] == "whisper-large-v3"
+        fake.replies = [(200, fake.reply("что", "Russian"), {}), (200, fake.reply("що"), {})]
+        segs, info = stt_groq.GroqWhisper().transcribe(TONE)
+        assert segs[0].text == " що" and info.language == "uk" and fake.requests[-1]["language"] == "uk"
+        fake.replies = [(200, fake.reply("hello", "English"), {}), (200, fake.reply("что", "Russian"), {})]
+        assert stt_groq.GroqWhisper().detect_language(audio=TONE) == ("en", 1.0, [("en", 1.0)])
+        assert stt.pick_language(stt_groq.GroqWhisper(), TONE, ["uk", "en"]) == "uk"
+        fake.replies = [(200, {"text": "без частин", "language": "uk"}, {})]
+        assert stt_groq.GroqWhisper().transcribe(TONE)[0][0].text == "без частин"
+
+        n = len(fake.requests)                          # тишину в облако не отправляем
+        assert stt_groq.GroqWhisper().transcribe(np.zeros(32000, np.float32), vad_filter=True)[0] == []
+        assert len(fake.requests) == n
+    long = stt_groq.build_prompt("Початок.", ", ".join(f"термін{i}" for i in range(300)))
+    assert long.startswith("Початок. термін0,") and 250 < len(long) <= 500 and not long.endswith(","), long
+    assert len(stt_groq.build_prompt("word " * 500)) <= 890 and stt_groq.build_prompt(None, None) == ""
+
+
+class FakeLocal:
+    """Подставная локальная модель."""
+
+    def transcribe(self, audio, language=None, **kw):
+        from types import SimpleNamespace
+        return [SimpleNamespace(text=" локально")], SimpleNamespace(language=language)
+
+    def detect_language(self, audio=None, **kw):
+        return "uk", 0.9, [("uk", 0.9)]
+
+
+@test
+def test_groq_fallback():
+    """Groq отказал → тот же кусок распознаёт компьютер; модель грузится один раз и только при надобности."""
+    import contextlib
+    import io
+    from app import providers as pv, stt, stt_groq
+    loads, real = [], (stt.load_whisper, stt.model_cached, stt.whisper_device, stt.download_with_progress)
+    stt.load_whisper = lambda name, device, cpu_threads=0: (loads.append(name), (FakeLocal(), "процессор"))[1]
+    stt.model_cached = lambda name: name in ("small", "large-v3-turbo")
+    stt.whisper_device = lambda: "cpu"
+    stt.download_with_progress = lambda *a: (_ for _ in ()).throw(AssertionError("с Groq модели качать нельзя"))
+    log = io.StringIO()
+
+    def notices(q):
+        out = []
+        while not q.empty():
+            m = q.get()
+            if m[0] == "stt_notice":
+                out.append(m[1])
+        return out
+
+    try:
+        with FakeGroq() as fake, contextlib.redirect_stdout(log):
+            S.update(listen_stt_engine="groq", mic_stt_engine="groq", listen_whisper_model="large-v3-turbo",
+                     language="uk")
+            q, models = queue.Queue(), stt.Models()
+            lt = stt.ListenTranscriber(q, models)
+            assert lt._recognize(TONE) == ("привіт", "uk", None) and not loads and lt.where == "Groq (облако)"
+
+            def again(reply, expect):
+                """Отказ → локальный ответ и одно сообщение; во время паузы Groq не беспокоим."""
+                fake.replies = [reply]
+                n = len(fake.requests)
+                assert lt._recognize(TONE)[0] == "локально" and len(fake.requests) == n + 1
+                assert lt._recognize(TONE)[0] == "локально" and len(fake.requests) == n + 1, "на паузе Groq не спрашиваем"
+                assert notices(q) == [expect]
+
+            again((429, {"error": {"message": "Rate limit"}}, {"retry-after": "7"}), stt_groq.LIMIT)
+            left = stt_groq._pause["until"] - time.monotonic()
+            assert 5 < left <= 7, left
+            stt_groq._pause["until"] = 0                # пауза прошла — снова Groq
+            assert lt._recognize(TONE)[0] == "привіт"
+            again((503, b"<html>", {}), stt_groq.DOWN)
+            stt_groq.clear_pause()
+            assert lt._recognize(TONE)[0] == "привіт"
+            again((200, "не json".encode(), {}), stt_groq.DOWN)
+            stt_groq.clear_pause()
+            again((401, {"error": {"message": "Invalid API Key gsk_test"}}, {}), stt_groq.BAD_KEY)
+            pv.save_key("groq", "gsk_new")              # новый ключ снимает паузу сразу
+            assert lt._recognize(TONE)[0] == "привіт" and fake.auth == "Bearer gsk_new"
+            stt_groq.URL = "http://127.0.0.1:9/x"       # нет связи
+            assert lt._recognize(TONE)[0] == "локально" and notices(q) == [stt_groq.DOWN]
+            stt_groq.URL = fake.url
+            stt_groq.clear_pause()
+            n = len(fake.requests)
+            for bad, msg in (("", stt_groq.NO_KEY), ("gsk_ключ\n1", stt_groq.BAD_KEY)):
+                pv.save_key("groq", bad)
+                assert lt._recognize(TONE)[0] == "локально" and notices(q) == [msg]
+            assert len(fake.requests) == n and loads == ["large-v3-turbo"], loads
+
+            # «Сравнить»: Groq рядом с локальной; отказ — ошибкой, а не подменой
+            pv.save_key("groq", "gsk_test")
+            rows = []
+            lt.compare(TONE, ["groq", "large-v3-turbo"], lambda *a: rows.append(a))
+            assert [(r[0], r[1], r[3]) for r in rows] == [("groq", "привіт", None), ("large-v3-turbo", "локально", None)]
+            pv.save_key("groq", "")
+            lt.compare(TONE, ["groq"], lambda *a: rows.append(a))
+            assert rows[-1][1] == "" and "нет ключа" in rows[-1][3]
+            pv.save_key("groq", "gsk_test")
+
+            # команды: фильтр тишины здесь лишний (гудок — не речь), проверяем маршрут
+            real_cut, stt_groq.cut_silence = stt_groq.cut_silence, lambda a, p=None: a
+            try:
+                tr = stt.Transcriber(queue.Queue(), q, models, threading.Event())
+                assert tr.transcribe(TONE) == "привіт" and models.mic is None
+                assert fake.requests[-1]["prompt"] == stt.WAKE_PROMPT
+                fake.replies = [(500, {}, {})]
+                assert tr.transcribe(TONE) == "локально" and loads[-1] == "small" and len(loads) == 2
+                stt_groq.clear_pause()
+                tr.request_model("large-v3-turbo")      # с Groq другую модель заранее не грузим
+                assert len(loads) == 2 and tr._stale
+                assert tr.transcribe(TONE) == "привіт"
+                S.update(mic_stt_engine="local")        # вернулись на компьютер — в облако больше ничего
+                n = len(fake.requests)
+                assert tr.transcribe(TONE) == "локально" and len(fake.requests) == n
+            finally:
+                stt_groq.cut_silence = real_cut
+
+            # поток целиком: с Groq при запуске ничего не грузится, ответ приходит обычным событием
+            q = queue.Queue()
+            lt = stt.ListenTranscriber(q, models)
+            models.mic_ready.set()
+            lt.start()
+            lt.q.put((5, TONE))
+            t_end, seen = time.time() + 10, []
+            while time.time() < t_end and not (seen and seen[-1][0] == "listen_text"):
+                seen.append(q.get(timeout=10))
+            assert seen[0][:2] == ("listen_model", "ready") and seen[-1][1:4] == (5, "привіт", "uk"), seen
+            assert lt.model is None and len(loads) == 2
+        assert "gsk_" not in log.getvalue(), "ключ попал в журнал"
+        assert "отправка + распознавание" in log.getvalue()
+    finally:
+        stt.load_whisper, stt.model_cached, stt.whisper_device, stt.download_with_progress = real
+        S.reset("listen_whisper_model")
+
+
+@test
+def test_prompts():
+    from app import prompts
+    base = prompts.listen_prompt()
+    S.update(listen_style="detailed")
+    assert prompts.listen_prompt() != base and "до 60 слов" in prompts.listen_prompt()
+    S.update(listen_style="short", prompt_listen="Свои правила")
+    assert prompts.listen_prompt() == "Свои правила"
+    S.update(prompt_listen="", student_style=False)
+    assert "Дано" not in prompts.system_prompt()
+    S.update(student_style=True)
+    assert "Дано" in prompts.system_prompt() and prompts.listen_prompt() == base
+
+
+@test
+def test_models_catalog():
+    from app import stt
+    hw_gpu = {"gpu": "RTX", "vram_mb": 8192, "cores": 12, "ram_gb": 32}
+    hw_small = {"gpu": "MX", "vram_mb": 4096, "cores": 8, "ram_gb": 16}
+    hw_cpu = {"gpu": "", "vram_mb": 0, "cores": 4, "ram_gb": 8}
+    assert stt.recommend(hw_gpu)["listen"] == "large-v3"
+    assert stt.recommend(hw_small)["listen"] == "large-v3-turbo"
+    assert stt.recommend(hw_cpu)["listen"] == "medium"
+    assert stt.fmt_size(3 * 2 ** 30) == "3,0 ГБ" and stt.fmt_size(500 * 2 ** 20) == "500 МБ"
+    real_hw, stt._HW = stt._HW, hw_gpu      # «Авто» зависит от железа — не от того, на чём запущены тесты
+    try:
+        assert stt.listen_model_name("cuda") == "large-v3" and stt.listen_model_name("cpu") == "large-v3-turbo"
+    finally:
+        stt._HW = real_hw
+    S.update(listen_whisper_model="medium")
+    assert stt.listen_model_name("cuda") == "medium"
+    S.reset("listen_whisper_model")
+    assert set(stt.MODEL_NAMES) >= {"tiny", "base", "small", "medium", "large-v3-turbo", "large-v3",
+                                    "distil-large-v3"}
+    try:
+        stt.delete_model("small", in_use={"small"})
+        raise AssertionError("работающую модель удалять нельзя")
+    except RuntimeError:
+        pass
+
+
+@test
+def test_license_server_and_bot():
+    """Ключи: бот выдаёт (заглушка и звёзды), сервер проверяет и привязывает компьютеры, программа принимает."""
+    if not os.path.isdir(os.path.join(ROOT, "server")):
+        return "пропущен (папка server есть только у владельца)"
+    import re
+    import sqlite3
+    sys.path.insert(0, os.path.join(ROOT, "server"))
+    import license_server as ls
+    import bot as tgbot
+    from app import license as lic
+
+    db = os.path.join(TMP, "licenses.db")
+    store = ls.Store(db, "секрет-для-тестов-1234567890")
+    admin = "admin-token-for-tests-123456"
+    srv = ls.make_server("127.0.0.1", 0, store, admin)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        sent = []
+
+        class FakeBot(tgbot.Bot):
+            def tg(self, method, **params):
+                sent.append((method, params))
+                return {"message_id": 1}
+
+            def upload(self, method, fields, file_field, path):
+                assert os.path.isfile(path), path
+                sent.append((method, dict(fields, **{file_field: path})))
+                return {"message_id": 2, "photo": [{"file_id": "banner-1"}]}
+
+        b = FakeBot("t", url, admin, mode="stub")
+        b.handle({"update_id": 1, "message": {"chat": {"id": 7}, "from": {"id": 42}, "text": "/start"}})
+        assert sent[-1][0] == "sendPhoto" and "inline_keyboard" in sent[-1][1]["reply_markup"]
+        b.handle({"update_id": 1, "message": {"chat": {"id": 7}, "from": {"id": 42}, "text": "/start"}})
+        assert sent[-1][1]["photo"] == "banner-1", "баннер второй раз — по file_id, без загрузки"
+        # экраны меняются в том же сообщении: тарифы → карточка Pro (с баннером — подпись к картинке)
+        photo_msg = {"chat": {"id": 7}, "message_id": 2, "photo": [{}]}
+        b.handle({"update_id": 1, "callback_query": {"id": "p", "from": {"id": 42}, "data": "plans", "message": photo_msg}})
+        assert sent[-1][0] == "editMessageCaption" and "Pro" in sent[-1][1]["caption"], sent[-1]
+        b.handle({"update_id": 1, "callback_query": {"id": "p", "from": {"id": 42}, "data": "plan:pro", "message": photo_msg}})
+        codes = [b_["callback_data"] for row in sent[-1][1]["reply_markup"]["inline_keyboard"] for b_ in row]
+        assert {"pay:pro7", "pay:pro30", "pay:pro120"} <= set(codes), codes
+        b.handle({"update_id": 2, "callback_query": {"id": "c1", "from": {"id": 42}, "data": "pay:pro30",
+                                                     "message": {"chat": {"id": 7}}}})
+        text = sent[-1][1]["text"]
+        m = re.search(r"CO(?:-[A-Z0-9]{5}){4}", text)
+        assert m, text
+        key = m.group(0)
+        assert key not in open(db, "rb").read().decode("latin-1"), "в базе не должно быть самого ключа"
+        # программа: активация, проверка, премиум
+        S.update(license_server=url)
+        ok, msg = lic.activate(key.lower().replace("-", " "))           # ввели как попало — тоже принимается
+        assert ok and lic.is_premium() and "Премиум включён" in msg, msg
+        assert [m["id"] for m in lic.models()] == ["sonnet"] and "200 Sonnet" in msg, msg
+        assert lic.check()[0]
+        # подделки: ключ правильного вида, но выдуманный; мусор
+        fake = ls.new_key()
+        assert lic.activate(fake) == (False, lic.ERRORS["not_found"])
+        assert not lic.activate("CO-12345")[0]
+        assert lic.is_premium(), "неудачная попытка с чужим ключом не должна выключать свой"
+        assert ls.new_key() != ls.new_key()
+        # не больше двух компьютеров
+        assert lic._post("/api/activate", {"key": key, "device": "second-computer-01"})["ok"]
+        r = lic._post("/api/activate", {"key": key, "device": "third-computer-001"})
+        assert not r["ok"] and r["error"] == "too_many_devices"
+        # без пароля администратора ключ не выдать
+        r = lic._post("/api/admin/keys", {"plan": "pro", "days": 30})
+        assert r.get("error") == "forbidden"
+        # «Мои ключи», пробный — только один раз
+        b.handle({"update_id": 3, "callback_query": {"id": "c2", "from": {"id": 42}, "data": "mykeys",
+                                                     "message": {"chat": {"id": 7}}}})
+        assert key[-5:] in sent[-1][1]["text"]
+        b.handle({"update_id": 4, "callback_query": {"id": "c3", "from": {"id": 42}, "data": "trial",
+                                                     "message": {"chat": {"id": 7}}}})
+        assert "CO-" in sent[-1][1]["text"]
+        b.handle({"update_id": 5, "callback_query": {"id": "c4", "from": {"id": 42}, "data": "trial",
+                                                     "message": {"chat": {"id": 7}}}})
+        assert "уже выдавался" in sent[-1][1]["text"]
+        b.handle({"update_id": 10, "callback_query": {"id": "c10", "from": {"id": 51, "language_code": "uk"},
+                                                      "data": "pay:pro7", "message": {"chat": {"id": 10}}}})
+        assert "твій ключ" in sent[-1][1]["text"] and "Налаштування" in sent[-1][1]["text"], sent[-1][1]["text"]
+        # Lite — только DeepSeek, Pro+ — все три модели
+        for code, want in (("lite30", ["deepseek"]), ("pro_plus30", ["deepseek", "sonnet", "opus"])):
+            b.handle({"update_id": 9, "callback_query": {"id": "c9", "from": {"id": 50}, "data": "pay:" + code,
+                                                         "message": {"chat": {"id": 9}}}})
+            k2 = re.search(r"CO(?:-[A-Z0-9]{5}){4}", sent[-1][1]["text"]).group(0)
+            r2 = lic._post("/api/activate", {"key": k2, "device": "plan-check-dev1"})
+            assert r2["ok"] and [m["id"] for m in r2["models"]] == want, r2
+        # звёзды Telegram: счёт → подтверждение → оплачено → ключ
+        b.mode = "stars"
+        b.handle({"update_id": 6, "callback_query": {"id": "c5", "from": {"id": 43}, "data": "pay:pro30",
+                                                     "message": {"chat": {"id": 8}}}})
+        meth, inv = sent[-1]
+        assert meth == "sendInvoice" and inv["currency"] == "XTR" and inv["provider_token"] == ""
+        b.handle({"update_id": 7, "pre_checkout_query": {"id": "q1", "invoice_payload": inv["payload"]}})
+        assert sent[-1] == ("answerPreCheckoutQuery", {"pre_checkout_query_id": "q1", "ok": True})
+        b.handle({"update_id": 8, "message": {"chat": {"id": 8}, "from": {"id": 43}, "successful_payment": {
+            "invoice_payload": inv["payload"], "telegram_payment_charge_id": "ch_1", "currency": "XTR",
+            "total_amount": 150}}})
+        assert "CO-" in sent[-1][1]["text"]
+        note = sqlite3.connect(db).execute("SELECT note FROM keys WHERE tg_user='43'").fetchone()[0]
+        assert note == "stars:ch_1"
+        # отозванный ключ перестаёт работать и в программе
+        assert lic._post("/api/admin/revoke", {"key": key}).get("error") == "forbidden"
+        assert store.revoke(key)
+        ok, msg = lic.check()
+        assert not ok and not lic.is_premium() and msg == lic.ERRORS["revoked"]
+        return f"ключ вида {key[:8]}…, подделки отклонены, лимит компьютеров работает"
+    finally:
+        srv.shutdown()
+        S.reset("license_server")
+        lic.forget()
+
+
+@test
+def test_premium_stub():
+    """Пока бота нет, у пользователей вкладка «Премиум» — заглушка «Скоро»."""
+    from app import license as lic
+    real = lic.dev_mode
+    lic.dev_mode = lambda: False
+    try:
+        lic.forget()
+        assert not lic.available()
+        S.update(license_bot="https://t.me/test_bot")
+        assert lic.available()
+    finally:
+        S.reset("license_bot")
+        lic.dev_mode = real
+
+
+@test
+def test_pricing_not_negative():
+    """Ни один платный тариф не уходит в минус, даже если выбрать весь лимит самой дорогой моделью."""
+    if not os.path.isdir(os.path.join(ROOT, "server")):
+        return "пропущен (папка server есть только у владельца)"
+    sys.path.insert(0, os.path.join(ROOT, "server"))
+    import pricing
+    from plans import OFFERS, period_credits
+    for code, o in OFFERS.items():
+        worst, typical = pricing.offer_costs(code)
+        assert o["stars"] * pricing.STAR_NET_USD >= worst, (code, worst)
+        assert o["usdt"] >= worst, (code, worst)
+        assert typical < worst
+    assert period_credits("pro", 7) == 47 and period_credits("pro", 120) == 200
+    assert "Pro+" in pricing.main()
+
+
+@test
+def test_i18n():
+    """Переводы: все показываемые тексты есть на украинском и английском, «{}» на месте; перевод на выходе работает."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import i18n_extract
+    from app import i18n
+    strings = i18n_extract.collect()
+    for code in ("uk", "en"):
+        cat = i18n.catalog(code)
+        missing = [x for x in strings if not cat.get(x)]
+        assert not missing, (code, missing[:5])
+        bad = [k for k, v in cat.items() if k.count("{}") != v.count("{}")]
+        assert not bad, (code, bad[:5])
+    try:
+        i18n.load("en")
+        assert i18n.tr("Сохранить") == "Save"
+        assert i18n.tr("Жду «Клод, …» или F7") == "Waiting for “Claude, …” or F7"        # шаблон с подстановкой
+        assert i18n.tr("560 пикс.") == "560 px"
+        assert i18n.tr("голосом · 14:02 · со скриншотом") == "by voice · 14:02 · with a screenshot"
+        assert i18n.tr("Какой-то текст пользователя") == "Какой-то текст пользователя"   # чего нет — как есть
+        i18n.load("uk")
+        assert i18n.tr("Настройки") == "Налаштування" and i18n.tr("Премиум") == "Преміум"
+        if UI:
+            import tkinter as tk
+            i18n.install_tk()
+            r = tk.Tk()
+            r.withdraw()
+            lbl = tk.Label(r, text="Закрыть")
+            assert lbl.cget("text") == "Закрити"
+            lbl.config(text="Сохранить")
+            assert lbl.cget("text") == "Зберегти"
+            r.destroy()
+    finally:
+        i18n.load("ru")
+    from app.prompts import default_system_prompt
+    S.update(ui_language="en")
+    try:
+        assert "in English" in default_system_prompt()
+    finally:
+        S.reset("ui_language")
+
+
+# ---------------------------------------------------------------- окна (--ui)
+
+class FakeSession:
+    sent = []
+
+    def __init__(self, ui_q, cli, prompt_file, model, effort, max_turns):
+        self.ui_q = ui_q
+
+    def alive(self):
+        return True
+
+    def start(self):
+        return True
+
+    def send(self, rid, content):
+        FakeSession.sent.append(content)
+        self.ui_q.put(("delta", rid, "**Скажи:** Процесс — отдельная программа, поток — её часть."))
+        self.ui_q.put(("done", rid))
+
+    def stop(self):
+        pass
+
+    def restart(self):
+        pass
+
+
+def fake_cli_ask(ui_q, cli, rid, content, session_id, gen, cancel, set_proc):
+    fake_cli_ask.calls.append((content, session_id))
+    ui_q.put(("session", gen, "sess-1"))
+    for part in (fake_cli_ask.parts or ("**Ответ:** 42\n", "```python\nprint(1)\n```\n", "$$\\frac{1}{2}$$\n")):
+        time.sleep(0.02)
+        ui_q.put(("delta", rid, part))
+    ui_q.put(("done", rid))
+
+
+fake_cli_ask.calls = []
+fake_cli_ask.parts = None
+
+
+class Dummy(threading.Thread):
+    def __init__(self, *a, **k):
+        super().__init__(daemon=True)
+        self.q = queue.Queue()
+        self.level = 0.0
+        self.device_name = "тест"
+        self.model_name = "large-v3-turbo"
+        self.where = "процессор"
+        self.switching = None
+        self.hotwords = None
+        self.tap = None
+
+    def run(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def request_model(self, name):
+        self.model_name = name
+
+    def engine_changed(self):
+        self.engine_changes = getattr(self, "engine_changes", 0) + 1
+
+
+class DummyTranscriber(Dummy):
+    def __init__(self, audio_q, ui_q, models, paused):
+        super().__init__()
+        self.ui_q, self.models = ui_q, models
+
+    def run(self):
+        self.models.mic_name = "small"
+        self.models.mic_ready.set()
+        self.ui_q.put(("ready",))
+
+
+class DummyAudio:
+    def __init__(self, ui_q):
+        self.state, self.error, self.devices, self.default_name, self.all_names = "ok", "", [], "", ["Наушники"]
+        self.seg = None
+
+    def start(self):
+        pass
+
+    def close(self):
+        pass
+
+    def refresh_if_stale(self):
+        pass
+
+    def level(self, seconds=0.3):
+        return 0.1
+
+    def device_levels(self, seconds=0.3):
+        return [("Наушники", 0.1)]
+
+    def segment(self, t0, t1):
+        return (0.1 * np.sin(np.arange(48000 * 4) / 10)).astype(np.float32), 48000, "Наушники"
+
+
+class DummyHK:
+    def __init__(self, on_event, esc_active=None):
+        self.capture = None
+        self.mode = "тест"
+
+    def start(self, actions):
+        return True
+
+    def set_binds(self, actions):
+        self.actions = actions
+
+    def capture_next(self, cb):
+        cb("<ctrl>+<f6>")
+
+
+def pump(app, secs=0.5):
+    t_end = time.time() + secs
+    while time.time() < t_end:
+        app.root.update()
+        time.sleep(0.01)
+
+
+def _quiet_tk():
+    """Окна тестов не забирают фокус клавиатуры у программ пользователя."""
+    import tkinter as tk
+    tk.Misc.focus_force = lambda self: None
+    tk.Misc.focus_set = lambda self: None
+    orig = tk.Wm.wm_deiconify
+
+    def deiconify(self):          # любое окно тестов показывается полностью прозрачным
+        try:
+            self.wm_attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
+        return orig(self)
+    tk.Wm.wm_deiconify = tk.Wm.deiconify = deiconify
+
+
+class FakeWeb:
+    """Подставное главное окно: запоминает, что программа отправила бы в окно."""
+
+    def __init__(self):
+        self.sent = []
+        self.visible = True
+        self.ready = False
+        self.hwnd = None
+        self._rect = (100, 100, 660, 800)
+        self.win = None
+
+    def send(self, name, payload=None, key=None):
+        self.sent.append((name, payload))
+
+    def last(self, name):
+        for n, p in reversed(self.sent):
+            if n == name:
+                return p
+        return None
+
+    def all(self, name):
+        return [p for n, p in self.sent if n == name]
+
+    def mark_ready(self):
+        self.ready = True
+
+    def rect(self):
+        return self._rect
+
+    def set_rect(self, x, y, w, h):
+        self._rect = (x, y, x + w, y + h)
+
+    def scale(self):
+        return 1.0
+
+    def show(self):
+        self.visible = True
+
+    def hide(self):
+        self.visible = False
+
+    def unminimize(self):
+        pass
+
+    def focus(self):
+        self.send("focus", {})
+
+    def destroy(self):
+        pass
+
+    def refresh_backdrop(self):
+        pass
+
+    def set_click_through(self, on):
+        self.through = on
+        return True
+
+
+def fake_page(cls):
+    """Окно настроек или знакомства без движка Edge: та же логика, события копятся в .sent."""
+    class Fake(FakeWeb, cls):
+        hwnd = None
+
+        def __init__(self, app, *args):
+            FakeWeb.__init__(self)
+            self.closed = False
+            real, webwin.PageWindow.__init__ = webwin.PageWindow.__init__, lambda self, app, rect=None: setattr(self, "app", app)
+            try:
+                cls.__init__(self, app, *args)
+            finally:
+                webwin.PageWindow.__init__ = real
+            self.on_ready()
+    from app import webwin
+    return Fake
+
+
+def _patch_devices():
+    from app import ui_main, stt
+    _quiet_tk()
+    ui_main.Listener = Dummy
+    ui_main.SystemAudio = DummyAudio
+    ui_main.HotkeyManager = DummyHK
+    ui_main.cli_ask = fake_cli_ask
+    ui_main.ClaudeSession = FakeSession
+    S.update(welcome_seen=True, hide_hint_seen=True)
+    ui_main.find_claude = lambda: sys.executable          # «Claude Code найден»
+    stt.Transcriber = DummyTranscriber
+    stt.ListenTranscriber = lambda ui_q, models: Dummy()
+
+
+def make_app():
+    from app import ui_main
+    _patch_devices()
+    app = ui_main.App(web=FakeWeb())
+    app._setup()
+    app.web_ready()
+    pump(app, 1.0)
+    return app
+
+
+@test
+def test_ui_main_window():
+    if not UI:
+        return "пропущен (нужен --ui)"
+    app = make_app()
+    web = app.web
+    try:
+        assert app.ready and web.ready
+        assert not web.all("begin"), "при запуске окно должно быть пустым"
+        init = web.last("init")
+        assert init["hotkeys"]["listen"] == "F7" and init["mode"]["ok"] and init["theme"]["vars"]["bg"]
+        assert init["hotkeys"]["region"] == "F10" and init["theme"]["vars"]["on-accent"]
+        # «Клод, …» → скриншот + ответ, продолжение диалога через session_id
+        app.on_heard("Клод, реши задачу")
+        pump(app, 1.0)
+        content, sid = fake_cli_ask.calls[-1]
+        assert any(b["type"] == "image" for b in content) and sid is None
+        b = web.last("begin")
+        assert b["question"] == "реши задачу" and b["src"] == "voice" and b["thumb"].startswith("data:image/jpeg")
+        f = web.last("finish")
+        assert f["id"] == b["id"] and "42" in f["md"] and "print(1)" in f["md"] and f["quick"] and not f["error"]
+        assert app.shot_preview(b["id"]).startswith("data:image/jpeg")
+        assert web.last("heard")["text"] == "Услышал: Клод, реши задачу"
+        assert app.session_id == "sess-1" and app.followup_until > time.time()
+        app.on_heard("и ещё без циклов")                   # дополнение без «Клод» в течение нескольких секунд
+        pump(app, 1.0)
+        assert fake_cli_ask.calls[-1][1] == "sess-1"
+        app.followup_until = 0
+        app.on_heard("чужой разговор про погоду")           # без «Клод» и после паузы — не команда
+        assert web.last("heard")["kind"] == "notme"
+        # кнопки под ответом: «Короче» — уточнение в том же диалоге, без скриншота
+        app.quick("Короче")
+        pump(app, 0.8)
+        assert web.last("begin")["src"] == "quick" and web.last("begin")["question"] == "Короче"
+        assert not any(b["type"] == "image" for b in fake_cli_ask.calls[-1][0])
+        assert "короче" in fake_cli_ask.calls[-1][0][-1]["text"]
+        # голосовые команды
+        app.command("скопируй код")
+        assert app.root.clipboard_get() == "print(1)"
+        assert web.last("toast")["text"].startswith("Скопировано")
+        app.command("скрой")
+        assert not app.visible and not web.visible
+        app.command("покажи")
+        assert app.visible and web.visible
+        app.command("вниз")
+        assert web.last("scroll") == {"dir": "down"}
+        app.command("новая задача")
+        assert app.session_id is None and web.last("clear") is not None
+        app.command("без экрана, что такое интеграл")
+        pump(app, 0.8)
+        assert not any(b["type"] == "image" for b in fake_cli_ask.calls[-1][0])
+        assert web.last("begin")["meta"] == "без скриншота"
+        # F7: запись → отмена; запись → конец → распознавание → «Скажи:»
+        app.listen_start()
+        pump(app, 0.2)
+        assert app.rec is not None and app.listen_pause.is_set() and web.last("rec")["on"]
+        assert web.last("status")["step"] == "hear"
+        app.listen_cancel()
+        pump(app, 0.2)
+        assert app.rec is None and not app.listen_pause.is_set() and not web.last("rec")["on"]
+        app.listen_start()
+        app.listen_finish()
+        pump(app, S.listen_post_seconds + 0.5)
+        job_id, audio = app.listen_tr.q.get_nowait()
+        assert len(audio) > 16000 and app.last_f7_audio is not None
+        app.ui_q.put(("listen_text", job_id, "чем процесс отличается от потока", "ru", 1.0, None))
+        pump(app, 0.8)
+        assert web.last("begin")["src"] == "f7" and web.last("begin")["tab"] == "listen" and "Скажи:" in web.last("finish")["md"] and FakeSession.sent
+        # материалы
+        app.attach_text("## Ключевые слова\nACID, транзакция", "Конспект")
+        pump(app, 0.8)
+        items = web.last("mats")["items"]
+        assert app.materials.items and items and items[0]["title"] == "Конспект"
+        app.remove_material(items[0]["id"])
+        assert not app.materials.items and web.last("mats")["items"] == []
+        # компактный режим: полоска; при ответе — разворачивается
+        S.update(compact=True)
+        pump(app, 0.3)
+        x0, y0, x1, y1 = web.rect()
+        assert y1 - y0 < 70 and web.last("compact")["on"]
+        app.on_heard("Клод, привет")
+        pump(app, 0.8)
+        x0, y0, x1, y1 = web.rect()
+        assert y1 - y0 > 150 and not web.last("compact")["on"]
+        S.update(compact=False)
+        pump(app, 0.3)
+        # вопрос текстом: из поля внизу окна; история сохраняется
+        from app import history
+        n_calls = len(fake_cli_ask.calls)
+        app.focus_entry()
+        assert web.last("focus") is not None
+        app.submit_text("сколько будет 2+2")
+        pump(app, 1.0)
+        assert len(fake_cli_ask.calls) == n_calls + 1 and fake_cli_ask.calls[-1][0][-1]["text"] == "сколько будет 2+2"
+        assert web.last("begin")["src"] == "text"
+        recs = history.load()
+        assert recs and recs[0]["q"] == "сколько будет 2+2" and recs[0]["kind"] == "text" and "42" in recs[0]["a"]
+        assert history.load("2+2") and not history.load("такого точно нет")
+        # чаты: список, поиск, старый чат открывается и продолжается
+        from app.webwin import Bridge
+        h = Bridge(app).chats("2+2")
+        assert h["items"] and h["items"][0]["id"] == app.chat_id and h["items"][0]["tab"] == "ask", h
+        old = app.chat_id
+        app.command("новая задача")
+        assert app.chat_id != old and not Bridge(app).chats("такого точно нет")["items"]
+        n_begin = len(web.all("begin"))
+        app.open_chat(old)
+        pump(app, 0.3)
+        assert app.chat_id == old and len(web.all("begin")) > n_begin and web.last("begin")["old"]
+        app.submit_text("а теперь умножь на три")
+        pump(app, 1.0)
+        assert "2+2" in fake_cli_ask.calls[-1][0][-1]["text"], "переписка старого чата уходит с новым вопросом"
+        # кусок экрана: рамка мышкой → прикладывается к следующему вопросу вместо всего экрана
+        from app.region import RegionPicker
+        got = []
+        picker = RegionPicker(app, got.append)
+        pump(app, 0.3)
+        c = picker.c
+        c.event_generate("<ButtonPress-1>", x=100, y=120)
+        c.event_generate("<B1-Motion>", x=300, y=260)
+        c.event_generate("<ButtonRelease-1>", x=300, y=260)
+        pump(app, 0.2)
+        assert got and got[0].size == (200, 140), got
+        app.set_pending_shot(got[0])
+        assert web.last("shot") == {"w": 200, "h": 140}
+        app.on_heard("Клод, что тут")
+        pump(app, 1.0)
+        imgs = [b for b in fake_cli_ask.calls[-1][0] if b["type"] == "image"]
+        import base64, io
+        from PIL import Image
+        assert imgs and Image.open(io.BytesIO(base64.b64decode(imgs[0]["source"]["data"]))).size == (200, 140)
+        assert app.pending_shot is None and web.last("shot") is None and web.last("begin")["meta"] == "кусок экрана"
+        # история, справка
+        app.open_help()
+        assert web.last("help")["sections"] and "{" not in json.dumps(web.last("help")["sections"], ensure_ascii=False).replace("{}", "")
+        # «Пауза», клики сквозь окно, перемещение стрелками, первое прятанье — с подсказкой
+        app.listen_toggle()
+        assert web.last("listen")["paused"]
+        app.listen_toggle()
+        assert not web.last("listen")["paused"]
+        app.set_click_through(True)
+        assert web.through and web.last("click")["on"] and web.last("click")["key"] == "Ctrl+Alt+X"
+        app.set_click_through(False)
+        assert not web.through and not web.last("click")["on"]
+        x0 = web.rect()[0]
+        app._handle(("move_left",))
+        assert web.rect()[0] < x0
+        S.update(hide_hint_seen=False)
+        app.hide_by_button()
+        assert app.visible and web.last("hidehint")["key"] == "F9"
+        app.hide_confirmed()
+        assert not app.visible and S.hide_hint_seen
+        app.show()
+        # тема меняется сразу, без перезапуска
+        from app.ui_theme import THEMES
+        for th in ("light", "midnight", "dark"):
+            S.update(theme=th)
+            pump(app, 0.3)
+            assert web.last("theme")["vars"]["bg"] == THEMES[th]["BG"], th
+            assert web.last("theme")["vars"]["accent"] == THEMES[th]["ACCENT"]
+        # ответ через другого провайдера (поддельный сервис в формате OpenAI)
+        from app import providers as pv
+        fake = FakeOpenAI()
+        pv.save_key("custom", "good-key")
+        S.update(backend="provider", provider="custom", provider_base_url=fake.url, provider_model="m1")
+        pump(app, 0.3)
+        assert app.provider and not app.cli and web.last("mode")["ok"]
+        app.on_heard("Клод, что такое поток")
+        pump(app, 1.5)
+        assert "Процесс — программа." in web.last("finish")["md"], web.last("finish")
+        assert any(p.get("type") == "image_url" for p in fake.bodies[-1]["messages"][-1]["content"])
+        for k in ("backend", "provider", "provider_base_url", "provider_model"):
+            S.reset(k)
+        pv.save_key("custom", "")
+        fake.srv.shutdown()
+        pump(app, 0.3)
+        # вход в Claude устарел: текст ошибки не дублируется ответом, есть кнопка «Войти в Claude»
+        err = "Failed to authenticate: OAuth session expired and could not be refreshed"
+        app.ask("проверка входа", screen=False)
+        app.busy, app.cur_answer = True, ""
+        rid = app.rid
+        app.ui_q.put(("delta", rid, err))
+        app.ui_q.put(("error", rid, err))
+        pump(app, 0.5)
+        f = web.last("finish")
+        assert f["login"] and not f["fix"] and f["md"] == "" and "/login" in f["hint"], f
+        # настройки на ходу
+        S.update(text_px=17, ghost=True)
+        S.update(hotkey_listen="<f6>")
+        pump(app, 0.3)
+        assert app.hk.actions["listen"] == "<f6>" and web.last("hotkeys")["listen"] == "F6"
+        assert web.last("font")["fs"] == 17 and web.last("prefs") == {"ghost": True}
+        S.reset("text_px", "hotkey_listen", "ghost")
+        pump(app, 0.2)
+    finally:
+        app.root.destroy()
+
+
+@test
+def test_ui_settings():
+    if not UI:
+        return "пропущен (нужен --ui)"
+    from app import license as lic, stt_groq
+    from app.ui_settings import SettingsWindow, TABS
+    from app.ui_welcome import WelcomeWindow
+    from app.config import DEFAULTS
+    app = make_app()
+
+    def flat(items):
+        for i in items:
+            yield i
+            yield from flat(i["items"]) if i["t"] in ("fold", "more") else ()
+    try:
+        win = fake_page(SettingsWindow)(app)
+        app.settings_win = win
+        seen = set()
+        for key, _ in TABS:
+            win.open_tab(key)
+            page = win.last("page")
+            json.dumps(page)                             # всё, что уходит странице, — простые значения
+            assert page["tab"] == key and page["items"]
+            seen |= {i.get("key") for i in flat(page["items"])}
+        # каждую настройку можно поменять в окне (кроме служебных)
+        hidden = {"pos_x", "pos_y", "width", "height", "welcome_seen", "hide_hint_seen", "backend", "provider",
+                  "listen_stt_engine", "listen_whisper_model", "history_max", "mic_threshold_mult", "api_model",
+                  "provider_model", "provider_listen_model", "provider_vision", "provider_base_url", "license_server",
+                  "license_bot", "font_size", "math_fontset"}      # последние два — для окон Tk
+        lost = {k for k in DEFAULTS if k not in seen} - hidden
+        assert not lost, f"нет в окне настроек: {sorted(lost)}"
+        # значения сохраняются и приводятся к нужному виду
+        win.open_tab("tone")
+        win.set_value("answer_length", "short")
+        assert S.answer_length == "short" and [i for i in win.last("page")["items"] if i["t"] == "sample"][0]["len"] == "short"
+        win.set_value("alpha", 70)
+        win.set_value("mic_sensitivity", 5.0)
+        win.set_value("wake_words", "клод, Помидор")
+        assert S.alpha == 0.7 and S.mic_threshold_mult == 2.5 and S.wake_words == ["клод", "помидор"]
+        from app.prompts import default_system_prompt
+        win.set_value("prompt_system", default_system_prompt())
+        assert S.prompt_system == ""
+        S.reset("answer_length", "alpha", "mic_threshold_mult", "wake_words")
+        # распознавание: Groq включается и проверяется
+        S.update(listen_stt_engine="groq", mic_stt_engine="groq")
+        pump(app, 0.3)
+        assert app.listen_tr.engine_changes == 1 and app.transcriber.engine_changes == 1
+        S.reset("listen_stt_engine", "mic_stt_engine")
+        win.open_tab("speech")
+        real_check, stt_groq.check = stt_groq.check, lambda: (0.64, "")
+        try:
+            win.act("groq_check")
+            pump(app, 0.5)
+            assert "0,6 с" in win.msg["groq"][0], win.msg
+        finally:
+            stt_groq.check = real_check
+        app._handle(("stt_notice", "Groq недоступен"))
+        assert app.web.last("sys")["text"] == "Groq недоступен"
+        # модели ИИ: выбор сервиса
+        win.open_tab("models")
+        win.act("use_ai", "gemini")
+        assert S.backend == "provider" and S.provider == "gemini"
+        assert [i for i in win.last("page")["items"] if i["t"] == "card" and i["on"]][0]["title"] == "Gemini"
+        win.act("use_ai", "sub")
+        assert S.backend == "subscription"
+        S.reset("backend", "provider")
+        # клавиши
+        win.open_tab("keys")
+        win.act("key_change", "hotkey_talk")                 # «нажатие» Ctrl+F6 из заглушки
+        pump(app, 0.3)
+        assert S.hotkey_talk == "<ctrl>+<f6>"
+        win.set_key("hotkey_talk", "q")                      # буква без Ctrl — отказ
+        assert S.hotkey_talk == "<ctrl>+<f6>" and "Не назначено" in win.msg["keys"][0]
+        win.act("key_reset", "hotkey_talk")
+        assert S.hotkey_talk == DEFAULTS["hotkey_talk"]
+        win.set_key("hotkey_move", "<ctrl>+<shift>+<left>")
+        assert S.hotkey_move == "<ctrl>+<shift>"
+        S.reset("hotkey_move")
+        win.closed = True
+        real, lic.dev_mode = lic.dev_mode, lambda: False     # как у пользователей: «Премиум» — заглушка «Скоро»
+        try:
+            lic.forget()
+            win = fake_page(SettingsWindow)(app, "premium")
+            win.refresh()
+            txt = json.dumps(win.last("page"), ensure_ascii=False)
+            assert "Скоро" in txt and "Сервер ключей" not in txt and "CO-" not in txt, txt
+            win.closed = True
+        finally:
+            lic.dev_mode = real
+        # знакомство: клавиши нажимаются на картинке, а не выполняются
+        app.welcome_win = w = fake_page(WelcomeWindow)(app)
+        app._handle(("listen",))
+        assert w.last("key") == {"action": "listen"} and app.rec is None
+        S.update(welcome_seen=False)
+        w.close()
+        assert S.welcome_seen and w.closed
+        shot, rect, ok, msg = app.capture_check()
+        assert shot.width > 100 and isinstance(ok, bool) and msg
+    finally:
+        app.root.destroy()
+
+
+@test
+def test_web_window():
+    """Настоящее окно на движке Edge с настоящей логикой (заглушки вместо микрофона и Claude): формулы, код,
+    «Скажи:», окно не листается само, компактный режим, невидимость, нет на панели задач."""
+    if not UI:
+        return "пропущен (нужен --ui)"
+    from app import webwin, winsys
+    if not webwin.available():
+        return "пропущен (нет pywebview)"
+    from app import ui_main
+    _patch_devices()
+    S.update(pos_x=60, pos_y=60, width=520, height=700, ui_language="en")
+    app = ui_main.App()
+    app._quit = lambda: app.web.destroy()
+    res = {}
+    real_cursor = ui_main.cursor_xy
+
+    def js(code):
+        return app.web.win.evaluate_js(code)
+
+    def wait(cond, secs=8.0):
+        t = time.time() + secs
+        while time.time() < t:
+            try:
+                if cond():
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.1)
+        return False
+
+    def n(sel):
+        return js(f"document.querySelectorAll({json.dumps(sel)}).length")
+
+    def unseen(h):
+        """Окно проверки полностью прозрачное и не мешает мышке."""
+        u = winsys.user32
+        u.SetWindowLongW(h, -20, u.GetWindowLongW(h, -20) | 0x80000 | 0x20)
+        u.SetLayeredWindowAttributes(h, 0, 0, 2)
+
+    def flow():
+        try:
+            res["ready"] = wait(lambda: app.web.ready and app.ready, 25)
+            h = app.web.hwnd
+            unseen(h)
+            res["tool"] = winsys.is_tool_window(h)
+            res["en_tab"] = js("document.querySelector('#tabs [data-tab=listen]').textContent")
+            res["en_tip"] = js("document.getElementById('bGear').dataset.tip")
+            res["native"] = n("select, [title]")             # их рисовал бы сам Edge — видно на показе экрана
+            res["affinity"] = winsys.get_affinity(h)
+            # ответ с формулой, кодом и таблицей
+            fake_cli_ask.parts = ["Формула: $T = 2\\pi\\sqrt{\\frac{l}{g}}$ и отдельно:\n\n$$\\frac52 + \\sqrt2$$\n\n",
+                                  "| a | b |\n|---|---|\n| 1 | 2 |\n\n", "```python\nprint('hi')\n```\n"]
+            app.ui_q.put(("call", lambda: app.submit_text("покажи формулу")))
+            res["answer"] = wait(lambda: n(".card .acts") >= 1)
+            res["katex"] = n(".card .katex")
+            res["display"] = n(".card .katex-display")
+            res["mfall"] = n(".card .mfall")
+            res["code"] = js("document.querySelector('.codeb .ch span').textContent")
+            res["hl"] = n(".codeb .hljs-built_in, .codeb .hljs-string")
+            res["table"] = n(".card table td")
+            # много вопросов: каждый новый встаёт в верх ленты
+            fake_cli_ask.parts = ["Строка ответа.\n\n" * 30]
+            for i in range(3):
+                app.ui_q.put(("call", lambda i=i: app.submit_text(f"вопрос {i}")))
+                wait(lambda i=i: n(".card") >= 2 + i and n(".card .acts") >= 2 + i)
+            res["top"] = js("(() => { const f = document.getElementById('feedAsk'), c = [...f.querySelectorAll('.card')].pop();"
+                            " return Math.round(c.getBoundingClientRect().top - f.getBoundingClientRect().top); })()")
+            # сам пролистал вверх — новый текст не утаскивает окно
+            scroll_up = ("(() => { const f = document.getElementById('feedAsk');"
+                         " f.dispatchEvent(new WheelEvent('wheel', {deltaY: -100})); f.scrollTop = 0; return 1; })()")
+            fake_cli_ask.parts = ["Ещё ответ.\n\n" * 5]
+            app.ui_q.put(("call", lambda: app.ask("дополни", screen=False)))
+            wait(lambda: n(".card") >= 5)
+            js(scroll_up)
+            wait(lambda: n(".card .acts") >= 5)
+            time.sleep(0.3)
+            res["kept"] = js("document.getElementById('feedAsk').scrollTop")
+            res["down"] = js("document.getElementById('down').classList.contains('on')")
+            # F7: «Скажи:» — отдельным блоком
+            app.ui_q.put(("call", lambda: app.ask("чем процесс отличается от потока", screen=False, listen=True)))
+            res["say"] = wait(lambda: n(".card .say") >= 1)
+            res["say_tab"] = js("document.documentElement.classList.contains('t-listen')")
+            # второе окно (настройки): тоже невидимо для захвата и не на панели задач, закрывается без последствий
+            app.ui_q.put(("call", lambda: app.open_settings("models")))
+            res["set_ready"] = wait(lambda: app.settings_win is not None and app.settings_win.ready, 15)
+            sw = app.settings_win
+            unseen(sw.hwnd)
+            res["set_cards"] = wait(lambda: sw.win.evaluate_js("document.querySelectorAll('.card').length") >= 4)
+            res["set_native"] = sw.win.evaluate_js("document.querySelectorAll('select, [title]').length")
+            res["set_guard"] = (winsys.is_tool_window(sw.hwnd), winsys.get_affinity(sw.hwnd))
+            app.ui_q.put(("call", sw.close))
+            res["set_closed"] = wait(lambda: sw.hwnd is None) and n("#tabs") == 1
+            # призрачный режим: мышка ушла с окна — бледнеет, вернулась — нет (мышка подставная)
+            ui_main.cursor_xy = lambda: (-5000, -5000)
+            app.ui_q.put(("call", lambda: S.update(ghost=True)))
+            res["ghost_away"] = wait(lambda: js("document.documentElement.classList.contains('ghost') && "
+                                                "!document.documentElement.classList.contains('hover')"))
+            L, T_, R, B = app.web.rect()
+            ui_main.cursor_xy = lambda: ((L + R) // 2, (T_ + B) // 2)
+            res["ghost_over"] = wait(lambda: js("document.documentElement.classList.contains('hover')"))
+            app.ui_q.put(("call", lambda: S.reset("ghost")))
+            ui_main.cursor_xy = real_cursor
+            # компактный режим — окно становится полоской
+            app.ui_q.put(("call", lambda: S.update(compact=True)))
+            wait(lambda: js("document.documentElement.classList.contains('island')"))
+            time.sleep(0.4)
+            L, T, R, B = app.web.rect()
+            res["island_h"] = B - T
+            app.ui_q.put(("call", lambda: S.update(compact=False)))
+            wait(lambda: not js("document.documentElement.classList.contains('island')"))
+            time.sleep(0.4)
+            L, T, R, B = app.web.rect()
+            res["full_h"] = B - T
+        except Exception:
+            res["exc"] = traceback.format_exc()
+        finally:
+            app.web.destroy()
+
+    threading.Thread(target=flow, daemon=True).start()
+    app.run()
+    for k in ("pos_x", "pos_y", "width", "height", "compact", "ui_language"):
+        S.reset(k)
+    from app import i18n
+    i18n.load("ru")
+    fake_cli_ask.parts = None
+    assert "exc" not in res, res.get("exc")
+    assert res["ready"], "окно не загрузилось"
+    assert res["tool"], "у окна не должно быть кнопки на панели задач"
+    assert res["affinity"] == winsys.WDA_EXCLUDEFROMCAPTURE, hex(res["affinity"] or 0)
+    assert res["answer"] and res["katex"] >= 2 and res["display"] >= 1 and res["mfall"] == 0, res
+    assert res["code"] == "Python" and res["hl"] >= 1 and res["table"] == 2, res
+    assert 0 <= res["top"] <= 30, f"новый вопрос должен вставать в верх окна: {res['top']}"
+    assert res["kept"] == 0 and res["down"], f"пролистанное окно не должно уезжать: {res}"
+    assert res["say"], "«Скажи:» должно быть отдельным блоком"
+    assert res["island_h"] < 90 and res["full_h"] > 400, res
+    assert res["ghost_away"] and res["ghost_over"], "призрачный режим: окно должно знать, над ним ли мышка"
+    assert res["en_tip"] == "Settings", res
+    assert res["native"] == 0 and res["set_native"] == 0, "системные списки и подсказки видны на показе экрана"
+    assert res["say_tab"] and res["set_ready"] and res["set_cards"] and res["set_closed"], res
+    assert res["set_guard"] == (True, winsys.WDA_EXCLUDEFROMCAPTURE), res
+    return f"формул {res['katex']}, окно-полоска {res['island_h']} пикс."
+
+
+@test
+def test_ui_wizard():
+    if not UI:
+        return "пропущен (нужен --ui)"
+    from app import ui_wizard, audio
+    audio.Listener = Dummy
+    audio.SystemAudio = DummyAudio
+    import app.hotkeys as hk
+    hk.HotkeyManager = DummyHK
+    ui_wizard.HotkeyManager = DummyHK
+    _quiet_tk()
+    ui_wizard.Wizard._close_running_overlay = lambda self: None   # не закрывать настоящий оверлей
+    w = ui_wizard.Wizard()
+    try:
+        w.root.attributes("-alpha", 0.0)
+        for key in [k for k, _ in ui_wizard.STEPS] + ["finish"]:
+            w.show(key)
+            for _ in range(20):
+                w.root.update()
+                time.sleep(0.02)
+        assert w.marks["keys"] == "done"
+    finally:
+        for fn in w.cleanups:
+            fn()
+        w.root.destroy()
+
+
+# ---------------------------------------------------------------- настоящее распознавание (--whisper)
+
+@test
+def test_whisper_wake_phrases():
+    if not WHISPER:
+        return "пропущен (нужен --whisper)"
+    import subprocess
+    import wave
+    from app import stt
+    from app.audio import to_16k
+    from app.textfmt import split_wake
+    if not stt.model_cached("small"):
+        return "пропущен (модель small не скачана)"
+    phrases = ["Клод, реши задачу на экране.", "Клод, стоп.", "Клод, новая задача.", "Клод, скопируй код."]
+    ok = 0
+    tr = REAL_TRANSCRIBER(queue.Queue(), queue.Queue(), stt.Models(), threading.Event())
+    tr.models.mic, tr.where = stt.load_whisper("small", "cpu")
+    tr.models.mic_name = "small"
+    for i, ph in enumerate(phrases):
+        path = os.path.join(TMP, f"w{i}.wav")
+        ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+              f"$s.SetOutputToWaveFile('{path}'); $s.Speak('{ph}'); $s.Dispose()")
+        if subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True).returncode != 0:
+            return "пропущен (нет синтеза речи Windows)"
+        with wave.open(path, "rb") as w:
+            sr = w.getframerate()
+            a = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32) / 32768
+        text = tr.transcribe(to_16k(a, sr))
+        ok += split_wake(text) is not None
+    assert ok >= 3, f"«Клод» узнан только в {ok} из {len(phrases)}"
+    return f"«Клод» узнан в {ok} из {len(phrases)}"
+
+
+def main():
+    failed = 0
+    only = [a[2:] for a in sys.argv if a.startswith("k=")]      # k=web_window — только эти проверки (можно несколько)
+    if only:
+        RESULTS[:] = [fn for fn in RESULTS if any(o in fn.__name__ for o in only)]
+    skip = [a[2:] for a in sys.argv if a.startswith("x=")]
+    RESULTS[:] = [fn for fn in RESULTS if not any(o in fn.__name__ for o in skip)]
+    for fn in RESULTS:
+        t0 = time.time()
+        try:
+            note = fn()
+            print(f"  ✓ {fn.__name__} ({time.time() - t0:.1f} с)" + (f" — {note}" if note else ""))
+        except Exception:
+            failed += 1
+            print(f"  ✕ {fn.__name__}\n" + "".join("      " + line for line in traceback.format_exc().splitlines(True)))
+    shutil.rmtree(TMP, ignore_errors=True)
+    print(f"\nИтого: {len(RESULTS) - failed} из {len(RESULTS)} прошли" + (f", {failed} с ошибками" if failed else ""))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

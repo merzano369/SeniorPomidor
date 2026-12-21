@@ -1,0 +1,37 @@
+/* Настройки — по макету design/mockups/03-settings */
+#nav { width: 264px; flex: none; padding: 20px 12px; background: var(--well2); display: flex; flex-direction: column; gap: 4px; }
+#nav .t { padding: 4px 14px 16px; font-size: 18px; font-weight: 600; } #tabs { display: flex; flex-direction: column; gap: 4px; }
+#tabs button { height: 46px; flex: none; padding: 0 14px; border-radius: 17px; text-align: left; font-weight: 500; color: var(--ic); }
+#tabs button:hover { background: var(--fill-low); } #tabs button[aria-current=page] { background: var(--fill); color: var(--fg); }
+#right { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+header { display: flex; align-items: center; justify-content: space-between; padding: 16px 14px 8px 32px; } header h1 { font-size: 22px; font-weight: 600; }
+#page { flex: 1; min-height: 0; padding: 12px 32px 32px; display: flex; flex-direction: column; gap: 22px; } #page > * { flex: none; }
+.r { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 44px; } .r .l { flex: 1; min-width: 0; line-height: 22px; }
+.r .l small, .small { display: block; font-size: 13px; line-height: 20px; color: var(--ic); }
+.sel { height: 46px; width: 260px; padding: 0 12px 0 14px; border-radius: 17px; background: var(--well); display: flex; align-items: center; gap: 8px; flex: none; text-align: left; }
+.sel span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sw { width: 48px; height: 28px; flex: none; border-radius: 14px; background: var(--well); padding: 3px; transition: background .14s; }
+.sw::after { content: ""; display: block; width: 22px; height: 22px; border-radius: 11px; background: var(--faint); transition: transform .14s, background .14s; }
+.sw[aria-checked=true] { background: var(--accent); } .sw[aria-checked=true]::after { transform: translateX(20px); background: var(--on-accent); }
+input[type=text], input[type=password], textarea { border: 0; border-radius: 17px; background: var(--well); height: 46px; width: 260px; padding: 0 14px; }
+textarea { width: 100%; height: auto; padding: 14px 16px; border-radius: 20px; line-height: 22px; resize: none; display: block; } textarea.mono { font: 13px/20px var(--mono); }
+.txt { display: flex; gap: 8px; align-items: center; flex: none; } .col { display: flex; flex-direction: column; gap: 10px; }
+.rng { display: flex; align-items: center; gap: 14px; width: 260px; flex: none; } .rng output { min-width: 62px; text-align: right; font-size: 14px; white-space: nowrap; }
+.wide { display: flex; flex-direction: column; gap: 8px; } .wide .top { display: flex; justify-content: space-between; }
+input[type=range] { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; width: 100%; height: 44px; margin: 0; background: none; cursor: default; }
+input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--accent) var(--p, 0%), var(--well) var(--p, 0%)); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; margin-top: -7px; border-radius: 10px; background: var(--accent); }
+.h { margin-bottom: -10px; } .h h2 { font-size: 15px; font-weight: 600; } .p { line-height: 23px; color: var(--ic); margin-bottom: -6px; }
+.card { padding: 14px 18px; border-radius: 20px; background: var(--fill-low); display: flex; flex-direction: column; gap: 10px; } .card.on { background: var(--fill-on); }
+.card + .card { margin-top: -10px; } .fold { display: flex; flex-direction: column; gap: 12px; margin-top: -10px; } .fold .card + .card { margin-top: 0; }
+.card .in { display: flex; align-items: center; gap: 12px; } .card .w { flex: 1; min-width: 0; } .card .n { display: flex; align-items: center; gap: 10px; font-weight: 500; flex-wrap: wrap; overflow-wrap: anywhere; }
+.card .m { margin-top: 3px; font-size: 13px; line-height: 20px; color: var(--muted); } .card .btn { min-width: 100px; } .card .btn.quiet { min-width: 0; padding: 0 8px; } .card .quote { line-height: 23px; white-space: pre-wrap; user-select: text; }
+.bar { height: 6px; border-radius: 3px; background: var(--well); overflow: hidden; } .bar i { display: block; height: 6px; border-radius: 3px; background: var(--accent); width: 0; } .meter { width: 260px; flex: none; }
+.sample { padding: 18px 20px; border-radius: 20px; background: var(--fill-low); display: flex; flex-direction: column; gap: 8px; } .sample small { font-size: 13px; color: var(--muted); } .sample div { line-height: 23px; min-height: 92px; }
+.preview { padding: 14px 18px; border-radius: 20px; background: var(--fill-low); line-height: 1.5; }
+.link { align-self: flex-start; min-height: 44px; font-size: 14px; font-weight: 500; color: var(--accent2); display: flex; align-items: center; gap: 6px; } .link:hover { text-decoration: underline; }
+.more { border-top: 1px solid var(--line); padding-top: 6px; margin-bottom: -12px; } .more .link { width: 100%; color: var(--fg); justify-content: space-between; font-size: 15px; } .more .body { display: flex; flex-direction: column; gap: 18px; padding: 8px 0 14px; }
+.keyr { min-height: 68px; display: flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--line); margin-bottom: -22px; } .keyr .l { flex: 1; } .keyr kbd { padding: 7px 12px; border-radius: 10px; background: var(--well); font-size: 14px; } .keyr kbd.wait { background: var(--accent); color: var(--on-accent); }
+.keyr + .note { margin-top: 22px; } .note { font-size: 13px; line-height: 20px; color: var(--ic); white-space: pre-line; margin-top: -8px; } .note.ok { color: var(--ok); } .note.err, .card .err { color: var(--err); } .card .err { font-size: 13px; } .note.warn { color: var(--warn); }
+.btns { display: flex; flex-wrap: wrap; gap: 10px; } .pre { margin: 0; padding: 14px 16px; border-radius: 20px; background: var(--well); font: 13px/20px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+#modal .box.big { width: min(760px, 92%); } #modal .box.big #modalTxt { max-height: 460px; overflow-y: auto; font-size: 14px; user-select: text; } #toast { bottom: 28px; }

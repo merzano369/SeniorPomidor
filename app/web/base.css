@@ -1,0 +1,92 @@
+/* Senior Pomidor — общее для всех окон: шрифты, цвета, кнопки, списки. Макеты — design/mockups.
+   Цвета приходят из программы (темы, ui_main.theme_vars); здесь — значения основной темы, чтобы не мигало при запуске. */
+@import url(fonts/fonts.css);
+:root {
+  --bg:#303339; --bg2:#26292e; --bg3:#3b3e44; --bg4:#4a4d53; --fg:#f3f4f6; --muted:#cfd3d9; --faint:#aab0b9;
+  --accent:#a9cdfb; --accent2:#d7e8ff; --on-accent:#14202f; --code-bg:#1b1d21; --code-fg:#e6e9ee;
+  --err:#ffa3a3; --ok:#a5e3c0; --warn:#f3cf8e; --info:#a9cdfc; --purple:#cdbbff; --teal:#9adfe6; --rec:#ff9aa5;
+  --well: rgba(15,17,20,.5); --well2: rgba(15,17,20,.35);             /* углублённое: поле ввода, подсказка */
+  --fill: rgba(255,255,255,.14); --fill-on: rgba(255,255,255,.18); --fill-low: rgba(255,255,255,.1);
+  --line: rgba(255,255,255,.12); --scrim: rgba(15,17,20,.4); --ic: #e3e6ea;
+  --fs: 15px; --alpha: .84;
+  --mono: "JetBrains Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+body { font: 15px/1.5 Onest, "Segoe UI", system-ui, sans-serif; color: var(--fg); user-select: none; }
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: default; border: 0; background: none; padding: 0; }
+html.protect, html.protect * { cursor: default !important; }   /* «рука» и «I» над пустым местом выдали бы окно */
+::placeholder { color: color-mix(in srgb, var(--fg) 72%, transparent); opacity: 1; }
+:focus { outline: none; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+h1, h2, h3, p { margin: 0; }
+svg.i { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; display: block; }
+svg.i.s { width: 16px; height: 16px; }
+
+/* окно: прозрачен только фон, текст остаётся чётким */
+.window { position: absolute; inset: 0; border-radius: 28px; overflow: hidden; display: flex;
+          background: color-mix(in srgb, var(--bg) calc(var(--alpha) * 100%), transparent); }
+.window::after { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 1px solid var(--line); pointer-events: none; z-index: 70; }
+.solid { background: color-mix(in srgb, var(--bg) 94%, transparent); }
+
+/* кнопки */
+.ib { width: 44px; height: 44px; flex: none; border-radius: 15px; color: var(--ic); display: grid; place-items: center; transition: background .12s; }
+.ib:hover, .ib.on { background: var(--fill); }
+.btn { height: 44px; padding: 0 16px; border-radius: 15px; background: var(--fill); color: var(--fg); font-size: 14px; font-weight: 500;
+       display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; flex: none; transition: background .12s; }
+.btn:hover { background: color-mix(in srgb, var(--fg) 22%, transparent); }
+.btn.pri { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.pri:hover { background: color-mix(in srgb, var(--accent) 88%, white); }
+.btn.danger { color: var(--err); }
+.btn.quiet { background: none; color: var(--accent2); padding: 0 4px; }
+.btn.quiet:hover { background: none; text-decoration: underline; }
+.btn:disabled { opacity: .5; pointer-events: none; }
+.seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 20px; background: color-mix(in srgb, var(--well) 90%, transparent); flex: none; }
+.seg button { height: 40px; padding: 0 16px; border-radius: 17px; font-size: 14px; font-weight: 500; color: var(--muted); white-space: nowrap; transition: background .12s; }
+.seg button:hover { color: var(--fg); }
+.seg button[aria-pressed=true] { background: var(--fill-on); color: var(--fg); }
+kbd { font-family: var(--mono); }
+.tag { padding: 3px 10px; border-radius: 9px; background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent2); font-size: 13px; line-height: 1.5; white-space: nowrap; }
+
+/* прокрутка */
+.scroll { overflow-y: auto; }
+.scroll::-webkit-scrollbar, .code::-webkit-scrollbar { width: 8px; height: 8px; }
+.scroll::-webkit-scrollbar-track, .code::-webkit-scrollbar-track { background: transparent; }
+.scroll::-webkit-scrollbar-thumb, .code::-webkit-scrollbar-thumb { background: var(--fill); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+.scroll::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--fg) 34%, transparent); }
+
+/* выпадающее меню: своё, в самом окне (список Windows — отдельное окно, его было бы видно на демонстрации) */
+.menu { position: absolute; display: none; min-width: 200px; max-width: calc(100% - 16px); max-height: min(420px, calc(100% - 16px)); overflow-y: auto; z-index: 40;
+        padding: 6px; border-radius: 20px; background: color-mix(in srgb, var(--bg2) 98%, transparent); box-shadow: 0 18px 44px rgba(20,24,32,.45); }
+.menu.on { display: block; }
+.menu .it { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 12px; border-radius: 14px; font-size: 14px; text-align: left; }
+.menu .it:hover, .menu .it.kb { background: var(--fill); }
+.menu .it .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.menu .it .r { color: var(--faint); font-size: 12px; white-space: nowrap; }
+.menu .it[aria-selected=true] { background: var(--fill-low); font-weight: 500; }
+.menu .lbl { padding: 8px 12px 2px; font-size: 12px; color: var(--muted); }
+.menu .sep { height: 1px; margin: 6px 10px; background: var(--line); }
+
+/* подсказка, сообщение, вопрос */
+#tip { position: absolute; z-index: 90; pointer-events: none; max-width: 280px; padding: 6px 10px; border-radius: 10px; font-size: 12px; line-height: 17px;
+       background: var(--bg2); color: var(--fg); box-shadow: 0 6px 18px rgba(20,24,32,.4); opacity: 0; transition: opacity .12s; }
+#tip.on { opacity: 1; }
+#toast { position: absolute; left: 50%; bottom: 128px; z-index: 80; max-width: 88%; padding: 10px 16px; border-radius: 17px; font-size: 14px; font-weight: 500;
+         display: flex; gap: 8px; align-items: center; background: var(--fg); color: var(--bg); opacity: 0; transform: translate(-50%, 10px); pointer-events: none; transition: opacity .18s, transform .18s; }
+#toast.on { opacity: 1; transform: translate(-50%, 0); }
+#modal { position: absolute; inset: 0; z-index: 75; background: var(--scrim); display: none; place-items: center; }
+#modal.on { display: grid; }
+#modal .box { width: min(420px, 88%); padding: 22px; border-radius: 24px; background: var(--bg2); box-shadow: 0 18px 44px rgba(20,24,32,.45); font-size: 15px; line-height: 23px; white-space: pre-line; }
+#modal .btns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+
+/* края для изменения размера */
+.rz { position: absolute; z-index: 85; }
+.rz[data-e=l] { left: 0; top: 60px; bottom: 20px; width: 5px; } .rz[data-e=r] { right: 0; top: 60px; bottom: 20px; width: 5px; }
+.rz[data-e=b] { left: 24px; right: 24px; bottom: 0; height: 5px; }
+.rz[data-e=bl] { left: 0; bottom: 0; width: 20px; height: 20px; } .rz[data-e=br] { right: 0; bottom: 0; width: 20px; height: 20px; }
+html:not(.protect) .rz[data-e=l], html:not(.protect) .rz[data-e=r] { cursor: ew-resize; }
+html:not(.protect) .rz[data-e=b] { cursor: ns-resize; }
+html:not(.protect) .rz[data-e=bl] { cursor: nesw-resize; } html:not(.protect) .rz[data-e=br] { cursor: nwse-resize; }
+@media (prefers-reduced-motion: reduce) { * { animation-duration: .01ms !important; transition-duration: .01ms !important; } }

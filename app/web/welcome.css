@@ -1,0 +1,13 @@
+/* Знакомство — по макету design/mockups/05-welcome */
+#win { flex-direction: column; padding: 24px 32px 28px; border-radius: 30px; }
+.top { display: flex; align-items: center; justify-content: space-between; font-size: 14px; color: var(--muted); } #skip { min-height: 44px; padding: 0 8px; font-weight: 500; color: var(--fg); } #skip:hover { text-decoration: underline; }
+h1 { margin: 8px 0; font-size: 28px; line-height: 36px; font-weight: 600; } #text { font-size: 16px; line-height: 25px; color: var(--ic); }
+#stage { flex: 1; min-height: 0; margin: 22px 0; padding: 20px; border-radius: 22px; background: color-mix(in srgb, var(--well) 80%, transparent); display: flex; align-items: center; justify-content: center; }
+.two { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; } .two div { padding: 20px; border-radius: 20px; background: var(--fill-low); } .two h2 { font-size: 17px; font-weight: 600; margin-bottom: 10px; } .two p { line-height: 23px; color: var(--ic); }
+.keys { display: flex; flex-direction: column; align-items: center; gap: 26px; } .keys .row { display: flex; gap: 14px; } #say { font-size: 16px; line-height: 24px; text-align: center; min-height: 48px; max-width: 420px; }
+.cap { min-width: 92px; height: 76px; padding: 0 14px; border-radius: 20px; font-family: var(--mono); font-size: 20px; background: #e3e6ea; color: #14202f; box-shadow: 0 5px 0 #9ea5af; transition: transform .12s ease-out; }
+.cap[aria-pressed=true] { background: #a9cdfb; transform: translateY(4px); box-shadow: 0 1px 0 #6f9bd0; }
+.hide { display: flex; align-items: center; gap: 48px; } .hide .r { display: flex; flex-direction: column; align-items: center; gap: 14px; } .hide .r div { width: 170px; text-align: center; line-height: 22px; min-height: 44px; }
+.pc { width: 270px; height: 190px; border-radius: 12px; background: #c6cbd2; position: relative; } .pc i { position: absolute; left: 20px; height: 10px; border-radius: 4px; background: #949ca8; }
+.pc b { position: absolute; right: 16px; top: 16px; width: 104px; height: 156px; border-radius: 12px; background: #34373d; transition: opacity .18s ease-out, transform .18s ease-out; } .pc.off b { opacity: 0; transform: scale(.94); }
+.end { display: flex; align-items: center; gap: 12px; font-size: 14px; color: var(--ic); } .end span { flex: 1; } .end strong { font-weight: 600; color: var(--fg); } .end .btn { height: 48px; border-radius: 17px; font-size: 15px; padding: 0 20px; } .end .pri { padding: 0 28px; }
