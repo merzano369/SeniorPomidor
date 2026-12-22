@@ -9,6 +9,7 @@
 Рабочая папка — временная (SENIOR_POMIDOR_WORKDIR): настоящие настройки и материалы не трогаются.
 Микрофон, звук компьютера, перехват клавиш и Claude в тестах окон заменены заглушками."""
 
+import io
 import json
 import os
 import queue
@@ -773,6 +774,86 @@ def test_i18n():
         i18n.load("ru")
 
 
+NOTE = {"date": "2026-12-22", "subject": "Бази даних", "title": "Нормалізація: 2НФ / 3НФ?", "secs": 5692, "sections": [
+    {"title": "Теми", "md": "- залежності\n- 2НФ, див. [[Ключі|ключі]]"},
+    {"title": "Формули", "md": "Площа \\(S = a^2\\)", "check": True}]}
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+@test
+def test_notes_file():
+    """Конспект → файл: название, повторное сохранение, обычный Markdown, свойства, понятные отказы."""
+    from app import notes
+    assert notes.file_name(NOTE) == "2026-12-22 Бази даних - Нормалізація 2НФ 3НФ.md"
+    assert notes.file_name({**NOTE, "title": ""}) == "2026-12-22 Бази даних.md"
+    assert notes.file_name({**NOTE, "subject": None, "title": "Ключі"}) == "2026-12-22 Ключі.md"
+    assert notes.file_name({**NOTE, "subject": "", "title": ' <:>"/\\|?* '}) == "2026-12-22.md"
+    long = notes.file_name({**NOTE, "title": "дуже довга тема " * 40})
+    assert len(long) < 130 and long.startswith("2026-12-22 Бази даних - дуже") and long.endswith("тема.md"), long
+    where = os.path.join(TMP, "notes")
+    os.makedirs(where)
+    a, b, c = (notes.save(NOTE, where) for _ in range(3))
+    base = "2026-12-22 Бази даних - Нормалізація 2НФ 3НФ"
+    assert [os.path.basename(p) for p in (a, b, c)] == [base + ".md", base + " (2).md", base + " (3).md"]
+    with open(a, "w", encoding="utf-8") as f:
+        f.write("моё")
+    assert os.path.basename(notes.save(NOTE, where)) == base + " (4).md" and read(a) == "моё"
+    # файл — ровно то, что копируется; свойства — только когда включены
+    text = notes.markdown(NOTE)
+    assert read(b) == text and text.startswith("# Нормалізація: 2НФ / 3НФ?\n\n## Теми\n\n- залежності\n- 2НФ, див. ключі\n")
+    assert "## Формули (проверь)\n\nПлоща $S = a^2$\n" in text, text
+    S.update(notes_properties=True)
+    try:
+        full = notes.markdown({**NOTE, "title": 'Ключі: "складені"'})
+        assert full.startswith('---\nsubject: "Бази даних"\ndate: 2026-12-22\ntopic: "Ключі: \\"складені\\""\n---\n\n# Ключі'), full
+        assert read(notes.save(NOTE, where)) == notes.markdown(NOTE) != text
+        assert notes.markdown({**NOTE, "subject": ""}).startswith("---\ndate: 2026-12-22\ntopic:")
+    finally:
+        S.reset("notes_properties")
+    # чужая разметка убирается, код и формулы не меняются
+    plain = notes.plain_markdown
+    assert plain("![[схема.png]]див. [[Ключі]] ==важливо== %%потім%%") == "див. Ключі важливо"
+    assert plain("> [!note] Увага\n> текст") == "> Увага\n> текст"
+    same = "`a[[0]]` і $x_{[[1]]}$, a == b == c, 50%\n\n```python\nm = [[1, 2], [3, 4]]  # \\(x\\)\n```"
+    assert plain(same) == same, plain(same)
+    assert plain("\\[a+b\\]") == "$$a+b$$"
+    # папки нет / нельзя писать / место кончилось посреди записи — объяснение, недописанный файл не остаётся
+    def refused(folder):
+        try:
+            notes.save(NOTE, folder)
+        except notes.SaveError as e:
+            return e.args[0]
+    assert "удалили" in refused(os.path.join(TMP, "нет такой"))
+    n = len(os.listdir(where))
+
+    class Full(io.StringIO):
+        def write(self, _):
+            raise OSError(28, "No space left on device")
+
+    def denied(*a, **k):
+        raise PermissionError(13, "Permission denied")
+
+    def full_disk(path, *a, **k):
+        open(path, "x").close()
+        return Full()
+    try:
+        notes.open = denied
+        assert "нельзя записывать" in refused(where)
+        notes.open = full_disk
+        assert "не осталось места" in refused(where)
+    finally:
+        del notes.open
+    assert len(os.listdir(where)) == n
+    # папка по умолчанию — «Загрузки» Windows
+    assert notes.folder() == notes.default_folder() and os.path.isdir(notes.default_folder())
+    assert notes.shown(os.path.join(notes.default_folder(), "a.md")) == "Загрузки / a.md"
+    assert notes.shown(os.path.join(where, "a.md")) == "notes / a.md"
+
+
 @test
 def test_languages():
     """Новый язык — это только новый файл; язык системы узнаётся на Windows, macOS и Linux."""
@@ -1235,6 +1316,40 @@ def test_ui_main_window():
         assert not web.last("listen")["paused"]
         app.listen_ui("start")          # у «Пары» готов только вид: кнопка честно говорит, что пока не работает
         assert "не работает" in web.last("toast")["text"] and not web.last("pair") and not app.rec
+        app.listen_ui("save")           # конспекта ещё нет — сохранять нечего
+        assert "не работает" in web.last("toast")["text"] and not web.last("pair")
+        # готовый конспект: копируется то же, что в файле; два сохранения — два файла; нет папки — конспект остаётся
+        from app import notes
+        where = os.path.join(TMP, "ui_notes")
+        os.makedirs(where)
+        app.show_note(NOTE)
+        assert web.last("pair")["path"] == "Загрузки / " + notes.file_name(NOTE) or "(2)" in web.last("pair")["path"]
+        app.set_notes_folder(where)
+        assert S.notes_folder == where and web.last("pair")["path"] == "ui_notes / " + notes.file_name(NOTE)
+        app.listen_ui("copy")
+        assert web.last("pair") == {"copied": True}
+        for i in range(2):
+            app.listen_ui("save")
+            pump(app, 0.4)
+            assert web.last("pair")["saved"], web.last("pair")
+        files = sorted(os.listdir(where))
+        assert len(files) == 2 and web.last("pair")["path"].endswith("(2).md"), files
+        assert app.root.clipboard_get() == read(os.path.join(where, files[0])) == read(os.path.join(where, files[1]))
+        from app import winsys
+        shown, real_show = [], winsys.show_in_folder
+        winsys.show_in_folder = shown.append
+        app.listen_ui("reveal")
+        winsys.show_in_folder = real_show
+        assert shown == [app.note_path] and os.path.isfile(shown[0])
+        S.update(notes_folder=os.path.join(TMP, "пропала"))
+        pump(app, 0.2)
+        assert web.last("pair")["path"].startswith("пропала / ") and not web.last("pair")["saved"]
+        app.listen_ui("save")
+        pump(app, 0.4)
+        assert "удалили" in web.last("pair")["error"] and app.note is NOTE
+        app.set_notes_folder(notes.default_folder())
+        assert S.notes_folder == "" and web.last("pair")["error"] == ""
+        app.note = None
         app.set_click_through(True)
         assert web.through and web.last("click")["on"] and web.last("click")["key"] == "Ctrl+Alt+X"
         app.set_click_through(False)
@@ -1522,8 +1637,30 @@ def test_web_window():
             res["pair_quit"] = js("$('modal').classList.contains('stay') && $('modalTxt').textContent.startsWith('61 min recorded')")
             js("$('modalNo').click(); setTab('ask')")
             res["pair_dot"] = js("!$('tabDot').hidden && !$('modal').classList.contains('on')")
-            wait(lambda: len(clicked) >= 5)
+            wait(lambda: len(clicked) >= 7)
             res["pair_clicked"] = [a for a, _ in clicked]
+            # готовый конспект по-настоящему: «Скопировано» на 2 секунды, сохранение и ошибка видны под длинным конспектом
+            del app.listen_ui
+            where = os.path.join(TMP, "web_notes")
+            os.makedirs(where)
+            long = {**NOTE, "sections": NOTE["sections"] * 12}
+            app.ui_q.put(("call", lambda: (S.update(notes_folder=where), app.show_note(long))))
+            js("setTab('listen'); setSect('pair')")
+            label = lambda: js("(document.querySelector('#lbar [data-do=copy]') || {}).textContent")
+            seen = lambda sel: js(f"(() => {{ const e = document.querySelector('#pair {sel}'), b = $('pair').getBoundingClientRect(); if (!e) return false;"
+                                  " const r = e.getBoundingClientRect(); return r.top >= b.top && r.bottom <= b.bottom + 1; })()")
+            res["note_ready"] = wait(lambda: label() == "Copy" and js("PAIR.path").startswith("web_notes / "))
+            js("document.querySelector('#lbar [data-do=copy]').click()")
+            t0 = time.time()
+            res["note_copied"] = wait(lambda: label() == "Copied") and wait(lambda: label() == "Copy") and 1.5 < time.time() - t0 < 3
+            js("document.querySelector('#lbar [data-do=save]').click()")
+            res["note_saved"] = wait(lambda: seen("[data-do=reveal]")) and len(os.listdir(where)) == 1
+            shutil.rmtree(where)
+            js("document.querySelector('#lbar [data-do=save]').click()")
+            res["note_error"] = wait(lambda: seen(".pwarn [data-do=folder]")) and js("PAIR.doc.sections.length") == 24
+            res["note_left"] = js(LEFT)
+            app.ui_q.put(("call", lambda: S.reset("notes_folder")))
+            js("setTab('ask')")
             # узкое и низкое окно: в шапке ничего не налезает друг на друга, вбок ничего не вылезает (с длинными словами)
             js("document.querySelectorAll('#tabs .t').forEach((e, i) => { e.textContent = i ? 'Слухати' : 'Запитати'; })")
             L, T_, R, B = app.web.rect()
@@ -1596,10 +1733,12 @@ def test_web_window():
     assert res["kept"] == 0 and res["down"], f"пролистанное окно не должно уезжать: {res}"
     assert res["say"], "«Скажи:» должно быть отдельным блоком"
     assert res["say_sect"] == "false,false,true,false", res["say_sect"]
-    bars = {"before": "start,F7", "live": "about,F7", "silence": "pause,silence_ok", "writing": "transcript", "ready": "transcript,save"}
+    bars = {"before": "start,F7", "live": "about,F7", "silence": "pause,silence_ok", "writing": "transcript", "ready": "copy,save", "saved": "copy,save",
+            "save_error": "copy,save"}
     for name, (blocks, bar, left, native, fits) in res["pair"].items():
         assert blocks >= 3 and bar == bars[name] and left == [] and native == 0 and fits, (name, res["pair"][name])
-    assert res["pair_clicked"] == ["start", "about", "pause", "transcript", "transcript"], res["pair_clicked"]
+    assert res["pair_clicked"] == ["start", "about", "pause", "transcript", "copy", "copy", "copy"], res["pair_clicked"]
+    assert res["note_ready"] and res["note_copied"] and res["note_saved"] and res["note_error"] and res["note_left"] == [], res
     assert set(res["crowd"].values()) == {"false,0,true"} and res["squeezed"] and res["relaxed"], (res["crowd"], res["squeezed"], res["relaxed"])
     assert res["pair_time"] and res["pair_quit"] and res["pair_dot"], res
     assert res["island_h"] < 90 and res["full_h"] > 400, res

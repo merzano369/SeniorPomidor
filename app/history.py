@@ -81,7 +81,7 @@ def chat_records(chat):
 
 
 def export_markdown(records, path):
-    """Сохранить записи в файл .md (читается Блокнотом, Word, Obsidian)."""
+    """Сохранить записи в файл .md (читается Блокнотом и Word)."""
     lines = [tr("# История Senior Pomidor"), ""]
     for r in sorted(records, key=lambda r: r.get("t", "")):
         kind = tr(KIND_NAMES.get(r.get("kind"), ""))

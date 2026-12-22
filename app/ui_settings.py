@@ -10,7 +10,7 @@ import threading
 import time
 import webbrowser
 
-from . import providers, stt, stt_groq, winsys
+from . import notes, providers, stt, stt_groq, winsys
 from .audio import list_input_devices, level_fraction, load_wav
 from .claude import find_claude, claude_version, check_login, explain_error
 from .config import S, DEFAULTS, LOG_PATH, HERE, LAST_F7_WAV, RANGES, load_api_key, save_api_key
@@ -26,7 +26,8 @@ from .phrase import join, phrase
 from .textfmt import thousands
 
 TABS = [("tone", "Тон ответа"), ("speech", "Распознавание речи"), ("models", "Модели ИИ"), ("look", "Вид"),
-        ("keys", "Комбинации клавиш"), ("materials", "Материалы"), ("system", "Система")]
+        ("keys", "Комбинации клавиш"), ("materials", "Материалы"),
+        ("notes", "Конспект"), ("system", "Система")]
 
 LANG_OPTS = [("auto", "Определять автоматически")] + OPTIONS
 STT_ENGINES = [("local", "На компьютере"), ("groq", "Groq (через интернет)")]
@@ -747,7 +748,21 @@ class SettingsWindow(PageWindow):
         if it:
             self.send("text", {"title": it["title"], "text": self.app.materials.text(mid)[:300_000]})
 
-    # ------------------------------------------------------------ 7. система
+    # ------------------------------------------------------------ 7. конспект
+    def page_notes(self):
+        return [{"t": "card", "key": "notes_folder", "title": "Папка для конспектов", "note": notes.folder(),
+                 "btns": ([["notes_default", "Вернуть «Загрузки»", ""]] if S.notes_folder else []) +
+                         [["notes_folder", "Выбрать папку", ""]]},
+                toggle("notes_properties", "Добавлять свойства в начало файла",
+                       "Предмет, дата и тема в формате YAML. Нужно для баз в Obsidian")]
+
+    def do_notes_folder(self):
+        self.app.pick_notes_folder(self.win)
+
+    def do_notes_default(self):
+        self.app.set_notes_folder(notes.default_folder())
+
+    # ------------------------------------------------------------ 8. система
     def page_system(self):
         level, _ = self.app.guard.status()
         return [

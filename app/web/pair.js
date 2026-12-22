@@ -4,19 +4,21 @@
 //   subject, subjects[]                            выбранный предмет и список для выбора
 //   secs                                           сколько записано, секунд
 //   levels[]  0…1                                  громкость звука (до записи)
-//   past[]    {id, title, date: "ГГГГ-ММ-ДД", secs, saved}     прошлые пары; saved — конспект уже в Obsidian
+//   past[]    {id, title, date: "ГГГГ-ММ-ДД", secs, note, saved}     прошлые пары; note — конспект есть, saved — он сохранён в файл
 //   paused, silent (минут без звука, 0 — звук есть), device, done (расшифровано до, секунд)       во время записи
 //   about[]   абзацы «О чём речь» (Markdown);  lines[] {t: секунда, text}     расшифровка
 //   now, progress 0…1                              что пишется сейчас;  parts — что будет в конспекте (строка)
-//   doc       {title, sections: [{title, md, check}]}, path     готовый конспект; check — «проверь»
+//   doc       {title, sections: [{title, md, check}]}     готовый конспект; check — «проверь»
+//   path, saved, error                             папка и файл; saved — уже записан туда; error — почему не записался
+//   copied    true                                 конспект скопирован: кнопка 2 секунды показывает «Скопировано»
 //   badge                                          цифра у «Пара»: сколько готовых конспектов ещё не открыто
 // Нажатия уходят в программу: api("listen_ui", действие, значение) — App.listen_ui.
-// Действия: start, subject, note (id), all, pause, resume, finish, about, silence_ok, parts, transcript, folder, save,
+// Действия: start, subject, note (id), all, pause, resume, finish, about, silence_ok, parts, transcript, folder, save, copy, reveal (показать в папке),
 // quit (завершить пару и выйти), fix (номер подсказки — исправить услышанное).
 "use strict";
 
 const PAIR = { stage: "before", subject: "", subjects: [], secs: 0, levels: [], past: [], paused: false, silent: 0, device: "",
-               done: 0, about: [], lines: [], now: "", progress: 0, parts: "", doc: null, path: "", badge: 0 };
+               done: 0, about: [], lines: [], now: "", progress: 0, parts: "", doc: null, path: "", saved: false, error: "", copied: false, badge: 0 };
 const pairLive = () => PAIR.stage === "live";
 const pairDot = () => PAIR.paused ? "" : PAIR.silent ? "warn" : "rec pulse";
 const two = n => String(n).padStart(2, "0");
@@ -92,13 +94,20 @@ function barHtml(empty) {
   const question = pri => `<button class="btn ${pri ? "pri grow" : ""}" data-listen ${st.tail ? "disabled" : ""}><span>${st.rec ? "Подсказать сейчас" : "Записать вопрос"}</span>${pri && empty ? "" : key}</button>`;
   if (sect === "hints") return question(true);
   if (PAIR.stage === "writing") return btn("transcript", "Читать расшифровку", "grow");
-  if (PAIR.stage === "ready") return btn("transcript", "Расшифровка") + btn("save", "Сохранить в Obsidian", "pri grow");
+  if (PAIR.stage === "ready") return btn("copy", PAIR.copied ? "Скопировано" : "Копировать") + btn("save", "Сохранить конспект", "pri grow");
   if (!pairLive()) return btn("start", "Записать пару", "pri grow", "rec") + question();
   if (PAIR.silent && !PAIR.paused) return btn("pause", "Поставить на паузу", "pri grow") + btn("silence_ok", "Всё в порядке");
   return btn("about", "О чём речь?", "pri grow") + question();
 }
 
 // ======================================================================= раздел «Пара»
+let copiedT;
+function setPair(p) {
+  Object.assign(PAIR, p);
+  if (p.copied) { clearTimeout(copiedT); copiedT = setTimeout(() => { PAIR.copied = false; drawListen(); }, 2000); }
+  drawState();
+  if (p.saved || p.error) $("pair").scrollTop = $("pair").scrollHeight;      // итог сохранения — под конспектом, он может быть длинным
+}
 function drawPair() {
   const box = $("pair"), body = { before: pairBefore, live: pairNow, writing: pairWriting, ready: pairReady }[PAIR.stage];
   if (box._stage !== PAIR.stage) { box._stage = PAIR.stage; box.scrollTop = 0; }
@@ -107,7 +116,7 @@ function drawPair() {
   if (time) time.textContent = clock(PAIR.secs);
   if (wave) drawWave(wave, PAIR.levels, "--ok");
 }
-const change = (label, value, act, big) => `<div class="pkv"><div class="g"><small>${label}</small><div class="notr ${big ? "" : "v"}">${big ? `<b>${esc(value)}</b>` : esc(value)}</div></div><button class="btn" data-do="${act}">Изменить</button></div>`;
+const change = (label, value, act, big, btn = "Изменить") => `<div class="pkv"><div class="g"><small>${label}</small><div class="notr ${big ? "" : "v"}">${big ? `<b>${esc(value)}</b>` : esc(value)}</div></div><button class="btn" data-do="${act}">${btn}</button></div>`;
 const md = text => `<div class="a">${renderMd(text).html}</div>`;
 const lineHtml = (l, now) => `<div class="pline"><time>${clock(l.t)}</time><div class="a g ${now ? "now" : ""}">${esc(l.text)}</div></div>`;
 
@@ -116,7 +125,7 @@ function pairBefore() {
   const sound = L.error ? L.error : L.paused ? "Приостановлено" : L.source === "mic" ? "Слушаю микрофон" : heard ? "Слышу звук компьютера" : "Слушаю звук компьютера";
   const day = d => new Date(d + "T00:00").toLocaleDateString(document.documentElement.lang, { day: "numeric", month: "long" });
   const past = PAIR.past.slice(0, 3).map(p => `<div class="past"><div class="g"><b class="notr">${esc(p.title)}</b><small class="notr">${esc(day(p.date))}, ${hours(p.secs)}</small></div>` +
-    (p.saved ? '<span class="done">В Obsidian</span>' : `<button class="btn" data-do="note" data-v="${esc(p.id)}">Сделать конспект</button>`) + "</div>").join("");
+    (p.saved ? '<span class="done">Сохранено</span>' : p.note ? '<span class="done new">Конспект готов</span>' : `<button class="btn" data-do="note" data-v="${esc(p.id)}">Сделать конспект</button>`) + "</div>").join("");
   return `<section class="pbox head"><div class="prow"><span class="dot"></span><span id="pTime" class="off"></span>` +
     `<button class="btn" id="pSubj" aria-label="Предмет">${PAIR.subject ? `<span class="notr">${esc(PAIR.subject)}</span>` : "<span>Выбрать предмет</span>"}${ic("down")}</button></div>` +
     `<div class="pok ${L.error || L.paused ? "warn" : ""}">${L.error || L.paused ? "" : ic("check", "s")}<small>${esc(sound)}</small>${heard && !L.paused && !L.error ? '<canvas class="wave" id="pWave"></canvas>' : ""}` +
@@ -138,7 +147,7 @@ function pairNow() {
     (last >= 0 ? `<section class="list"><h2>Расшифровка</h2>${PAIR.lines.map((l, i) => lineHtml(l, i === last)).join("")}</section>` : "");
 }
 
-const pairTitle = title => `<div><h1>${title}</h1><small class="notr">${esc([PAIR.subject, clock(PAIR.secs)].filter(Boolean).join(", "))}</small></div>`;
+const pairTitle = title => `<div class="g"><h1>${title}</h1><small class="notr">${esc([PAIR.subject, clock(PAIR.secs)].filter(Boolean).join(", "))}</small></div>`;
 
 function pairWriting() {
   const step = (icon, title, note) => `<div class="s">${icon}<div><b>${title}</b><small>${note}</small></div></div>`, ok = `<i>${ic("check")}</i>`, pc = Math.round(PAIR.progress * 100);
@@ -150,9 +159,13 @@ function pairWriting() {
 
 function pairReady() {
   const d = PAIR.doc || { title: "", sections: [] }, mark = () => ` <span class="tag warn">${esc(tr("проверь"))}</span>`;
-  return pairTitle("Конспект готов") + `<section class="pbox pdoc"><b class="notr">${esc(d.title)}</b>` +
+  const where = PAIR.error ? `<section class="pbox pwarn" role="alert"><div class="msg">${ic("warn")}<div><h1>Конспект не сохранён</h1><p class="notr">${esc(PAIR.error)}</p><p>Конспект остался здесь, выбери другую папку.</p></div></div>` +
+      change("Куда сохранить", PAIR.path, "folder", false, "Выбрать папку") + "</section>" :
+    PAIR.saved ? `<div class="pkv" role="status"><div class="g"><div class="pok">${ic("check", "s")}<small>Сохранено</small></div><div class="notr v">${esc(PAIR.path)}</div></div><button class="btn" data-do="reveal">Показать в папке</button></div>` :
+    change("Куда сохранить", PAIR.path, "folder");
+  return `<div class="prow">${pairTitle("Конспект готов")}<button class="btn" data-do="transcript">Расшифровка</button></div><section class="pbox pdoc"><b class="notr">${esc(d.title)}</b>` +
     d.sections.map(s => { const html = md(s.md); return `<div><h2 class="notr">${esc(s.title)}</h2>${s.check ? html.replace(/<\/p>\s*<\/div>$/, mark() + "</p></div>") : html}</div>`; }).join("") +
-    `</section>` + change("Куда сохранить", PAIR.path, "folder");
+    `</section>` + where;
 }
 
 $("viewListen").parentElement.addEventListener("click", e => {
