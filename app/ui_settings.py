@@ -10,7 +10,7 @@ import threading
 import time
 import webbrowser
 
-from . import notes, providers, stt, stt_groq, winsys
+from . import ai_models, notes, providers, stt, stt_groq, winsys
 from .audio import list_input_devices, level_fraction, load_wav
 from .claude import find_claude, claude_version, check_login, explain_error
 from .config import S, DEFAULTS, LOG_PATH, HERE, LAST_F7_WAV, RANGES, load_api_key, save_api_key
@@ -32,8 +32,6 @@ TABS = [("tone", "Тон ответа"), ("speech", "Распознавание 
 LANG_OPTS = [("auto", "Определять автоматически")] + OPTIONS
 STT_ENGINES = [("local", "На компьютере"), ("groq", "Groq (через интернет)")]
 GROQ_MODELS = [("whisper-large-v3-turbo", "large-v3-turbo, быстрее"), ("whisper-large-v3", "large-v3, точнее")]
-CLAUDE_MODELS = [("sonnet", "Sonnet, умный и быстрый"), ("opus", "Opus, самый умный"), ("haiku", "Haiku, самый быстрый")]
-API_MODELS = [("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-opus-5-5", "Opus 5.5"), ("claude-haiku-5-5", "Haiku 5.5")]
 EFFORTS = [("low", "Мало, отвечать сразу"), ("medium", "Средне"), ("high", "Много, тщательнее"),
            ("", "По умолчанию")]
 MAIN_CARDS = ("sub", "gemini", "groq", "ollama")      # как в макете; остальные — под «Показать все»
@@ -494,7 +492,7 @@ class SettingsWindow(PageWindow):
 
     # ------------------------------------------------------------ 3. модели ИИ
     def _choice_id(self):
-        return {"subscription": "sub", "api": "api"}.get(S.backend, S.provider)
+        return ai_models.service()
 
     def page_models(self):
         cur, k = self._choice_id(), key_display(S.hotkey_listen)
@@ -536,19 +534,14 @@ class SettingsWindow(PageWindow):
     def do_use_ai(self, cid):
         self.msg.pop("ai", None)
         self.model_ids = []
-        if cid in ("sub", "api"):
-            S.update(backend={"sub": "subscription"}.get(cid, cid))
-        else:
-            reset = {} if S.provider == cid else dict(provider_model="", provider_listen_model="", provider_base_url="",
-                                                      provider_vision="auto")
-            S.update(backend="provider", provider=cid, **reset)
+        ai_models.choose(cid)
 
     def _conn_subscription(self, k):
         ok = bool(self.app.cli)
         return [head("Claude", "Claude Code найден" if ok else "Claude Code не найден. Открой «Проверить и починить»"),
-                select("cli_model", "Модель для вопросов", CLAUDE_MODELS),
+                select("cli_model", "Модель для вопросов", ai_models.CLAUDE_MODELS),
                 select("cli_effort", "Сколько думать", EFFORTS),
-                select("listen_model", phrase("Модель для {key}", key=k), CLAUDE_MODELS),
+                select("listen_model", phrase("Модель для {key}", key=k), ai_models.CLAUDE_MODELS),
                 select("listen_effort", phrase("Сколько думать для {key}", key=k), EFFORTS),
                 btns(("login_check", "Проверить вход в Claude"), ("login", "Войти в Claude"),
                      ("wizard", "Проверить и починить")), self.said("ai")]
@@ -557,7 +550,7 @@ class SettingsWindow(PageWindow):
         return [head("Claude по ключу"),
                 row("text", "_api_key", "Ключ API", "Хранится только на этом компьютере и нигде не показывается", value="",
                     secret=True, btn="Сохранить", placeholder="Ключ сохранён" if load_api_key() else ""),
-                select("api_model", "Модель", API_MODELS), self.said("ai")]
+                select("api_model", "Модель", ai_models.API_MODELS), self.said("ai")]
 
     def _conn_provider(self, k):
         cfg = providers.current()

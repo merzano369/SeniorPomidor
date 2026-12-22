@@ -64,6 +64,9 @@
     LM Studio, свой адрес): один клиент формата OpenAI Chat Completions на urllib (поток SSE), картинка — data:-URL
     (без «зрения» не передаётся), `list_models`, `check`, `explain`; ключи — `workspace/api_keys.json`.
     `S.backend`: subscription / api (Anthropic) / provider; история диалога для api и provider хранится в окне.
+  - `ai_models.py` — кто может отвечать: таблицы моделей Claude, `choices` (подключённые сервисы и их модели), `choose` (сменить; адрес и
+    модели прежнего сервиса — в `S.provider_saved`). Общее для настроек и окошка у поля вопроса (`#model` в `app.js`).
+    Смена посреди чата переписку не теряет: модель Claude — та же сессия, другой сервис — `App._resume_talk`.
   - `history.py` — история между запусками: `workspace/history/ГГГГ-ММ-ДД.jsonl` (вопрос, ответ, способ: voice/text/f7/
     materials), `load(поиск)`, `export_markdown`; чаты — `chats`, `chat_records` (поле `chat`; старые записи без него собираются по дню); выключается `S.history_save`.
   - `notes.py` — готовый конспект пары → файл .md: `markdown` (тот же текст копируется кнопкой), `file_name`, `save` (только новый

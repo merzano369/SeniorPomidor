@@ -514,6 +514,43 @@ TONE = (0.5 * np.sin(np.arange(16000) / 10)).astype(np.float32)     # секун
 
 
 @test
+def test_ai_models():
+    """Выбор модели: в списке — только подключённое, адрес и модели прежнего сервиса не теряются."""
+    from app import ai_models, providers as pv
+    fake = FakeOpenAI()
+    old, ai_models.find_claude = ai_models.find_claude, lambda: "claude"
+    names = ("backend", "provider", "provider_base_url", "provider_model", "provider_listen_model", "provider_vision", "provider_saved", "cli_model")
+    ids = lambda load=False: {g["id"]: g for g in ai_models.choices(load)["groups"]}
+    try:
+        assert "gemini" not in ids() and [m[0] for m in ids()["sub"]["models"]] == ["sonnet", "opus", "haiku"]
+        S.update(backend="provider", provider="custom", provider_base_url=fake.url, provider_model="m2", provider_vision="no")
+        assert ids()["custom"]["state"] == "loading" and ids()["custom"]["models"] == [["m2", "m2"]]
+        first = ai_models.choices(True)["groups"][0]
+        assert first["id"] == "custom" and first["state"] == "" and [m[0] for m in first["models"]] == ["m2", "m1"], first
+        assert "ollama" not in ids(True) or ids()["ollama"]["state"] == ""      # не запущена — в списке нет
+        S.update(provider_model="gone")                 # модели больше нет у сервиса: видна, только пока отвечает она
+        assert [m[0] for m in ids(True)["custom"]["models"]] == ["gone", "m1", "m2"]
+        S.update(backend="subscription")
+        assert [m[0] for m in ids(True)["custom"]["models"]] == ["m1", "m2"]
+        S.update(backend="provider", provider_model="m2")
+        ai_models.choose("sub", "opus")
+        assert (S.backend, S.cli_model) == ("subscription", "opus") and "custom" in ids()
+        pv.save_key("gemini", "k")
+        assert "gemini" in ids()
+        ai_models.choose("gemini", "gemini-2.5-pro")
+        assert pv.current()["model"] == "gemini-2.5-pro" and pv.current()["base_url"] == pv.BY_ID["gemini"].base_url and pv.current()["vision"]
+        ai_models.choose("custom", "m1")
+        assert pv.current()["base_url"] == fake.url and pv.current()["model"] == "m1" and not pv.current()["vision"]
+        assert pv.config("gemini")["model"] == "gemini-2.5-pro"
+        assert [m for m in ("gpt-4.1", "gpt-4o-audio", "text-embedding-3", "whisper-1", "llama-guard") if not ai_models.NOT_CHAT.search(m)] == ["gpt-4.1"]
+    finally:
+        ai_models.find_claude = old
+        pv.save_key("gemini", "")
+        S.reset(*names)
+        fake.srv.shutdown()
+
+
+@test
 def test_groq_adapter():
     """Запрос к Groq: multipart, WAV, подсказка, язык; разбор verbose_json."""
     import io
@@ -744,20 +781,20 @@ def test_i18n():
         assert not extra, (code, "лишние тексты", sorted(extra)[:5])
         bad = [k for k, v in texts.items() if names(k) != names(v)]
         assert not bad, (code, bad[:5])
-    said = phrase("Подключение к ИИ: {name}", name="Claude · sonnet")
-    assert said == "Подключение к ИИ: Claude · sonnet" and "ИИ" in said      # для логики — обычная русская строка
+    said = phrase("Отвечает: {name}", name="Claude · sonnet")
+    assert said == "Отвечает: Claude · sonnet" and "Claude" in said      # для логики — обычная русская строка
     assert phrase("Не получилось: {err}", err=RuntimeError(phrase("нет ключа Groq"))).vals["err"].src == "нет ключа Groq"
     assert isinstance(str(RuntimeError(said)), Phrase) and isinstance(said.strip()[:300], Phrase)
     try:
         i18n.load("en")
         assert i18n.tr("Сохранить") == "Save"
-        assert i18n.tr(said) == "AI connection: Claude · sonnet"
+        assert i18n.tr(said) == i18n.LANGUAGES["en"]["texts"]["Отвечает: {name}"].format(name="Claude · sonnet")
         assert i18n.tr(phrase("Жду «Клод, …» или {key}", key="F7")) == "Waiting for “Claude, …” or F7"
         assert i18n.tr(join(" · ", ["small", "", phrase("видеокарта")])) == "small · graphics card"
         # значения не переводятся, даже если совпали с текстом программы; фигурные скобки в них не мешают
         assert i18n.tr(phrase("Убрано: {title}", title="Настройки {x}")) == "Removed: Настройки {x}"
         got = i18n.translate({"a": [said, "Сохранить"], "n": 1})
-        assert got == {"a": ["AI connection: Claude · sonnet", "Сохранить"], "n": 1}, got
+        assert got == {"a": [i18n.LANGUAGES["en"]["texts"]["Отвечает: {name}"].format(name="Claude · sonnet"), "Сохранить"], "n": 1}, got
         i18n.load("uk")
         assert i18n.tr("Настройки") == "Налаштування"
         if UI:
@@ -1138,7 +1175,8 @@ def _patch_devices():
     ui_main.cli_ask = fake_cli_ask
     ui_main.ClaudeSession = FakeSession
     S.update(welcome_seen=True, hide_hint_seen=True)
-    ui_main.find_claude = lambda: sys.executable          # «Claude Code найден»
+    from app import ai_models
+    ai_models.find_claude = ui_main.find_claude = lambda: sys.executable          # «Claude Code найден»
     stt.Transcriber = DummyTranscriber
     stt.ListenTranscriber = lambda ui_q, models: Dummy()
 
@@ -1377,12 +1415,25 @@ def test_ui_main_window():
         S.update(backend="provider", provider="custom", provider_base_url=fake.url, provider_model="m1")
         pump(app, 0.3)
         assert app.provider and not app.cli and web.last("mode")["ok"]
+        assert web.last("toast")["text"].startswith("Отвечает: ")
         app.on_heard("Клод, что такое поток")
         pump(app, 1.5)
         assert "Процесс — программа." in web.last("finish")["md"], web.last("finish")
         assert any(p.get("type") == "image_url" for p in fake.bodies[-1]["messages"][-1]["content"])
-        for k in ("backend", "provider", "provider_base_url", "provider_model"):
-            S.reset(k)
+        assert "что тут" in json.dumps(fake.bodies[-1]["messages"], ensure_ascii=False), "другой сервис должен помнить этот чат"
+        S.reset("backend", "provider", "provider_base_url", "provider_model")
+        pump(app, 0.3)
+        app.submit_text("вернулись к Claude")
+        pump(app, 0.8)
+        content, sid = fake_cli_ask.calls[-1]
+        assert sid is None and "Процесс — программа." in content[-1]["text"]
+        S.update(cli_model="opus")                          # другая модель Claude — тот же диалог
+        pump(app, 0.2)
+        app.submit_text("и ещё")
+        pump(app, 0.8)
+        assert fake_cli_ask.calls[-1][1] == "sess-1" and "earlier conversation" not in fake_cli_ask.calls[-1][0][-1]["text"]
+        assert web.last("mode")["name"] == "Claude Opus"
+        S.reset("cli_model")
         pv.save_key("custom", "")
         fake.srv.shutdown()
         pump(app, 0.3)
@@ -1456,7 +1507,7 @@ def test_ui_settings():
         # каждую настройку можно поменять в окне (кроме служебных)
         hidden = {"pos_x", "pos_y", "width", "height", "welcome_seen", "hide_hint_seen", "backend", "provider",
                   "listen_stt_engine", "listen_whisper_model", "history_max", "mic_threshold_mult", "api_model",
-                  "provider_model", "provider_listen_model", "provider_vision", "provider_base_url",
+                  "provider_model", "provider_listen_model", "provider_vision", "provider_base_url", "provider_saved",
                   "font_size", "math_fontset"}      # последние два — для окон Tk
         lost = {k for k in DEFAULTS if k not in seen} - hidden
         assert not lost, f"нет в окне настроек: {sorted(lost)}"
@@ -1679,6 +1730,23 @@ def test_web_window():
             res["relaxed"] = js("!document.documentElement.classList.contains('sq2')")
             js("trTree(document.body)")
             app.web.send("pair", listen_demo.SCREENS["before"])
+            # выбор модели — в самом окне, настройки не открываются
+            click = "document.getElementById('model').click()"
+            js("setTab('ask')")
+            js(click)
+            res["pick_open"] = wait(lambda: n("#menu.on.models .it[data-v^='sub ']") == 3)
+            res["pick_in"] = js("(() => { const r = $('menu').getBoundingClientRect(); return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; })()")
+            res["pick_left"] = js(LEFT)
+            js("document.querySelector('#menu .it[data-v=\"sub opus\"]').click()")
+            res["picked"] = wait(lambda: S.cli_model == "opus" and js("$('modelTxt').textContent") == "Claude Opus")
+            res["pick_closed"] = n("#menu.on") == 0 and app.settings_win is None
+            many = {"service": "x", "groups": [{"id": "x", "title": "X", "model": "m1", "models": [[f"m{i}", f"m{i}"] for i in range(40)], "state": ""}]}
+            js(click)
+            wait(lambda: n("#menu.on.models .it[data-v^='sub ']") == 3)
+            js(f"drawModels({json.dumps(many)}); const f = document.querySelector('#menu .find input'); f.value = 'm3'; f.oninput()")
+            res["pick_find"] = js("[...document.querySelectorAll('#menu .g .it')].filter(x => x.offsetParent).length")      # m3, m30…m39
+            js("closeMenu()")
+            app.ui_q.put(("call", lambda: S.reset("cli_model")))
             # второе окно (настройки): тоже невидимо для захвата и не на панели задач, закрывается без последствий
             app.ui_q.put(("call", lambda: app.open_settings("models")))
             res["set_ready"] = wait(lambda: app.settings_win is not None and app.settings_win.ready, 15)
@@ -1740,6 +1808,7 @@ def test_web_window():
     assert res["pair_clicked"] == ["start", "about", "pause", "transcript", "copy", "copy", "copy"], res["pair_clicked"]
     assert res["note_ready"] and res["note_copied"] and res["note_saved"] and res["note_error"] and res["note_left"] == [], res
     assert set(res["crowd"].values()) == {"false,0,true"} and res["squeezed"] and res["relaxed"], (res["crowd"], res["squeezed"], res["relaxed"])
+    assert res["pick_open"] and res["pick_in"] and set(res["pick_left"]) <= {"Запитати", "Слухати"} and res["picked"] and res["pick_closed"] and res["pick_find"] == 11, res
     assert res["pair_time"] and res["pair_quit"] and res["pair_dot"], res
     assert res["island_h"] < 90 and res["full_h"] > 400, res
     assert res["ghost_away"] and res["ghost_over"], "призрачный режим: окно должно знать, над ним ли мышка"

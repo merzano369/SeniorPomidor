@@ -116,13 +116,30 @@ def save_key(pid, key):
 
 # ---------------------------------------------------------------- текущий выбор из настроек
 
+OWN = {"provider_model": "", "provider_listen_model": "", "provider_base_url": "", "provider_vision": "auto"}   # свои у каждого сервиса
+
+
+def own_settings(pid):
+    """Настройки сервиса: выбранного — текущие, остальных — какими их оставили в прошлый раз."""
+    if pid == S.provider:
+        return {k: S.get(k) for k in OWN}
+    saved = S.provider_saved.get(pid)
+    saved = saved if isinstance(saved, dict) else {}
+    return {k: saved[k] if isinstance(saved.get(k), str) else v for k, v in OWN.items()}
+
+
 def current():
     """→ словарь с тем, что выбрано в ⚙: id, title, base_url, model, listen_model, vision, key."""
-    p = BY_ID.get(S.provider) or BY_ID["openrouter"]
-    base = (S.provider_base_url or "").strip() or p.base_url
-    model = (S.provider_model or "").strip() or p.model
-    listen = (S.provider_listen_model or "").strip() or model
-    vision = {"yes": True, "no": False}.get(S.provider_vision, p.vision)  # "auto" — как у провайдера
+    return config(S.provider)
+
+
+def config(pid):
+    p = BY_ID.get(pid) or BY_ID["openrouter"]
+    own = own_settings(pid)
+    base = own["provider_base_url"].strip() or p.base_url
+    model = own["provider_model"].strip() or p.model
+    listen = own["provider_listen_model"].strip() or model
+    vision = {"yes": True, "no": False}.get(own["provider_vision"], p.vision)  # "auto" — как у провайдера
     short = p.title.split(" —")[0].split(" (")[0]
     return {"id": p.id, "title": short, "full_title": p.title, "base_url": base.rstrip("/"), "model": model, "listen_model": listen,
             "vision": bool(vision), "key": load_key(p.id), "needs_key": p.needs_key}

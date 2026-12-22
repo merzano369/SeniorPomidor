@@ -109,6 +109,7 @@ const menuEl = document.body.appendChild(Object.assign(document.createElement("d
 function openMenu(anchor, html, up) {
   if (menuEl.classList.contains("on") && menuEl._anchor === anchor) { closeMenu(); return false; }
   menuEl.innerHTML = html;
+  menuEl.classList.remove("models");
   menuEl._anchor = anchor; menuEl._pick = null;
   menuEl.style.minWidth = "";
   menuEl.classList.add("on");
@@ -139,7 +140,7 @@ function pickList(anchor, options, value, onPick) {
 }
 document.addEventListener("keydown", e => {
   if (!menuEl.classList.contains("on") || !/^Arrow(Up|Down)$/.test(e.key)) return;
-  const its = [...menuEl.querySelectorAll("button.it")], i = its.indexOf(document.activeElement);
+  const its = [...menuEl.querySelectorAll("button.it")].filter(x => x.offsetParent), i = its.indexOf(document.activeElement);
   if (its.length) { e.preventDefault(); its[(i + (e.key === "ArrowDown" ? 1 : -1) + its.length) % its.length].focus(); }
 });
 
