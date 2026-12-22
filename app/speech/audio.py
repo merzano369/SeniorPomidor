@@ -355,6 +355,8 @@ class SystemAudio:
         self.all_names = []         # все устройства вывода (для выбора в настройках)
         self.last_open = 0.0
         self.keep = 0.0
+        self.paused = False         # прослушивание на паузе, а устройства открыты ради записи пары: в памяти ничего не держим
+        self.tap = None             # запись пары (recorder.Recorder.feed): сюда уходит каждый кусок звука
 
     def start(self):
         self.state = "starting"
@@ -367,9 +369,11 @@ class SystemAudio:
 
     def update_keep(self):
         """Сколько секунд держать в памяти — меняется на ходу, без переоткрытия (буфер не теряется)."""
-        self.keep = S.listen_pre_seconds + S.listen_max_seconds + S.listen_post_seconds + 10
+        self.keep = 0 if self.paused else S.listen_pre_seconds + S.listen_max_seconds + S.listen_post_seconds + 10
 
     def _fail(self, msg):
+        with self.lock:
+            self.devices = []
         self.state, self.error = "error", msg
         self.ui_q.put(("sys_audio",))
 
@@ -390,9 +394,17 @@ class SystemAudio:
 
     def close(self):
         with self.lock:
+            self.devices = []
+        self._stop()
+
+    def _stop(self):
+        with self.lock:
             old_streams, old_pa = self.streams, self.pa
-            self.streams, self.pa, self.devices = [], None, []
+            self.streams, self.pa = [], None
         self._close_streams(old_streams, old_pa)
+        tap = self.tap
+        if tap:
+            tap(None, None)         # старых кусков больше не будет
 
     def _open(self):
         self.last_open = time.time()
@@ -404,7 +416,11 @@ class SystemAudio:
         except ImportError:
             return self._fail("Нет библиотеки PyAudioWPatch для записи звука компьютера — "
                               "запусти «Установить.bat», он её поставит.")
-        self.close()
+        # Во время записи пары устройства открываются заново и посреди вопроса F7: прежние куски переходят к тем же
+        # устройствам, а до тех пор остаются доступны.
+        with self.lock:
+            kept = {(d["name"], d["rate"]): d["chunks"] for d in self.devices}
+        self._stop()
         try:
             pa = pyaudio.PyAudio()
             infos = list(pa.get_loopback_device_info_generator())
@@ -422,7 +438,8 @@ class SystemAudio:
         for info in infos:
             rate = int(info.get("defaultSampleRate") or 48000)
             ch = max(1, int(info.get("maxInputChannels") or 2))
-            dev = {"name": info.get("name", "?"), "rate": rate, "chunks": deque()}
+            name = info.get("name", "?")
+            dev = {"name": name, "rate": rate, "chunks": kept.pop((name, rate), None) or deque()}
             try:
                 st = pa.open(format=pyaudio.paInt16, channels=ch, rate=rate, input=True,
                              input_device_index=info["index"], frames_per_buffer=max(256, int(rate * 0.05)),
@@ -456,6 +473,9 @@ class SystemAudio:
                     q.append((now, a))
                     while q and q[0][0] < now - keep:
                         q.popleft()
+                tap = self.tap
+                if tap:
+                    tap(dev, a)
             except Exception:
                 pass
             return (None, cont)

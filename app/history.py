@@ -23,10 +23,11 @@ KIND_NAMES = {"voice": "голосом", "text": "текстом", "f7": "зву
 LISTEN_KINDS = ("f7", "hint")       # лента «Подсказки»: вопрос со звука и уточнение к подсказке
 
 
-def add(question, answer, kind="voice", mode="", error="", chat="", parent=None):
-    """Сохранить обмен → его номер. parent — номер подсказки, которую уточняют."""
+def add(question, answer, kind="voice", mode="", error="", chat="", parent=None, moment=(None, None)):
+    """Сохранить обмен → его номер. parent — номер подсказки, которую уточняют; moment — (пара, миллисекунда), если шла запись."""
     chat = chat or chat_of({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "q": question})
-    return memory.save_question(chat, kind, question, answer, mode=mode, error=error, parent_id=parent)
+    return memory.save_question(chat, kind, question, answer, mode=mode, error=error, parent_id=parent,
+                                lecture_id=moment[0], at_ms=moment[1])
 
 
 def _record(row):

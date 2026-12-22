@@ -1505,6 +1505,448 @@ def test_commands():
     assert parse("stop", "uk") == ("ask", "stop") and parse("stop")[0] == "cancel" and parse("досить")[0] == "cancel"
 
 
+# ---------------------------------------------------------------- запис пари (app/speech/recorder.py)
+
+class Speaker:
+    """Підставний пристрій виведення: sound(час) -> сигнал, on(час) - чи грає щось. Мовчить - шматочків немає зовсім, як у Windows.
+    ppm - на скільки мільйонних поспішає його годинник."""
+
+    def __init__(self, name, rate=48000, sound=None, on=lambda t: True, ppm=0):
+        self.dev = {"name": name + " [Loopback]", "rate": rate}
+        self.sound = sound or (lambda t: 0.2 * np.sin(2 * np.pi * 440 * t))
+        self.on, self.real = on, rate * (1 + ppm / 1e6)
+        self.n = 0
+
+    def play(self, t0, t1, feed):
+        size = self.dev["rate"] // 20
+        if self.n / self.real < t0 - 0.05:                  # пристрій щойно підключили
+            self.n = int(t0 * self.real)
+        while (self.n + size) / self.real <= t1:
+            t = (self.n + np.arange(size)) / self.real
+            self.n += size
+            if self.on(t[0]):
+                feed(t[0] + size / self.real, self.dev, self.sound(t).astype(np.float32))
+
+
+class FakeSound:
+    """Підставний SystemAudio: лише те, чим користується запис."""
+
+    def __init__(self):
+        self.tap, self.opened = None, []
+
+    def start(self):
+        self.opened.append(self.studio.now)
+        self.studio.reopen()
+
+    def refresh_if_stale(self):
+        pass
+
+
+class Studio:
+    """Запис пари з підставним годинником: потік не запускається, step() викликаємо самі."""
+
+    def __init__(self, *speakers, late=None):
+        from app.db import memory
+        from app.speech.recorder import Recorder
+        self.now, self.speakers, self.late = 1000.0, list(speakers), late or (lambda t: 0.0)
+        self.awake, self.space, self.states, self.outs = [], 10 << 30, [], 1
+        self.audio = FakeSound()
+        self.audio.studio = self
+        self.lecture = memory.start_lecture()
+        self.rec = Recorder(self.audio, self.lecture, self.states.append, clock=lambda: self.now, keep_awake=self.awake.append,
+                            outputs=lambda: self.outs, free=lambda: self.space)
+        self.do("resume")
+
+    def do(self, name):
+        self.rec.command(name)
+        self.rec.step(self.rec.cmds.get_nowait())
+
+    def feed(self, end, dev, a):
+        """Час пристрою - від 1000-ї секунди годинника."""
+        keep, self.now = self.now, 1000.0 + end + self.late(end)
+        if self.audio.tap:
+            self.audio.tap(dev, a)
+        self.now = keep
+
+    def reopen(self):
+        """Пристрої відкрито заново: старих шматочків більше не буде, у нових - інші словники."""
+        if self.audio.tap:
+            self.audio.tap(None, None)
+        for s in self.speakers:
+            s.dev = dict(s.dev)
+
+    def run(self, secs):
+        end = self.now + secs
+        while self.now < end - 1e-6:
+            t0, self.now = self.now, min(end, self.now + 0.2)
+            for s in self.speakers:
+                s.play(t0 - 1000, self.now - 1000, self.feed)
+            self.rec.step()
+
+    def chunks(self):
+        from app.db import memory
+        return memory.pending_chunks(self.lecture)
+
+    def sound(self):
+        """Увесь записаний звук; заодно - що шматки йдуть впритул і тривалості в базі точні."""
+        import wave
+        parts, at = [], 0
+        for c in self.chunks():
+            with wave.open(c["audio_path"], "rb") as w:
+                assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2)
+                a = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32) / 32767
+            assert c["start_ms"] == at and 0 <= c["duration_ms"] * 16 - len(a) < 16, (c, at, len(a))    # обірваний - до цілої мс
+            at += c["duration_ms"]
+            parts.append(a)
+        return np.concatenate(parts) if parts else np.zeros(0, np.float32)
+
+
+def heard_at(a, level=0.02):
+    """Секунди, на яких у записі починається і закінчується звук."""
+    loud = np.abs(a[:len(a) // 160 * 160]).reshape(-1, 160).max(axis=1) > level
+    edges = np.flatnonzero(np.diff(np.concatenate([[False], loud, [False]]).astype(int))) / 100
+    return [(float(b), float(e)) for b, e in zip(edges[::2], edges[1::2])]
+
+
+def near(got, want, tol=0.06):
+    assert len(got) == len(want) and all(abs(x - y) <= tol for g, w in zip(got, want) for x, y in zip(g, w)), got
+
+
+@contextmanager
+def fast_disk(name):
+    """Своя база; без очікування фізичного диска - інакше година запису триває хвилини."""
+    from app.db import memory
+    real, folder = os.fsync, memory.LECTURES_DIR
+    os.fsync = lambda fd: None
+    try:
+        with own_memory(name) as memory.LECTURES_DIR:
+            yield memory.LECTURES_DIR
+    finally:
+        os.fsync, memory.LECTURES_DIR = real, folder
+
+
+@test
+def test_recorder_silence_and_clock():
+    """10 хвилин із тишею: довжина - за годинником, звук - на своїх секундах, хоч у тиші Windows не надсилає нічого."""
+    on = lambda t: t < 100 or 250 <= t < 251 or 400 <= t < 590
+    with fast_disk("rec_silence"):
+        s = Studio(Speaker("Навушники", 44100, on=on))
+        s.run(600)
+        s.do("finish")
+        a = s.sound()
+        assert abs(len(a) / 16000 - 600) < 0.05, len(a) / 16000
+        near(heard_at(a), [(0, 100), (250, 251), (400, 590)])
+        lengths = [c["duration_ms"] / 1000 for c in s.chunks()]
+        assert all(45 <= x <= 75 for x in lengths[:-1]) and s.rec.over, lengths
+        from app.db import memory
+        past, = memory.past_lectures()
+        assert past["id"] == s.lecture and abs(past["duration_ms"] - 600_000) < 50
+        # у тиші пристрої відкриваються заново, але не частіше ніж раз на 30 секунд
+        gaps = np.diff(s.audio.opened)
+        assert s.audio.opened and gaps.min() >= 29.9, s.audio.opened
+
+
+@test
+def test_recorder_hour():
+    """Година з паузами на пристрої, годинник якого бреше: звук ніде не відходить від годинника більше ніж на 0,5 с."""
+    out = []
+    for ppm in (300, -300):
+        beep = lambda t: 0.2 * np.sin(2 * np.pi * 440 * t)
+        with fast_disk(f"rec_hour_{ppm}"):
+            # щохвилини 50 с звуку; остання чверть години - зовсім без пауз
+            s = Studio(Speaker("Навушники", 16000, beep, on=lambda t: t % 60 < 50 or t > 2700, ppm=ppm))
+            s.run(3600)
+            s.do("finish")
+            a = s.sound()
+            assert abs(len(a) / 16000 - 3600) < 0.05, len(a) / 16000
+            near(heard_at(a), [(m * 60, m * 60 + 50) for m in range(45)] + [(2700, 3600)], 0.15)
+            out.append(max(abs(x - y) for g, m in zip(heard_at(a), range(45)) for x, y in zip(g, (m * 60, m * 60 + 50))))
+    # без пауз узагалі: мітка наприкінці години стоїть на своїй секунді
+    mark = lambda t: np.where((t >= 3590) & (t < 3590.5), 0.8, 0.1) * np.sin(2 * np.pi * 440 * t)
+    with fast_disk("rec_hour_solid"):
+        s = Studio(Speaker("Навушники", 16000, mark, ppm=300))
+        s.run(3600)
+        s.do("finish")
+        near(heard_at(s.sound(), 0.5), [(3590, 3590.5)], 0.15)
+    return f"найбільше відхилення {max(out):.2f} с"
+
+
+def tone_is_smooth(a, freq=440, amp=0.2):
+    """Рівний тон без пропусків і клацань: сусідні семпли ніде не стрибають більше, ніж може синус."""
+    step = float(np.abs(np.diff(a)).max())
+    curve = float(np.abs(a[2:] - 2 * np.cos(2 * np.pi * freq / 16000) * a[1:-1] + a[:-2]).max())     # у синуса це нуль
+    assert step < amp * 2 * np.pi * freq / 16000 * 1.05 and curve < 0.002, (step, curve)
+
+
+@test
+def test_recorder_seams():
+    """Безперервний тон через кілька шматків: на стиках секунд і файлів немає пропусків і клацань."""
+    for rate in (44100, 48000, 22050):
+        with fast_disk(f"rec_seams_{rate}"):
+            s = Studio(Speaker("Навушники", rate))
+            s.run(170)
+            s.do("finish")
+            assert [c["duration_ms"] for c in s.chunks()][:2] == [75000, 75000]     # пауз немає - ріжеться на 75-й секунді
+            a = s.sound()
+            tone_is_smooth(a[1600:-1600])
+            turns = np.count_nonzero(np.diff(np.signbit(a[1600:-1600])))
+            assert abs(turns - 880 * (len(a) - 3200) / 16000) <= 2, turns       # жодного пропущеного періоду
+    # шматочки приходять із запізненням пачками (комп'ютер зайнятий) - звук від цього не рветься
+    with fast_disk("rec_late"):
+        s = Studio(Speaker("Навушники", 48000), late=lambda t: 0.3 * (int(t * 20) % 40 < 5) * (1 - int(t * 20) % 40 / 5))
+        s.run(40)
+        s.do("finish")
+        tone_is_smooth(s.sound()[1600:-1600])
+    # після 45-ї секунди шматок ріжеться на першій паузі мовлення від 0,4 с; коротша пауза не рахується
+    talk = lambda t: (0.002 + 0.2 * ~((t % 60 > 50) & (t % 60 < 50.3) | (t % 60 > 55) & (t % 60 < 55.6))) * np.sin(2 * np.pi * 440 * t)
+    with fast_disk("rec_cut"):
+        s = Studio(Speaker("Навушники", 48000, talk))
+        s.run(120)
+        s.do("finish")
+        assert abs(s.chunks()[0]["duration_ms"] - 55400) < 60, s.chunks()[0]
+
+
+@test
+def test_recorder_devices():
+    """Перемкнули навушники: 48 -> 44,1 кГц, пристрої відкриваються заново самі, запис триває; чужий звук його не перебиває."""
+    with fast_disk("rec_devices"):
+        old = Speaker("Колонки", 48000, on=lambda t: t < 20)
+        s = Studio(old)
+        s.run(20)
+        s.speakers.append(Speaker("Навушники", 44100, on=lambda t: t >= 20))
+        s.reopen = lambda: None                 # нового пристрою не видно, доки не відкрити заново
+        new, s.speakers = s.speakers[1], [old]
+        s.outs = 2
+
+        def reopen():
+            Studio.reopen(s)
+            s.speakers = [old, new]
+        s.reopen = reopen
+        s.run(20)
+        assert len(s.audio.opened) == 1 and s.audio.opened[0] - 1020 < 3, s.audio.opened
+        assert s.states[-1]["device"] == "Навушники"
+        # F7 або настройки відкрили все заново посеред звуку
+        s.audio.start()
+        s.run(10)
+        s.do("finish")
+        a = s.sound()
+        assert abs(len(a) / 16000 - 50) < 0.05
+        spans = heard_at(a)
+        assert spans[0][0] < 0.05 and abs(spans[0][1] - 20) < 0.06 and spans[1][0] < 23.5 and abs(spans[-1][1] - 50) < 0.06, spans
+        assert sum(e - b for b, e in spans[1:]) > 26, spans
+    # поточний мовчить менше 2 секунд - лишаємося на ньому; довше - переходимо туди, де є звук
+    with fast_disk("rec_switch"):
+        main = Speaker("Навушники", 48000, lambda t: 0.2 * np.sin(2 * np.pi * 440 * t), on=lambda t: t < 10 or 11.5 <= t < 20)
+        other = Speaker("Колонки", 44100, lambda t: 0.05 * np.sin(2 * np.pi * 700 * t), on=lambda t: t >= 5)
+        s = Studio(main, other)
+        s.run(30)
+        s.do("finish")
+        near(heard_at(s.sound()), [(0, 10), (11.5, 20), (22, 30)])
+        assert s.states[-1]["device"] == "Колонки"
+
+
+@test
+def test_recorder_pause_sleep():
+    """Пауза й сон у час пари не входять; 2 хвилини тиші - попередження, 20 - пауза; Windows просимо не спати лише під час запису."""
+    from app.db import memory
+    status = lambda s: memory.lecture(s.lecture)["status"]
+    with fast_disk("rec_pause"):
+        s = Studio(Speaker("Навушники", 48000))
+        s.run(30.5)
+        s.do("pause")
+        assert s.states[-1]["paused"] and s.states[-1]["note"] == "" and status(s) == "paused" and s.rec.at_ms() == 30500
+        s.run(600)
+        assert s.rec.at_ms() == 30500 and s.audio.tap is None
+        s.do("resume")
+        s.run(29.5)
+        assert status(s) == "recording" and s.awake == [True, False, True]
+        # заснув: шматок закрито на останній секунді перед сном
+        s.now += 12 * 60
+        s.rec.step()
+        st = s.states[-1]
+        assert st["paused"] and st["ask"] and "Ноутбук спал 12 минут" in st["note"] and status(s) == "paused", st
+        assert abs(s.rec.at_ms() - 60000) < 50 and s.awake[-1] is False
+        s.do("resume")
+        s.run(20)
+        s.do("leave")
+        a = s.sound()
+        assert abs(len(a) / 16000 - 80) < 0.1 and status(s) == "paused" and s.rec.over
+        assert sum(e - b for b, e in heard_at(a)) > 79.5
+    with fast_disk("rec_quiet"):
+        s = Studio(Speaker("Навушники", 48000, on=lambda t: t < 10 or 400 <= t < 401))
+        s.run(120)
+        assert s.states[-1]["silent"] == 0
+        s.run(20)
+        assert s.states[-1]["silent"] == 2
+        s.do("silence_ok")
+        s.run(100)
+        assert s.states[-1]["silent"] == 0                  # сховано, доки не з'явиться звук
+        s.run(301)
+        assert s.states[-1]["silent"] == 2, s.states[-1]    # звук був і знову зник
+        s.run(1300)
+        st = s.states[-1]
+        assert st["paused"] and "20 минут" in st["note"] and not st["ask"] and abs(st["secs"] - 1601) <= 2 and status(s) == "paused", st
+        opened = np.diff(s.audio.opened)
+        assert opened.min() >= 29.9
+
+
+@test
+def test_recorder_disk():
+    """Закінчилося місце: записане лишається, запис на паузі з поясненням; звільнили - пара триває далі."""
+    from app.db import memory
+    with fast_disk("rec_disk"):
+        s = Studio(Speaker("Навушники", 48000))
+        s.run(50)
+        s.space = 50 << 20
+        s.run(15)
+        st = s.states[-1]
+        assert st["paused"] and st["ask"] and "закончилось место" in st["note"], st
+        before = len(s.sound())
+        assert before > 49 * 16000
+        s.do("resume")                                      # місця так і немає
+        assert s.states[-1]["paused"]
+        s.space = 10 << 30
+        s.do("resume")
+        s.run(20)
+        # диск відмовив посеред запису: дописалася лише частина секунди
+        real = s.rec.chunks.file
+
+        class Full:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def write(self, data):
+                if len(data) > 1000:
+                    real.write(data[:1000])
+                    raise OSError(28, "No space left on device")
+                return real.write(data)
+        s.rec.chunks.file = Full()
+        s.run(3)
+        assert s.states[-1]["paused"] and "закончилось место" in s.states[-1]["note"], s.states[-1]
+        s.do("resume")
+        s.run(10)
+        s.do("finish")
+        assert len(s.sound()) > before + 28 * 16000 and memory.lecture(s.lecture)["status"] == "finished"
+
+
+@test
+def test_recorder_crash():
+    """Програму вбито під час запису (справжній потік, справжній диск): файл читається, тривалість - за його розміром, пара
+    продовжується."""
+    import subprocess
+    from app.db import memory
+    from app.speech import recorder
+    code = """if True:
+        import os, sys, time
+        sys.path.insert(0, sys.argv[1])
+        import numpy as np
+        from app.db import memory
+        from app.speech.recorder import Recorder
+        memory.LECTURES_DIR, memory.DB_PATH = sys.argv[2], os.path.join(sys.argv[2], "memory.db")
+        class Audio:
+            tap = None
+            def start(self): pass
+            def refresh_if_stale(self): pass
+        audio, dev, n = Audio(), {"name": "x", "rate": 48000}, 0
+        rec = Recorder(audio, memory.start_lecture(), lambda st: None)
+        rec.start(); rec.command("resume")
+        while audio.tap is None: time.sleep(.01)
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 5:
+            while n < (time.monotonic() - t0) * 20:
+                n += 1
+                audio.tap(dev, np.full(2400, .1, np.float32))
+            time.sleep(.01)
+        print(rec.lecture_id, rec.at_ms(), flush=True)
+        os._exit(1)
+    """
+    with fast_disk("rec_crash") as folder:
+        p = subprocess.run([sys.executable, "-c", code, ROOT, folder], capture_output=True, text=True)
+        assert p.returncode == 1 and p.stdout.strip(), p.stderr
+        lec, at = map(int, p.stdout.split())
+        lost, = memory.unfinished_lectures()
+        chunk, = memory.pending_chunks(lec)
+        assert lost["id"] == lec and chunk["duration_ms"] == 0
+        with open(chunk["audio_path"], "r+b") as f:         # файл обірвано: зайвий байт, у заголовку - нулі
+            f.write(recorder.wav_header(0))
+            f.seek(0, 2)
+            f.write(b"\x01")
+        recorder.recover(lec)
+        s = Studio.__new__(Studio)
+        s.lecture = lec
+        got = len(s.sound()) / 16                           # sound() читає файл звичайним wave
+        assert 0 < at - got < 2000 and memory.lecture(lec)["duration_ms"] == got, (at, got)
+        # продовження починається там, де обірвалося; порожній шматок (файл зник) місця не займає двічі
+        assert recorder.next_start(lec) == got * 16
+        gone = os.path.join(memory.audio_dir(lec), "gone.wav")
+        memory.add_chunk(lec, int(got), gone)
+        recorder.recover(lec)
+        assert recorder.next_start(lec) == got * 16 + 16
+        return f"втрачено {(at - got) / 1000:.1f} с"
+
+
+@test
+def test_system_audio_tap():
+    """Обробник звуку віддає шматочки і F7, і запису; F7 під час запису отримує звук, а запис від цього не міняється."""
+    from collections import deque
+    from app.speech.audio import SystemAudio
+    sa, got = SystemAudio(queue.Queue()), []
+    sa.update_keep()
+    dev = {"name": "Навушники [Loopback]", "rate": 48000, "chunks": deque()}
+    sa.devices = [dev]
+    cb = sa._make_callback(dev, 2, 0)
+    t = np.arange(2400) / 48000
+    data = (np.repeat(0.2 * np.sin(2 * np.pi * 440 * t), 2) * 32767).astype("<i2").tobytes()
+    cb(data, 2400, None, 0)                                 # запису немає - лише F7
+    sa.tap = lambda d, a: got.append((d, a))
+    for _ in range(9):
+        cb(data, 2400, None, 0)
+    assert len(got) == 9 and got[0][0] is dev and got[0][1].shape == (2400,)
+    copies = [a.copy() for _, a in got]
+    now = time.time()
+    audio, rate, name = sa.segment(now - 2, now + 1)
+    assert rate == 48000 and len(audio) >= 2400 * 9 and all((a == b).all() for (_, a), b in zip(got, copies))
+    sa.paused = True                                        # прослуховування на паузі: у пам'яті - нічого, запис триває
+    sa.update_keep()
+    time.sleep(0.02)
+    cb(data, 2400, None, 0)
+    assert len(got) == 10 and len(dev["chunks"]) == 1
+    # пристрої відкриваються заново посеред запитання F7: почуте не губиться, запис знає, що старих шматочків не буде
+    from types import SimpleNamespace as Obj
+    seen, real = [], sys.modules.get("pyaudiowpatch")
+
+    class PyAudio:
+        def __init__(self):
+            seen.append(sa.segment(now - 2, now + 1)[0] is not None)       # саме відкривається
+            self.infos = [{"name": dev["name"], "defaultSampleRate": 48000, "maxInputChannels": 2, "index": 1},
+                          {"name": "Нові [Loopback]", "defaultSampleRate": 44100, "maxInputChannels": 2, "index": 2}]
+
+        def get_loopback_device_info_generator(self):
+            return iter(self.infos)
+
+        def get_default_wasapi_loopback(self):
+            return self.infos[0]
+
+        def open(self, **kw):
+            return Obj(stop_stream=lambda: None, close=lambda: None)
+
+        def terminate(self):
+            pass
+    sa.paused = False
+    dev["chunks"].append((now, copies[0]))
+    sys.modules["pyaudiowpatch"] = Obj(PyAudio=PyAudio, paInt16=8, paContinue=0)
+    try:
+        sa._open()
+    finally:
+        sys.modules.pop("pyaudiowpatch")
+        if real:
+            sys.modules["pyaudiowpatch"] = real
+    assert seen == [True] and got[-1] == (None, None) and sa.state == "ok"
+    assert [d["name"] for d in sa.devices] == [dev["name"], "Нові [Loopback]"] and sa.devices[0]["chunks"] is dev["chunks"] and not sa.devices[1]["chunks"]
+    sa.close()
+    assert not sa.devices
+
+
 # ---------------------------------------------------------------- окна (--ui)
 
 class FakeSession:
@@ -1583,7 +2025,11 @@ class DummyTranscriber(Dummy):
 class DummyAudio:
     def __init__(self, ui_q):
         self.state, self.error, self.devices, self.default_name, self.all_names = "ok", "", [], "", ["Наушники"]
-        self.seg = None
+        self.seg = self.tap = None
+        self.paused = False
+
+    def update_keep(self):
+        pass
 
     def start(self):
         pass
@@ -1948,10 +2394,9 @@ def test_ui_main_window():
         assert web.last("listen")["paused"]
         app.listen_toggle()
         assert not web.last("listen")["paused"]
-        app.listen_ui("start")          # у «Пары» готов только вид: кнопка честно говорит, что пока не работает
-        assert "не работает" in web.last("toast")["text"] and not web.last("pair") and not app.rec
+        assert web.last("pair")["stage"] == "before"
         app.listen_ui("save")           # конспекта ещё нет — сохранять нечего
-        assert "не работает" in web.last("toast")["text"] and not web.last("pair")
+        assert "не работает" in web.last("toast")["text"] and web.last("pair")["stage"] == "before"
         # готовый конспект: копируется то же, что в файле; два сохранения — два файла; нет папки — конспект остаётся
         from app import notes
         where = os.path.join(TMP, "ui_notes")
@@ -2079,6 +2524,126 @@ def test_ui_main_window():
         pump(app, 0.2)
     finally:
         app.root.destroy()
+
+
+@test
+def test_ui_pair_recording():
+    """Кнопки «Пари» з підставним вікном і справжнім записом: предмет, запитання під час пари, пауза прослуховування, вихід,
+    збій, замало місця."""
+    if not UI:
+        return "пропущен (нужен --ui)"
+    from app.db import memory
+    from app.speech import recorder
+    from app.system import winsys
+    with own_memory("ui_pair") as folder:
+        real = memory.LECTURES_DIR, winsys.keep_awake, recorder.free_space
+        memory.LECTURES_DIR = folder
+        awake = []
+        winsys.keep_awake = lambda on: awake.append((on, threading.get_ident()))
+        recorder.Recorder.__init__.__defaults__ = (time.monotonic, winsys.keep_awake, lambda: 1, lambda: recorder.free_space())
+        old = memory.start_lecture(memory.add_subject("Алгоритми"))      # цю пару обірвав збій
+        path = os.path.join(memory.audio_dir(old), "000000000.wav")
+        with open(path, "wb") as f:
+            f.write(recorder.wav_header(0) + b"\x10\x00" * 48000)
+        memory.add_chunk(old, 0, path)
+        app = make_app()
+        web, left, stop = app.web, [], threading.Event()
+        pair = lambda key: next(p[key] for p in reversed(web.all("pair")) if key in p)
+        app._quit = lambda: left.append("quit")
+        app._restart = lambda args: left.append(args)
+
+        def play():                                                      # «комп'ютер» безперервно грає
+            dev, n, t0 = {"name": "Навушники [Loopback]", "rate": 48000}, 0, time.monotonic()
+            while not stop.wait(0.01):
+                while n < (time.monotonic() - t0) * 20:
+                    n += 1
+                    if app.sysaudio.tap:
+                        app.sysaudio.tap(dev, np.full(2400, 0.1, np.float32))
+        threading.Thread(target=play, daemon=True).start()
+        try:
+            # збій: пара на паузі, програма питає, що з нею робити; «Продовжити» пише далі з того самого місця
+            assert "посреди записи" in web.last("pair_ask")["text"] and pair("stage") == "live" and pair("paused")
+            assert pair("secs") == 3 and pair("subject") == "Алгоритми"
+            assert not app.sysaudio.tap and app.pair.moment() == (None, None)
+            app.listen_ui("resume")
+            pump(app, 3.0)
+            assert not pair("paused") and pair("secs") >= 5 and pair("device") == "Навушники" and pair("note") == ""
+            # предмет - під час запису, ще й новий
+            app.listen_ui("subject", "  Бази   даних ")
+            assert pair("subject") == "Бази даних" and pair("subjects") == ["Алгоритми", "Бази даних"]
+            assert memory.lecture(old)["subject"] == "Бази даних"
+            # запитання під час пари знають, на якому вона місці; F7 - мить натискання, а не відповіді
+            app.submit_text("що це?")
+            pump(app, 0.6)
+            app.listen_start()
+            at = app.pair.rec.at_ms()
+            app.listen_finish()
+            pump(app, S.listen_post_seconds + 0.5)
+            job, _ = app.listen_tr.q.get_nowait()
+            app.ui_q.put(("listen_text", job, "що таке ключ", "uk", 1.0, None))
+            pump(app, 0.6)
+            asked, f7 = memory.chat_questions(app.chat_id)
+            assert asked["lecture_id"] == f7["lecture_id"] == old and 5000 < asked["at_ms"] < f7["at_ms"] and abs(f7["at_ms"] - at) < 200
+            # «Пауза» прослуховування під час запису не закриває пристроїв, лише не тримає звук для F7
+            closed = []
+            app.sysaudio.close = lambda: closed.append(1)
+            app.listen_toggle()
+            assert app.sys_paused and app.sysaudio.paused and not closed and app.sysaudio.tap
+            app.listen_ui("about")
+            assert "расшифровка" in web.last("notice")["text"]
+            # будь-який вихід спершу питає у вікні; Alt+F4 вікна не закриває
+            app._handle(("tray", "quit"))
+            app._handle(("quit",))
+            app.open_wizard()
+            assert [p["restart"] for p in web.all("ask_quit")] == [None, None, "wizard"] and not left
+            assert app.may_close() is False
+            pump(app, 0.1)
+            assert len(web.all("ask_quit")) == 4
+            # запис триває, хоч вікно сховане
+            app.hide()
+            was = app.pair.rec.at_ms()
+            app.listen_ui("finish")
+            pump(app, 0.8)
+            assert not app.pair.live and pair("stage") == "before" and pair("subject") == "" and closed
+            past = pair("past")
+            assert [p["id"] for p in past] == [str(old)] and past[0]["secs"] >= was // 1000 - 1 and not memory.unfinished_lectures()
+            s = Studio.__new__(Studio)
+            s.lecture = old
+            assert len(s.sound()) / 16 >= was - 50
+            on, threads = [x for x, _ in awake], {t for _, t in awake}
+            assert on == [True, False] and len(threads) == 1 and threads != {threading.get_ident()}, awake
+            # замало місця: спершу попередження; прослуховування на паузі - старт його вмикає
+            recorder.free_space = lambda: 500 << 20
+            app.listen_ui("subject", "Фізика")
+            app.listen_ui("start")
+            assert "500" in web.last("ask_space")["text"] and not app.pair.live and app.sys_paused
+            app.listen_ui("start", "force")
+            pump(app, 2.5)
+            assert app.pair.live and not app.sys_paused and pair("stage") == "live" and pair("secs") >= 2 and pair("subject") == "Фізика"
+            new = app.pair.rec.lecture_id
+            # місце скінчилося: пояснення у вікні, вдруге - теж
+            recorder.free_space = lambda: 1 << 20
+            app.listen_ui("pause")
+            pump(app, 0.3)
+            for n in (2, 3):
+                app.listen_ui("resume")
+                pump(app, 0.4)
+                assert pair("paused") and "закончилось место" in pair("note") and len(web.all("pair_ask")) == n
+            recorder.free_space = lambda: 10 << 30
+            app.listen_ui("resume")
+            pump(app, 0.4)
+            # «Завершити й вийти»
+            app.listen_ui("quit", "wizard")
+            assert left == [["--wizard", "--from-overlay"]] and not memory.unfinished_lectures() and app.may_close()
+            assert memory.past_lectures()[0]["id"] == new
+            app.leave()
+            assert left[-1] == "quit"
+        finally:
+            stop.set()
+            app.pair.stop("leave")
+            app.root.destroy()
+            memory.LECTURES_DIR, winsys.keep_awake, recorder.free_space = real
+            recorder.Recorder.__init__.__defaults__ = (time.monotonic, winsys.keep_awake, winsys.audio_outputs, recorder.free_space)
 
 
 @test
@@ -2214,6 +2779,7 @@ def test_web_window():
     from app.system import winsys
     if not webwin.available():
         return "пропущен (нет pywebview)"
+    from app.phrase import phrase
     from app.ui import ui_main
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     import listen_demo
@@ -2321,8 +2887,38 @@ def test_web_window():
             res["pair_quit"] = js("$('modal').classList.contains('stay') && $('modalTxt').textContent.startsWith('61 min recorded')")
             js("$('modalNo').click(); setTab('ask')")
             res["pair_dot"] = js("!$('tabDot').hidden && !$('modal').classList.contains('on')")
-            wait(lambda: len(clicked) >= 7)
+            wait(lambda: len(clicked) >= 9)
             res["pair_clicked"] = [a for a, _ in clicked]
+            # предмет - зі списку або вписаний, і під час запису; звідси ж - питання, коли запис став сам або програму закривають
+            del clicked[:]
+            js("setTab('listen'); setSect('pair'); $('pSubj').click()")
+            res["subj_list"] = n("#menu.on .it"), js(LEFT), n("select, [title]")
+            js("(() => { const f = document.querySelector('#menu .find input'); f.value = 'Фізика'; f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); })()")
+            js("$('pSubj').click()")
+            js("document.querySelector('#menu .it').click()")
+            buttons = lambda: js("[$('modalTxt'), $('modalNo'), $('modalYes')].map(e => e.textContent).join('|')")
+            modal = lambda text: wait(lambda: js("$('modal').classList.contains('on')") and text in buttons())
+            app.web.send("pair_ask", {"text": phrase("Ноутбук спал {n} минут. Это время в запись не вошло.", n=12)})
+            res["asleep"] = modal("asleep for 12 minutes") and (buttons(), js(LEFT))
+            js("$('modalNo').click()")
+            app.web.send("pair_ask", {"text": "x"})
+            modal("x|")
+            js("$('modalYes').click()")
+            app.web.send("ask_quit", {"restart": "wizard"})
+            res["ask_quit"] = modal("recorded")
+            js("$('modalYes').click()")
+            app.web.send("ask_space", {"text": "y"})
+            modal("y|")
+            js("$('modalYes').click()")
+            wait(lambda: len(clicked) >= 6)
+            res["answers"] = list(clicked)
+            # Alt+F4 посреди записи: окно остаётся и спрашивает
+            js("$('modal').classList.remove('on')")
+            app.pair.rec = object()
+            webwin.user32.PostMessageW(app.web.hwnd, 0x0010, 0, 0)      # WM_CLOSE
+            res["alt_f4"] = modal("recorded") and app.web.hwnd is not None and not app.web.closed
+            app.pair.rec = None
+            js("$('modalNo').click()")
             # готовый конспект по-настоящему: «Скопировано» на 2 секунды, сохранение и ошибка видны под длинным конспектом
             del app.listen_ui
             where = os.path.join(TMP, "web_notes")
@@ -2368,6 +2964,12 @@ def test_web_window():
                 js(f"setTab('{tab}'); setSect('pair')")
                 time.sleep(0.3)
                 res["crowd"][w, h, tab] = js(crowd)
+                if tab == "listen":             # и во время записи: время, предмет и две кнопки в одной строке
+                    app.web.send("pair", listen_demo.SCREENS["paused"])
+                    wait(lambda: js("!!document.querySelector('#pair [data-do=resume]')"))
+                    res["crowd"][w, h, "live"] = js(crowd)
+                    app.web.send("pair", listen_demo.SCREENS["before"])
+                    wait(lambda: js("PAIR.stage") == "before")
             res["squeezed"] = js("document.documentElement.classList.contains('sq2')")
             app.web.set_rect(L, T_, R - L, B - T_)
             time.sleep(0.3)
@@ -2445,11 +3047,16 @@ def test_web_window():
     assert res["kept"] == 0 and res["down"], f"пролистанное окно не должно уезжать: {res}"
     assert res["say"], "«Скажи:» должно быть отдельным блоком"
     assert res["say_sect"] == "false,false,true,false", res["say_sect"]
-    bars = {"before": "start,F7", "live": "about,F7", "silence": "pause,silence_ok", "writing": "transcript", "ready": "copy,save", "saved": "copy,save",
+    bars = {"before": "start,F7", "live": "about,F7", "recording": "about,F7", "paused": "about,F7", "silence": "pause,silence_ok", "writing": "transcript", "ready": "copy,save", "saved": "copy,save",
             "save_error": "copy,save"}
     for name, (blocks, bar, left, native, fits) in res["pair"].items():
-        assert blocks >= 3 and bar == bars[name] and left == [] and native == 0 and fits, (name, res["pair"][name])
-    assert res["pair_clicked"] == ["start", "about", "pause", "transcript", "copy", "copy", "copy"], res["pair_clicked"]
+        assert blocks >= (1 if name in ("recording", "paused") else 3) and bar == bars[name] and left == [] and native == 0 and fits, (name, res["pair"][name])
+    assert res["pair_clicked"] == ["start", "about", "pause", "about", "about", "transcript", "copy", "copy", "copy"], res["pair_clicked"]
+    assert res["subj_list"] == (3, [], 0), res["subj_list"]
+    assert res["asleep"] == ("The laptop was asleep for 12 minutes. That time is not in the recording.|Resume|Finish the class", []), res["asleep"]
+    assert res["alt_f4"], "Alt+F4 во время записи должен спрашивать, а не закрывать"
+    assert res["ask_quit"] and res["answers"] == [("subject", "Фізика"), ("subject", "Бази даних"), ("resume", None), ("finish", None),
+                                                  ("quit", "wizard"), ("start", "force")], res["answers"]
     assert res["note_ready"] and res["note_copied"] and res["note_saved"] and res["note_error"] and res["note_left"] == [], res
     assert res["past"] and res["past_open"] and res["past_heads"] == "Topics,Formulas,Review questions" and res["past_back"], res
     assert set(res["crowd"].values()) == {"false,0,true"} and res["squeezed"] and res["relaxed"], (res["crowd"], res["squeezed"], res["relaxed"])

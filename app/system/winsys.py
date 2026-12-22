@@ -53,6 +53,8 @@ if IS_WIN:
     user32.BringWindowToTop.argtypes = [wt.HWND]
     user32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
     kernel32.GetCurrentThreadId.restype = wt.DWORD
+    kernel32.SetThreadExecutionState.argtypes = [ctypes.c_uint]
+    kernel32.SetThreadExecutionState.restype = ctypes.c_uint
     user32.IsIconic.argtypes = [wt.HWND]
     user32.IsIconic.restype = wt.BOOL
     user32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
@@ -617,6 +619,23 @@ def setup_log(path, max_bytes=2_000_000):
     print("=" * 20, "запуск", time.strftime("%Y-%m-%d"), "| Python", sys.version.split()[0],
           "| Windows сборка", windows_build(), "| консоль:", "нет" if no_console else "есть")
     return f
+
+
+def keep_awake(on):
+    """Попросить Windows не засыпать (экран гаснуть может). Просьба живёт, пока жив поток, который её высказал, и отменить
+    её должен он же."""
+    if IS_WIN:
+        kernel32.SetThreadExecutionState(0x80000000 | (0x00000001 if on else 0))     # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+
+
+def audio_outputs():
+    """Сколько сейчас устройств вывода звука: меняется, когда подключают или отключают наушники."""
+    return ctypes.windll.winmm.waveOutGetNumDevs() if IS_WIN else 0
+
+
+def shutting_down():
+    """Windows выключается или пользователь выходит из системы: спрашивать уже некогда."""
+    return bool(IS_WIN and user32.GetSystemMetrics(0x2000))     # SM_SHUTTINGDOWN
 
 
 def open_path(path):

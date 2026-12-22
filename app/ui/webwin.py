@@ -291,7 +291,7 @@ class Bridge(PageBridge):
         self._post(self._app.set_click_through, bool(on))
 
     def quit(self):
-        self._post(self._app._quit)
+        self._post(self._app.leave)
 
     def font(self, delta):
         S.update(text_px=int(S.text_px) + (1 if int(delta) > 0 else -1))
@@ -334,6 +334,7 @@ class PageWindow:
             win.events.before_show += self._before_show
             win.events.loaded += self._on_loaded
             win.events.closed += self._on_closed
+            win.events.closing += self._on_closing
             return win
         with _CREATE_LOCK:
             real, webview.Window = webview.Window, make
@@ -374,6 +375,10 @@ class PageWindow:
 
     def _on_loaded(self):
         pass
+
+    def _on_closing(self):
+        """False — не закрывать. В потоке окна."""
+        return True
 
     def _on_closed(self):
         with self._cv:
@@ -553,6 +558,9 @@ class WebWindow(PageWindow):
             self.win.dom.document.events.drop += DOMEventHandler(on_drop, True, True)
         except Exception as e:
             print("[📎] перетаскивание файлов недоступно:", e)
+
+    def _on_closing(self):
+        return self.app.may_close()
 
     def _on_closed(self):
         super()._on_closed()
