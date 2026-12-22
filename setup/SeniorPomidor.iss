@@ -51,8 +51,8 @@ Name: "autostart"; Description: "Запускать вместе с Windows"; Gr
 [Files]
 Source: "..\overlay.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\app\*.py"; DestDir: "{app}\app"; Flags: ignoreversion
-Source: "..\app\*.sql"; DestDir: "{app}\app"; Flags: ignoreversion
+Source: "..\app\*.py"; DestDir: "{app}\app"; Flags: ignoreversion recursesubdirs
+Source: "..\app\*.sql"; DestDir: "{app}\app"; Flags: ignoreversion recursesubdirs
 Source: "..\app\icon.ico"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "..\app\icon.png"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "..\app\web\*"; DestDir: "{app}\app\web"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -75,12 +75,19 @@ Name: "{userstartup}\Senior Pomidor"; Filename: "{app}\.venv\Scripts\pythonw.exe
 Filename: "{app}\.venv\Scripts\pythonw.exe"; Parameters: """{app}\overlay.py"" --wizard"; WorkingDir: "{app}"; Description: "Открыть мастер настройки (вход в Claude, модели, микрофон)"; Flags: postinstall nowait skipifsilent; Check: DepsOk
 
 [InstallDelete]
+; раньше все модули лежали прямо в app — при обновлении старые копии убираются
+Type: files; Name: "{app}\app\*.py"
 Type: files; Name: "{app}\app\web\fonts\MaterialSymbolsRounded.woff2"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\.venv"
 Type: filesandordirs; Name: "{app}\.venv_old_*"
 Type: filesandordirs; Name: "{app}\app\__pycache__"
+Type: filesandordirs; Name: "{app}\app\db\__pycache__"
+Type: filesandordirs; Name: "{app}\app\ai\__pycache__"
+Type: filesandordirs; Name: "{app}\app\speech\__pycache__"
+Type: filesandordirs; Name: "{app}\app\system\__pycache__"
+Type: filesandordirs; Name: "{app}\app\ui\__pycache__"
 
 [Code]
 var

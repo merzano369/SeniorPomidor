@@ -15,9 +15,9 @@ import threading
 import time
 from collections import deque
 
-from .config import S, WORKDIR, MATERIALS_DIR
-from .winsys import IS_WIN, NO_WINDOW
-from .phrase import phrase
+from ..config import S, WORKDIR, MATERIALS_DIR
+from ..system.winsys import IS_WIN, NO_WINDOW
+from ..phrase import phrase
 
 _KEEP_CLAUDE_VARS = {"CLAUDE_CODE_GIT_BASH_PATH", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
                      "CLAUDE_CODE_OAUTH_TOKEN"}  # вход по токену подписки (claude setup-token) — оставляем

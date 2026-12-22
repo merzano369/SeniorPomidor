@@ -2,8 +2,8 @@
 """Инструкции для Claude. Стандартные тексты — здесь; свои можно написать в настройках настройки → «Модели ИИ»
 (поле пустое — работают стандартные, кнопка «Вернуть как было» очищает поле)."""
 
-from .config import S
-from .languages import LANGUAGES
+from ..config import S
+from ..languages import LANGUAGES
 
 # Инструкции — на английском: короче в токенах. Язык ОТВЕТА задаёт сама инструкция: как в вопросе пользователя.
 SYSTEM_PROMPT = """You are an assistant that sees the user's screen (a screenshot is attached to the message) and gets \
@@ -148,7 +148,7 @@ def fixed_language():
     """Язык, выбранный в настройках («Как язык программы» или конкретный); None — отвечать на языке вопроса."""
     code = S.answer_language
     if code == "program":
-        from .i18n import lang
+        from ..i18n import lang
         code = lang()
     return LANGUAGE_NAMES.get(code)
 
@@ -179,6 +179,6 @@ def listen_prompt():
 
 def analyze_prompt():
     """У материалов нет вопроса, по которому видно язык, — отвечаем на языке программы (или выбранном в настройках)."""
-    from .i18n import lang
+    from ..i18n import lang
     own = (S.prompt_analyze or "").strip()
     return own or f"{ANALYZE_PROMPT} Reply in {fixed_language() or LANGUAGE_NAMES[lang()]}."

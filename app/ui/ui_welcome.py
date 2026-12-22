@@ -4,9 +4,9 @@
 
 import threading
 
-from .config import S
-from . import i18n
-from .hotkeys import display as key_display
+from ..config import S
+from .. import i18n
+from ..system.hotkeys import display as key_display
 from .webwin import PageBridge, PageWindow, WELCOME_TITLE
 
 

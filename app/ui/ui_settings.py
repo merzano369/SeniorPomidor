@@ -10,20 +10,23 @@ import threading
 import time
 import webbrowser
 
-from . import ai_models, notes, providers, stt, stt_groq, winsys
-from .audio import list_input_devices, level_fraction, load_wav
-from .claude import find_claude, claude_version, check_login, explain_error
-from .config import S, DEFAULTS, LOG_PATH, HERE, LAST_F7_WAV, RANGES, load_api_key, save_api_key
-from .hotkeys import (ACTIONS as HK_ACTIONS, ACTION_TITLES, MOVE_TITLE, ARROWS, current_binds, display as key_display,
+from ..ai import ai_models, providers
+from .. import notes
+from ..speech import stt, stt_groq
+from ..system import winsys
+from ..speech.audio import list_input_devices, level_fraction, load_wav
+from ..ai.claude import find_claude, claude_version, check_login, explain_error
+from ..config import S, DEFAULTS, LOG_PATH, HERE, LAST_F7_WAV, RANGES, load_api_key, save_api_key
+from ..system.hotkeys import (ACTIONS as HK_ACTIONS, ACTION_TITLES, MOVE_TITLE, ARROWS, current_binds, display as key_display,
                       make_spec, move_binds, move_display, parse_spec, problems as key_problems)
-from .prompts import default_system_prompt, default_listen_prompt, ANALYZE_PROMPT
-from .setup_tools import autostart_enabled, set_autostart
+from ..ai.prompts import default_system_prompt, default_listen_prompt, ANALYZE_PROMPT
+from ..system.setup_tools import autostart_enabled, set_autostart
 from .ui_theme import THEME_NAMES
 from .webwin import PageBridge, PageWindow, SETTINGS_TITLE
-from . import i18n
-from .languages import OPTIONS
-from .phrase import join, phrase
-from .textfmt import thousands
+from .. import i18n
+from ..languages import OPTIONS
+from ..phrase import join, phrase
+from ..textfmt import thousands
 
 TABS = [("tone", "Тон ответа"), ("speech", "Распознавание речи"), ("models", "Модели ИИ"), ("look", "Вид"),
         ("keys", "Комбинации клавиш"), ("materials", "Материалы"),
@@ -782,7 +785,7 @@ class SettingsWindow(PageWindow):
         self.app.export_history()
 
     def do_clear_history(self):
-        from . import history
+        from .. import history
         history.clear()
         self.send("toast", {"text": phrase("Чаты удалены"), "icon": "trash"})
 

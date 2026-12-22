@@ -30,20 +30,55 @@
 
 - `overlay.py` — тонкая точка входа: журнал, один экземпляр, режимы `--wizard`, `--settings`, `--setup-gpu`,
   `--gpu-test` (отдельный процесс проверки видеокарты), `--make-shortcuts`.
-- `app/` — программа:
+- `app/` — программа. Прямо в папке — общее для всех частей (ещё `phrase.py`, `i18n.py`, `languages.py`, `commands.py` — о них в «Языках»):
   - `config.py` — пути и **настройки**: `DEFAULTS` (бывшие константы) + `workspace/settings.json` (в файле только
     отличия от умолчаний). `S.имя` — чтение, `S.update(...)` — запись + уведомление слушателей (`on_change`).
     `SENIOR_POMIDOR_WORKDIR` — другая рабочая папка (тесты), `SENIOR_POMIDOR_DEBUG_VISIBLE=1` — окна видны на
     скриншотах (только для проверки внешнего вида; в файл не сохраняется).
-  - `winsys.py` — Windows: `CaptureGuard` (невидимость), окно-инструмент, `SingleInstance` (мьютекс + события
-    Show/Quit), известные папки, ярлыки через PowerShell/WScript.Shell, журнал (`setup_log`: tee в
-    `workspace/overlay.log`, под pythonw stderr C-библиотек тоже туда), `grab_monitor_of` для «Проверить невидимость».
+  - `textfmt.py` — «Клод» (`split_wake`, слова из настроек), мусор Whisper, Markdown (`md_segments`, маркеры `CODE`
+    для кнопок «Копировать»), формулы (`render_tex` через matplotlib mathtext, шрифт `cm`).
+  - `history.py` — история между запусками: `workspace/history/ГГГГ-ММ-ДД.jsonl` (вопрос, ответ, способ: voice/text/f7/
+    materials), `load(поиск)`, `export_markdown`; чаты — `chats`, `chat_records` (поле `chat`; старые записи без него собираются по дню); выключается `S.history_save`.
+  - `notes.py` — готовый конспект пары → файл .md: `markdown` (тот же текст копируется кнопкой), `file_name`, `save` (только новый
+    файл: занято — (2), (3)…; отказ — `SaveError` с понятным текстом). Только обычный Markdown (`plain_markdown`), никакой привязки
+    к программам для заметок. Папка — `S.notes_folder` ("" — «Загрузки»), свойства YAML — `S.notes_properties`.
+  - `materials.py` — извлечение текста и `Materials` (add/remove/text/clear), `material_terms` → hotwords.
+  - `web/` — интерфейс: `index.html`, `app.css` (цвета — переменные из темы),
+    `app.js` (`ui.recv([[имя, данные]…])`: init, theme, status, begin/answer/finish, sys, rec, mats, shot, compact,
+    info/help/history/check-панели, `pair`; Markdown — marked, формулы — KaTeX, код — highlight.js; всё лежит в `web/vendor`,
+    общее для всех страниц — `base.css`/`base.js` (значки SVG `ic()`, меню `openMenu`/`pickList`, подсказки `data-tip`,
+    перевод); шрифты Onest и JetBrains Mono в `web/fonts`; без интернета).
+    `pair.js` — вкладка «Слушать»: разделы «Подсказки» (F7) и «Пара» (запись пары и конспект) и кнопки внизу. **У «Пары» готовы вид и сохранение конспекта**:
+    состояние присылает событие `pair` (поля и действия — в начале файла), нажатия приходят в `App.listen_ui`. Записи пары и
+    самого конспекта ещё нет (сообщение «не работает»); тот, кто будет его писать, отдаёт его в `App.show_note` (`note_…` — кнопки). Пример данных и просмотр всех экранов без логики — `tools/listen_demo.py` (`.bat`).
+    Уточнения к подсказке (кнопки «Короче/Подробнее/Пример» и поле под ней) — `App.ask_hint`: ответ приходит в «Подсказки», Claude
+    получает саму подсказку в запросе (`HINT_FOLLOWUP`), в истории — вид `hint`.
+    Узкое окно: шапка уступает по шагам (`squeeze` в app.js), ниже 440 пикс. строки переносятся, при высоте до 480 низ сжимается.
+- `app/db/` — память лекций:
+  - `memory.py` — память лекций (`workspace/lectures/memory.db`, SQLite; звук пары — в её папке рядом, `audio_dir`): предметы, пары,
+    куски записи, расшифровка, темы, конспекты, подсказки, экспорт, поиск. Весь SQL — только здесь и в `memory_search.py`; остальная
+    программа зовёт функции и ловит `LectureError` (текст готов для человека). Каждый вызов — своё подключение, запись — одна
+    транзакция, поэтому звать можно из любого потока. `delete_lecture` убирает и папку со звуком, экспортированные файлы — нет.
+    Пока её никто не вызывает: запись пары ещё не написана.
+  - `memory_schema.sql` — таблицы (номер схемы — `PRAGMA user_version`, он же `memory.SCHEMA_VERSION`); выполняется только на пустой базе.
+  - `memory_search.py` — поиск по лекциям: `catalog` → `search` → `open_chunks`, всё сразу — `context`; `index_lecture` собирает поиск по паре
+    заново (таблица `search` хранит основы слов, пишет в неё только он; commit — за вызывающим). Карточки читает ИИ — тексты не переводятся.
+  - `senior-pomidor-er.mmd` — схема таблиц картинкой (Mermaid); поменялась `memory_schema.sql` — поменять и её. В установщик не входит.
+- `app/ai/` — Claude и другие ИИ:
+  - `claude.py` — `clean_env`, поиск `claude.exe`, `check_login`, `explain_error` (понятное «что делать»),
+    `ClaudeSession` (постоянный `claude -p` stream-json для F7), `cli_ask` (разовый с `--resume`), `api_ask`,
+    `claude_read_file` (сканы/картинки).
+  - `providers.py` — другие провайдеры по ключу (OpenAI, Gemini, OpenRouter, DeepSeek, Groq, Mistral, xAI, Ollama,
+    LM Studio, свой адрес): один клиент формата OpenAI Chat Completions на urllib (поток SSE), картинка — data:-URL
+    (без «зрения» не передаётся), `list_models`, `check`, `explain`; ключи — `workspace/api_keys.json`.
+    `S.backend`: subscription / api (Anthropic) / provider; история диалога для api и provider хранится в окне.
+  - `ai_models.py` — кто может отвечать: таблицы моделей Claude, `choices` (подключённые сервисы и их модели), `choose` (сменить; адрес и
+    модели прежнего сервиса — в `S.provider_saved`). Общее для настроек и окошка у поля вопроса (`#model` в `app.js`).
+    Смена посреди чата переписку не теряет: модель Claude — та же сессия, другой сервис — `App._resume_talk`.
   - `prompts.py` — `SYSTEM_PROMPT`, `LISTEN_PROMPT` (+ вариант «подробнее»), `ANALYZE_PROMPT`, `MATERIALS_INTRO`;
     всё, что читает модель, — на английском; язык ответа — как в вопросе (`S.answer_language`, см. `fixed_language`);
     свои тексты из настроек перекрывают стандартные.
-  - `textfmt.py` — «Клод» (`split_wake`, слова из настроек), мусор Whisper, Markdown (`md_segments`, маркеры `CODE`
-    для кнопок «Копировать»), формулы (`render_tex` через matplotlib mathtext, шрифт `cm`).
-  - `screen.py` — скриншот (mss, монитор под курсором), `encode_image`.
+- `app/speech/` — звук и распознавание речи:
   - `audio.py` — `Segmenter`, `Listener` (микрофон; `stop()` для смены устройства, `level` для индикатора,
     `tap` для проверки в мастере), `SystemAudio` (WASAPI loopback всех устройств, кольцевой буфер, `segment`,
     `device_levels`, `refresh_if_stale`), `prepare_audio`, wav для «Сравнить модели».
@@ -57,39 +92,17 @@
     `GroqError.notice` + общая пауза `_pause` (429 — по retry-after, сеть/5xx — 30 с, ключ — 10 мин или до нового
     ключа), тот же кусок распознаёт локальная модель (`stt.CloudFirst`, `_load_local`/`_local_model` — лениво).
     Язык определяется тем же запросом (без `pick_language` — иначе два запроса на вопрос).
-  - `claude.py` — `clean_env`, поиск `claude.exe`, `check_login`, `explain_error` (понятное «что делать»),
-    `ClaudeSession` (постоянный `claude -p` stream-json для F7), `cli_ask` (разовый с `--resume`), `api_ask`,
-    `claude_read_file` (сканы/картинки).
-  - `providers.py` — другие провайдеры по ключу (OpenAI, Gemini, OpenRouter, DeepSeek, Groq, Mistral, xAI, Ollama,
-    LM Studio, свой адрес): один клиент формата OpenAI Chat Completions на urllib (поток SSE), картинка — data:-URL
-    (без «зрения» не передаётся), `list_models`, `check`, `explain`; ключи — `workspace/api_keys.json`.
-    `S.backend`: subscription / api (Anthropic) / provider; история диалога для api и provider хранится в окне.
-  - `ai_models.py` — кто может отвечать: таблицы моделей Claude, `choices` (подключённые сервисы и их модели), `choose` (сменить; адрес и
-    модели прежнего сервиса — в `S.provider_saved`). Общее для настроек и окошка у поля вопроса (`#model` в `app.js`).
-    Смена посреди чата переписку не теряет: модель Claude — та же сессия, другой сервис — `App._resume_talk`.
-  - `history.py` — история между запусками: `workspace/history/ГГГГ-ММ-ДД.jsonl` (вопрос, ответ, способ: voice/text/f7/
-    materials), `load(поиск)`, `export_markdown`; чаты — `chats`, `chat_records` (поле `chat`; старые записи без него собираются по дню); выключается `S.history_save`.
-  - `notes.py` — готовый конспект пары → файл .md: `markdown` (тот же текст копируется кнопкой), `file_name`, `save` (только новый
-    файл: занято — (2), (3)…; отказ — `SaveError` с понятным текстом). Только обычный Markdown (`plain_markdown`), никакой привязки
-    к программам для заметок. Папка — `S.notes_folder` ("" — «Загрузки»), свойства YAML — `S.notes_properties`.
-  - `memory.py` — память лекций (`workspace/lectures/memory.db`, SQLite; звук пары — в её папке рядом, `audio_dir`): предметы, пары,
-    куски записи, расшифровка, темы, конспекты, подсказки, экспорт, поиск. Весь SQL — только здесь и в `memory_search.py`; остальная
-    программа зовёт функции и ловит `LectureError` (текст готов для человека). Каждый вызов — своё подключение, запись — одна
-    транзакция, поэтому звать можно из любого потока. `delete_lecture` убирает и папку со звуком, экспортированные файлы — нет.
-    Пока её никто не вызывает: запись пары ещё не написана.
-  - `memory_schema.sql` — таблицы (номер схемы — `PRAGMA user_version`, он же `memory.SCHEMA_VERSION`); выполняется только на пустой базе.
-  - `memory_search.py` — поиск по лекциям: `catalog` → `search` → `open_chunks`, всё сразу — `context`; `index_lecture` собирает поиск по паре
-    заново (таблица `search` хранит основы слов, пишет в неё только он; commit — за вызывающим). Карточки читает ИИ — тексты не переводятся.
-  - `region.py` — `RegionPicker`: снимок монитора под курсором затемнённым на весь экран, рамка мышкой → кусок
-    (`App.pending_shot`) уходит со следующим вопросом вместо всего экрана.
-  - `materials.py` — извлечение текста и `Materials` (add/remove/text/clear), `material_terms` → hotwords.
+- `app/system/` — работа с Windows:
+  - `winsys.py` — Windows: `CaptureGuard` (невидимость), окно-инструмент, `SingleInstance` (мьютекс + события
+    Show/Quit), известные папки, ярлыки через PowerShell/WScript.Shell, журнал (`setup_log`: tee в
+    `workspace/overlay.log`, под pythonw stderr C-библиотек тоже туда), `grab_monitor_of` для «Проверить невидимость».
   - `hotkeys.py` — `HotkeyManager` (хук pynput с `win32_event_filter`, сочетания с Ctrl/Alt/Shift, `capture_next`
     для переназначения нажатием), `problems` (повторы, буквы без модификатора, занятые клавиши).
+  - `screen.py` — скриншот (mss, монитор под курсором), `encode_image`.
   - `tray.py` — значок в трее (pystray), по умолчанию выключен.
-  - `ui_theme.py` — 6 тем (`THEMES`: dark, midnight, black, warm, light, paper; внутри темы все цвета разные,
-    без чистых #ffffff/#000000), `apply_theme` — смена темы на лету: старые цвета → новые по ключам палитры во всех
-    окнах (виджеты, теги Text, элементы Canvas, свои элементы — `retheme`), формулы перерисовываются; шрифты, значки Segoe Fluent Icons, свои элементы: `Button`, `IconButton`,
-    `Toggle`, `Slider`, `Choice` (ttk.Combobox), `ThinScroll`, `ScrollFrame`, `Meter`, `Tooltip`.
+  - `setup_tools.py` — ярлыки, автозапуск, установка Claude Code (winget → install.ps1), npm-копия, конфликты настроек
+    (с резервными копиями).
+- `app/ui/` — окна (их страницы — в `app/web`):
   - `ui_main.py` — `App`: логика главного окна (команды, F7, материалы, скриншоты, история, компактный режим,
     `_on_settings` — применение настроек на ходу, `restart`). Вывод — только через `self.web.send(имя, данные)`.
     Потоки: главный — цикл окна pywebview (`App.run` → `web.start`), «logic» — `_setup` (скрытый корень Tk для окон
@@ -100,28 +113,22 @@
     `_before_show` — стиль «инструмент» и невидимость в потоке окна до показа; перетащенные файлы — DOM-событие
     `drop` с `pywebviewFullPath`), `Bridge` — `pywebview.api.*` (всё пересылается в поток логики через `ui_q`),
     `missing()` — нет pywebview / WebView2 → понятное сообщение при запуске.
-  - `web/` — интерфейс: `index.html`, `app.css` (цвета — переменные из темы),
-    `app.js` (`ui.recv([[имя, данные]…])`: init, theme, status, begin/answer/finish, sys, rec, mats, shot, compact,
-    info/help/history/check-панели, `pair`; Markdown — marked, формулы — KaTeX, код — highlight.js; всё лежит в `web/vendor`,
-    общее для всех страниц — `base.css`/`base.js` (значки SVG `ic()`, меню `openMenu`/`pickList`, подсказки `data-tip`,
-    перевод); шрифты Onest и JetBrains Mono в `web/fonts`; без интернета).
-    `pair.js` — вкладка «Слушать»: разделы «Подсказки» (F7) и «Пара» (запись пары и конспект) и кнопки внизу. **У «Пары» готовы вид и сохранение конспекта**:
-    состояние присылает событие `pair` (поля и действия — в начале файла), нажатия приходят в `App.listen_ui`. Записи пары и
-    самого конспекта ещё нет (сообщение «не работает»); тот, кто будет его писать, отдаёт его в `App.show_note` (`note_…` — кнопки). Пример данных и просмотр всех экранов без логики — `tools/listen_demo.py` (`.bat`).
-    Уточнения к подсказке (кнопки «Короче/Подробнее/Пример» и поле под ней) — `App.ask_hint`: ответ приходит в «Подсказки», Claude
-    получает саму подсказку в запросе (`HINT_FOLLOWUP`), в истории — вид `hint`.
-    Узкое окно: шапка уступает по шагам (`squeeze` в app.js), ниже 440 пикс. строки переносятся, при высоте до 480 низ сжимается.
   - `ui_settings.py` — окно настроек: содержимое вкладок описано списками элементов (`page_…`: seg, select, toggle, range,
     text, card, more…), `web/settings.js` их только рисует; `set_value`/`act` — ответы страницы. `ui_welcome.py` — знакомство
     (3 шага; клавиши в нём нажимаются на картинке). `ui_wizard.py` — мастер (7 шагов, `workspace/setup_state.json`),
-    `ui_dialogs.py` — тексты справки, `setup_tools.py` — ярлыки, автозапуск,
-    установка Claude Code (winget → install.ps1), npm-копия, конфликты настроек (с резервными копиями).
+    `ui_dialogs.py` — тексты справки.
+  - `ui_theme.py` — 6 тем (`THEMES`: dark, midnight, black, warm, light, paper; внутри темы все цвета разные,
+    без чистых #ffffff/#000000), `apply_theme` — смена темы на лету: старые цвета → новые по ключам палитры во всех
+    окнах (виджеты, теги Text, элементы Canvas, свои элементы — `retheme`), формулы перерисовываются; шрифты, значки Segoe Fluent Icons, свои элементы: `Button`, `IconButton`,
+    `Toggle`, `Slider`, `Choice` (ttk.Combobox), `ThinScroll`, `ScrollFrame`, `Meter`, `Tooltip`.
+  - `region.py` — `RegionPicker`: снимок монитора под курсором затемнённым на весь экран, рамка мышкой → кусок
+    (`App.pending_shot`) уходит со следующим вопросом вместо всего экрана.
 - `setup/` — установка: `install.ps1` (общая для EXE и .bat; в конце ставит Microsoft Edge WebView2, если его нет: Python 3.10–3.14 ищется через реестр Windows, лаунчер
   py, привычные папки; без tcl/tk не подходит; нет подходящего — качает с python.org и ставит отдельный
   `…\Python312_SeniorPomidor` без прав администратора; `.venv`; библиотеки; служебные строки `@@ШАГ` для EXE),
   `SeniorPomidor.iss` (Inno Setup 6: выбор папки, значок на столе, автозапуск, страница прогресса через
   `ExecAndLogOutput`, удаление с вопросами про workspace и модели, длинные пути — `rmdir \\?\`), `build.bat` (сборка
-  → `Zip\SeniorPomidor-Setup-<версия>.exe`), `make_art.py` (все картинки из `design/icon`),
+  → `Zip\SeniorPomidor-Setup-<версия>.exe`), `make_art.py` (все картинки из `design/icon`; рекламные — в `design/branding`),
   `make_zip.py`, `make_bats.py`. Версия — `app/__init__.py: VERSION`.
 - `Установить.bat` (обёртка над `setup\install.ps1` → мастер),
   `Удалить.bat`, `start.bat` (запуск с консолью для отладки), `requirements.txt`, `README.md` (английский, главный) + `README.ru.md` + `README.uk.md` (менять все три вместе),
@@ -143,7 +150,8 @@
 
 ## Правила кода
 
-- **Место:** новое — в модуль, который за это отвечает (см. «Файлы»); нет подходящего — новый модуль с одной задачей.
+- **Место:** новое — в модуль, который за это отвечает (см. «Файлы»); нет подходящего — новый модуль с одной задачей в папке
+  своей части (`db`, `ai`, `speech`, `system`, `ui`). Новая папка в `app/` — ещё строка `__pycache__` в `SeniorPomidor.iss`.
   `ui_main.py` не раздувать: в нём только связь окна с логикой.
 - **Зависимости в одну сторону:** окна (`ui_*`, `webwin`, `region`) используют логику, логика их не импортирует —
   сообщает о событиях через очередь `ui_q`.

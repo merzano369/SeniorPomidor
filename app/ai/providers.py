@@ -13,8 +13,8 @@ import ssl
 import urllib.error
 import urllib.request
 
-from .config import S, WORKDIR
-from .phrase import phrase
+from ..config import S, WORKDIR
+from ..phrase import phrase
 
 KEYS_PATH = os.path.join(WORKDIR, "api_keys.json")
 

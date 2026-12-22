@@ -89,7 +89,7 @@ def _pdf_text(path):
 
 def extract_material(path, cli):
     """Файл → (текст, короткое описание). Word/PowerPoint/PDF/текст — на месте; картинки и сканы — через Claude."""
-    from .claude import claude_read_file
+    from .ai.claude import claude_read_file
     ext = os.path.splitext(path)[1].lower()
     if ext in OLD_OFFICE:
         raise ValueError(phrase("формат {ext} не читается — сохрани файл как {other} или PDF",

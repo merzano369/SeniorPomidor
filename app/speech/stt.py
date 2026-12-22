@@ -20,12 +20,12 @@ import time
 
 import numpy as np
 
-from .config import S, WORKDIR, HERE, read_text, write_text
-from .i18n import command_language
+from ..config import S, WORKDIR, HERE, read_text, write_text
+from ..i18n import command_language
 from .stt_groq import DOWN, GroqWhisper
-from .textfmt import strip_tail_junk
-from .winsys import IS_WIN, NO_WINDOW
-from .phrase import Phrase, join, phrase
+from ..textfmt import strip_tail_junk
+from ..system.winsys import IS_WIN, NO_WINDOW
+from ..phrase import Phrase, join, phrase
 
 GPU_OK = os.path.join(WORKDIR, "gpu_ok.txt")
 GPU_FAIL = os.path.join(WORKDIR, "gpu_fail.txt")

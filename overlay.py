@@ -38,21 +38,21 @@ def _dpi_aware():
 
 def main():
     if "--gpu-test" in sys.argv:   # отдельный процесс проверки видеокарты (может упасть — оверлей не пострадает)
-        from app.stt import gpu_selftest
+        from app.speech.stt import gpu_selftest
         sys.exit(gpu_selftest())
 
-    from app import winsys
+    from app.system import winsys
     from app.config import LOG_PATH
     winsys.setup_log(LOG_PATH)  # без консоли (pythonw) всё, что раньше было в чёрном окне, — в workspace/overlay.log
     from app import i18n
     i18n.install_tk()           # окна Tk (настройки, мастер, сообщения) — на языке программы
 
     if "--setup-gpu" in sys.argv:
-        from app.stt import setup_gpu
+        from app.speech.stt import setup_gpu
         setup_gpu()
         return
     if "--make-shortcuts" in sys.argv:
-        from app.setup_tools import make_app_shortcuts
+        from app.system.setup_tools import make_app_shortcuts
         for p in make_app_shortcuts():
             print("[ярлык]", p)
         return
@@ -63,7 +63,7 @@ def main():
         if inst.already:  # мастер уже открыт — показываем его
             inst.wake_other()
             return
-        from app.ui_wizard import run_wizard
+        from app.ui.ui_wizard import run_wizard
         run_wizard(inst)
         return
 
@@ -72,7 +72,7 @@ def main():
         print("[запуск] оверлей уже запущен — показываю его окно" if inst.wake_other() else
               "[запуск] оверлей уже запущен, но не отвечает — вторую копию не запускаю")
         return
-    from app import webwin
+    from app.ui import webwin
     problem = webwin.missing()
     if problem:   # без движка окна программа не откроется — объясняем, что сделать
         print("[запуск]", problem)
@@ -86,7 +86,7 @@ def main():
             import webbrowser
             webbrowser.open(webwin.WEBVIEW2_URL)
         return
-    from app.ui_main import App
+    from app.ui.ui_main import App
     app = App(inst)
     inst.on_wake(lambda: app.ui_q.put(("show",)))
     inst.on_signal("Quit", lambda: app.ui_q.put(("quit",)))

@@ -21,7 +21,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # папк�
 # рабочая папка; SENIOR_POMIDOR_WORKDIR — только для тестов (чтобы не трогать настоящие настройки и материалы)
 WORKDIR = os.environ.get("SENIOR_POMIDOR_WORKDIR") or os.path.join(HERE, "workspace")
 MATERIALS_DIR = os.path.join(WORKDIR, "materials")
-LECTURES_DIR = os.path.join(WORKDIR, "lectures")     # память лекций: база и звук пар (app/memory.py)
+LECTURES_DIR = os.path.join(WORKDIR, "lectures")     # память лекций: база и звук пар (app/db/memory.py)
 SETTINGS_PATH = os.path.join(WORKDIR, "settings.json")
 LOG_PATH = os.path.join(WORKDIR, "overlay.log")
 ICON_PATH = os.path.join(HERE, "app", "icon.ico")
@@ -34,7 +34,7 @@ DEFAULTS = {
     # --- Claude ---
     "backend": "subscription",        # "subscription" — Claude Code по подписке Pro/Max; "api" — ключ Anthropic;
                                       # "provider" — другой провайдер по ключу (OpenAI, Gemini, OpenRouter, Ollama…)
-    "provider": "openrouter",         # какой провайдер (app/providers.py)
+    "provider": "openrouter",         # какой провайдер (app/ai/providers.py)
     "provider_base_url": "",          # свой адрес сервиса ("" — стандартный для провайдера)
     "provider_model": "",             # модель для «Клод, …» ("" — по умолчанию у провайдера)
     "provider_listen_model": "",      # модель для F7 ("" — та же)
@@ -84,7 +84,7 @@ DEFAULTS = {
     "max_image_side": 1568,
 
     # --- вопрос со звука компьютера (F7) ---
-    "listen_stt_engine": "local",     # "local" — на компьютере; "groq" — в облаке Groq (app/stt_groq.py)
+    "listen_stt_engine": "local",     # "local" — на компьютере; "groq" — в облаке Groq (app/speech/stt_groq.py)
     "groq_stt_model": "whisper-large-v3-turbo",  # whisper-large-v3-turbo / whisper-large-v3
     "listen_whisper_model": "auto",   # "auto": с видеокартой — large-v3, без неё — large-v3-turbo
     "listen_language": "auto",        # auto / ru / uk / en

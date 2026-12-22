@@ -7,7 +7,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
 
-from .config import S
+from ..config import S
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
@@ -314,7 +314,7 @@ class Button(tk.Canvas):
 
     def _draw(self):
         self.delete("all")
-        from .i18n import tr
+        from ..i18n import tr
         f = tkfont.Font(font=self.font)
         label = tr(self._text)
         tw = f.measure(label)
@@ -569,7 +569,7 @@ class Choice(tk.Canvas):
         w = self.winfo_width() if self.winfo_width() > 20 else self.W
         _round_rect(self, 1, 1, w - 1, self.H - 1, R, fill=T["BG3"],
                     outline=T["ACCENT"] if self.popup else (T["SEL"] if self.hover else T["BORDER"]))
-        from .i18n import tr
+        from ..i18n import tr
         f = tkfont.Font(font=F(0))
         text, room = tr(self._label), w - 44
         if f.measure(text) > room:
@@ -609,7 +609,7 @@ class Choice(tk.Canvas):
             self._open()
 
     def _open(self):
-        from . import winsys
+        from ..system import winsys
         top = tk.Toplevel(self)
         top.withdraw()
         if IS_WIN:
