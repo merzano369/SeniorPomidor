@@ -240,6 +240,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose --inc
 
 ## Как проверять
 
+**Каждую правку кода — до merge:** pyflakes и тесты логики всегда; менял окна — ещё `--ui k=…` нужной группы. Не прошло —
+не сливать. Правки только в текстах (`.md`) — без тестов.
+
 - `.venv\Scripts\python.exe -m pyflakes overlay.py app tests` — без ошибок (нет в новом `.venv` — `pip install pyflakes`).
 - `.venv\Scripts\python.exe tests\test_overlay.py` — логика (настройки, «Клод», Markdown, формулы, клавиши,
   материалы всех форматов, звук, конфликты/npm на подставных файлах, модели); `--ui` — окна с заглушками
