@@ -1,4 +1,4 @@
--- Senior Pomidor: пам'ять лекцій (workspace/lectures/memory.db), версія схеми 1
+-- Senior Pomidor: пам'ять лекцій (workspace/lectures/memory.db), версія схеми 2
 PRAGMA journal_mode = WAL;      -- читання не блокує запис під час пари
 PRAGMA foreign_keys = ON;       -- вмикати при КОЖНОМУ підключенні
 
@@ -51,20 +51,22 @@ CREATE TABLE explanation (                   -- відповідь на «Про
   created_at TEXT NOT NULL
 );
 
-CREATE TABLE hint (                          -- підказка за F7
-  id         INTEGER PRIMARY KEY,
-  lecture_id INTEGER REFERENCES lecture(id) ON DELETE CASCADE,   -- NULL: F7 поза парою
-  at_ms      INTEGER,                         -- момент пари
-  heard      TEXT NOT NULL,                   -- «Почув»
-  created_at TEXT NOT NULL,
-  CHECK (at_ms IS NULL OR lecture_id IS NOT NULL)
+CREATE TABLE chat (                          -- чат: «Запитати» або стрічка «Підказки»
+  id         TEXT PRIMARY KEY,                -- той самий номер, що App.chat_id
+  created_at TEXT NOT NULL
 );
 
-CREATE TABLE hint_answer (                   -- відповіді: основна, коротше, докладніше, приклад, допитування
+CREATE TABLE question (                      -- одне запитання й відповідь на нього
   id         INTEGER PRIMARY KEY,
-  hint_id    INTEGER NOT NULL REFERENCES hint(id) ON DELETE CASCADE,
-  request    TEXT,                            -- що попросив користувач; NULL: основна відповідь
-  text       TEXT NOT NULL,
+  chat_id    TEXT NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+  parent_id  INTEGER REFERENCES question(id) ON DELETE SET NULL,   -- уточнення: до якої підказки
+  lecture_id INTEGER REFERENCES lecture(id) ON DELETE SET NULL,    -- NULL: запитання не під час пари
+  at_ms      INTEGER CHECK (at_ms >= 0),      -- момент пари
+  source     TEXT NOT NULL,                   -- voice, text, f7, hint, materials
+  text       TEXT NOT NULL,                   -- що спитав користувач або що почуто за F7
+  answer     TEXT NOT NULL,                   -- порожньо, якщо сталася помилка
+  mode       TEXT NOT NULL,
+  error      TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -103,11 +105,13 @@ CREATE TABLE export (                        -- куди й коли збере�
 
 CREATE INDEX lecture_subject  ON lecture(subject_id, started_at);
 CREATE INDEX explanation_lect ON explanation(lecture_id);
-CREATE INDEX hint_lecture     ON hint(lecture_id);
-CREATE INDEX answer_hint      ON hint_answer(hint_id);
 CREATE INDEX note_lecture     ON note(lecture_id, created_at);
 CREATE INDEX item_section     ON note_item(section_id);
 CREATE INDEX export_note      ON export(note_id);
+CREATE INDEX question_chat    ON question(chat_id, id);
+CREATE INDEX question_lecture ON question(lecture_id, at_ms);
+CREATE INDEX question_parent  ON question(parent_id);
+CREATE INDEX question_time    ON question(created_at);
 
 -- Теми беруться з таблиці topic, тому окремого розділу для них немає.
 INSERT INTO section(name, position, instruction) VALUES
@@ -123,4 +127,4 @@ CREATE TRIGGER search_topic_del AFTER DELETE ON topic      BEGIN DELETE FROM sea
 CREATE TRIGGER search_item_del  AFTER DELETE ON note_item  BEGIN DELETE FROM search WHERE rowid = old.id * 4 + 2; END;
 CREATE TRIGGER search_text_del  AFTER DELETE ON transcript BEGIN DELETE FROM search WHERE rowid = old.chunk_id * 4 + 3; END;
 
-PRAGMA user_version = 1;        -- номер схеми для майбутніх міграцій
+PRAGMA user_version = 2;        -- номер схеми; перехід зі старої - migrate_2.sql

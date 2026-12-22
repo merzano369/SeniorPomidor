@@ -134,7 +134,7 @@ translate it. The code does not need to change.
   the answer is more accurate and uses less of your limit. Esc cancels; the cross on the label above the field removes it.
 - **Chats** (three lines at the top): all questions and answers are kept between starts. You can search for an old chat, open
   it and continue. To save everything to a file (.md): Settings → “System”. Only text is kept, only on your computer
-  (`workspace\history`); you can turn this off in Settings → “System”.
+  (`workspace\lectures\memory.db`); you can turn this off in Settings → “System”.
 
 <p align="center"><img src="docs/screenshots/en/chats.png" alt="Chat menu" width="380"></p>
 
@@ -255,8 +255,8 @@ the `workspace` folder (materials, settings, log).
 
 ## Lecture database
 
-The program has a local SQLite database for classes: subjects, classes, recorded pieces, transcripts, topics, notes, F7 hints and
-the list of saved files, plus search across topics, notes and transcripts. It is the file `workspace\lectures\memory.db` on your computer;
+The program has a local SQLite database for classes: subjects, classes, recorded pieces, transcripts, topics, notes and
+the list of saved files; your chats and F7 hints are kept there too. There is search across topics, notes and transcripts. It is the file `workspace\lectures\memory.db` on your computer;
 the database itself sends nothing anywhere.
 
 For now the “Class” section only shows classes and notes that are already in the database: recording a class and making notes from

@@ -21,6 +21,7 @@ import threading
 import time
 import traceback
 import zipfile
+from contextlib import contextmanager, redirect_stdout
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="overlay_test_")
@@ -922,7 +923,7 @@ def lecture_tables():
     db = sqlite3.connect(memory.DB_PATH)
     try:
         return {t: db.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in (
-            "lecture", "chunk", "transcript", "topic", "explanation", "hint", "hint_answer", "note", "note_item", "export", "search")}
+            "lecture", "chunk", "transcript", "topic", "explanation", "chat", "question", "note", "note_item", "export", "search")}
     finally:
         db.close()
 
@@ -975,8 +976,8 @@ def test_memory_lecture():
     last = memory.last_note(lec)
     assert last["id"] == note and [(i["section"], i["needs_check"]) for i in last["items"]] == [("Терміни", False), ("Формули", True)]
     assert memory.search("детермінанта")[0][0] == 2 and not memory.search("гіпотенуза")
-    hint = memory.save_hint("Що таке ключ?", "Скажи: мінімальний набір", lec, 30000)
-    memory.add_hint_answer(hint, "Коротше", "Набір атрибутів")
+    hint = memory.save_question("c1", "f7", "Що таке ключ?", "Скажи: мінімальний набір", lecture_id=lec, at_ms=30000)
+    memory.save_question("c1", "hint", "Коротше", "Набір атрибутів", parent_id=hint, lecture_id=lec)
     memory.save_explanation(lec, 0, 60000, "Про залежності")
     exported = os.path.join(TMP, "конспект.md")
     inside = os.path.join(memory.audio_dir(lec), "мій", "конспект.md")      # користувач зберіг у теку зі звуком
@@ -999,6 +1000,9 @@ def test_memory_lecture():
             assert "не удалился" in lecture_says(memory.delete_lecture, lec)
         assert lecture_tables() == rows
     memory.delete_lecture(lec)
+    assert [(q["text"], q["parent_id"], q["lecture_id"]) for q in memory.chat_questions("c1")] == [
+        ("Що таке ключ?", None, None), ("Коротше", hint, None)]     # чати переживають пару, зникає лише зв'язок
+    memory.delete_chats()
     assert lecture_tables() == before and not memory.search(["залежностей", "детермінант"])
     assert not os.path.exists(path) and os.path.exists(exported) and os.path.exists(inside)
     assert "больше нет" in lecture_says(memory.delete_lecture, lec)
@@ -1157,13 +1161,238 @@ def test_memory_reopen():
         p = subprocess.run([sys.executable, "-c", code, ROOT, memory.DB_PATH], capture_output=True, text=True)
         assert p.stdout.split() == ["1", str(subject)], p.stderr
         db = sqlite3.connect(memory.DB_PATH)
-        db.execute("PRAGMA user_version = 2")
+        db.execute(f"PRAGMA user_version = {memory.SCHEMA_VERSION + 1}")
         db.close()
         data = open(memory.DB_PATH, "rb").read()
         assert "более новой" in lecture_says(memory.subjects) and "более новой" in lecture_says(memory.start_lecture)
         assert open(memory.DB_PATH, "rb").read() == data
     finally:
         memory.DB_PATH, memory.SCHEMA_PATH = old
+
+
+@contextmanager
+def own_memory(name):
+    """Окрема порожня база й теки старих чатів -> тека, де все це лежить."""
+    from app import history
+    from app.db import memory
+    old = memory.DB_PATH, history.HIST_DIR, history.IMPORTED_DIR
+    folder = os.path.join(TMP, name)
+    os.makedirs(folder)
+    memory.DB_PATH = os.path.join(folder, "memory.db")
+    history.HIST_DIR, history.IMPORTED_DIR = os.path.join(folder, "history"), os.path.join(folder, "history_imported")
+    try:
+        yield folder
+    finally:
+        memory.DB_PATH, history.HIST_DIR, history.IMPORTED_DIR = old
+
+
+def raw(path, sql, *args):
+    """Запит повз програму - лише для перевірки."""
+    import sqlite3
+    db = sqlite3.connect(path)
+    try:
+        rows = db.execute(sql, args).fetchall()
+        db.commit()
+        return rows
+    finally:
+        db.close()
+
+
+HINTS_V1 = """
+CREATE TABLE hint (
+  id INTEGER PRIMARY KEY, lecture_id INTEGER REFERENCES lecture(id) ON DELETE CASCADE, at_ms INTEGER,
+  heard TEXT NOT NULL, created_at TEXT NOT NULL, CHECK (at_ms IS NULL OR lecture_id IS NOT NULL));
+CREATE TABLE hint_answer (
+  id INTEGER PRIMARY KEY, hint_id INTEGER NOT NULL REFERENCES hint(id) ON DELETE CASCADE,
+  request TEXT, text TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX hint_lecture ON hint(lecture_id);
+CREATE INDEX answer_hint ON hint_answer(hint_id);
+"""
+
+
+def make_v1(memory, folder):
+    """База схеми 1 з парою й конспектом у memory.DB_PATH -> номер пари."""
+    text = read(memory.SCHEMA_PATH)
+    text = text[:text.index("CREATE TABLE chat (")] + HINTS_V1 + text[text.index("CREATE TABLE note ("):]
+    text = re.sub(r"CREATE INDEX question_.*\n", "", text).replace("PRAGMA user_version = 2", "PRAGMA user_version = 1")
+    path = os.path.join(folder, "v1.sql")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    old = memory.SCHEMA_PATH, memory.SCHEMA_VERSION
+    memory.SCHEMA_PATH, memory.SCHEMA_VERSION = path, 1
+    try:
+        return lecture_with_note()
+    finally:
+        memory.SCHEMA_PATH, memory.SCHEMA_VERSION = old
+
+
+@test
+def test_memory_migrate():
+    """База версії 1 -> 2: пара, конспект і старі підказки на місці, копія повна, збій нічого не змінює."""
+    import sqlite3
+    from app.db import memory
+    with own_memory("migrate") as folder:
+        lec = make_v1(memory, folder)
+        db, copy = memory.DB_PATH, os.path.join(folder, "memory_v1.db")
+        keep = sqlite3.connect(db)                      # відкрите підключення тримає останні зміни у файлі -wal
+        for sql in (f"INSERT INTO hint VALUES (1, {lec}, 30000, 'Що таке ключ?', '2026-12-01T10:00:00')",
+                    "INSERT INTO hint VALUES (2, NULL, NULL, 'Без відповіді', '2026-12-01T11:00:00')",
+                    "INSERT INTO hint_answer VALUES (1, 1, NULL, 'Набір атрибутів', '2026-12-01T10:00:05')",
+                    "INSERT INTO hint_answer VALUES (2, 1, 'Коротше', 'Атрибути', '2026-12-01T10:01:00')"):
+            keep.execute(sql)
+        keep.commit()
+        assert os.path.getsize(db + "-wal") > 0
+        good = memory.MIGRATE_PATH
+        memory.MIGRATE_PATH = os.path.join(folder, "broken.sql")
+        with open(memory.MIGRATE_PATH, "w", encoding="utf-8") as f:
+            f.write(read(good).replace("CREATE INDEX question_time", "CREATE INDEX question_chat"))
+        try:
+            assert "не сработала" in lecture_says(memory.subjects)
+        finally:
+            memory.MIGRATE_PATH = good
+        assert raw(db, "PRAGMA user_version") == [(1,)] and raw(db, "SELECT count(*) FROM hint_answer") == [(2,)]
+        errors = []
+
+        def look():
+            try:
+                assert memory.lecture(lec)["title"] == "Нормалізація: 2НФ / 3НФ?"
+            except Exception:
+                errors.append(traceback.format_exc())
+        threads = [threading.Thread(target=look) for _ in range(6)]     # перейти має лише один
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        keep.close()
+        assert not errors, errors[:1]
+        assert raw(db, "PRAGMA user_version") == [(2,)] and len(memory.last_note(lec)["items"]) == 3 and memory.search("залежності")
+        assert [(q["chat_id"], q["source"], q["text"], q["answer"], q["parent_id"], q["lecture_id"], q["at_ms"]) for q in memory.questions()[::-1]] == [
+            ("hint 1", "f7", "Що таке ключ?", "Набір атрибутів", None, lec, 30000),
+            ("hint 1", "hint", "Коротше", "Атрибути", 1, lec, 30000),
+            ("hint 2", "f7", "Без відповіді", "", None, None, None)]
+        assert raw(copy, "PRAGMA user_version") == [(1,)] and raw(copy, "SELECT count(*) FROM hint_answer") == [(2,)]
+        assert raw(copy, "PRAGMA integrity_check") == [("ok",)]
+        # нова база - така сама, як після переходу
+        tables = lambda path: sorted((n, " ".join(s.split())) for n, s in raw(path, "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL"))
+        moved = tables(db)
+        memory.DB_PATH = os.path.join(folder, "new.db")
+        memory.subjects()
+        assert tables(memory.DB_PATH) == moved and not os.path.exists(os.path.join(folder, "new_v1.db"))
+
+
+def old_chats(folder, day, *lines):
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, day + ".jsonl"), "ab") as f:
+        for x in lines:
+            f.write((x if isinstance(x, bytes) else json.dumps(x, ensure_ascii=False).encode()) + b"\n")
+
+
+@test
+def test_history_import():
+    """Старі .jsonl -> база: без поля chat, зіпсовані рядки, вбита програма, повторний запуск, ще одна стара тека."""
+    import subprocess
+    from app import history
+    from app.db import memory
+    rec = lambda t, q, a, kind="voice", **kw: {"t": t, "q": q, "a": a, "kind": kind, "mode": "sonnet", **kw}
+    twice = rec("2026-12-21 09:00:00", "Двічі", "однаково", chat="c5")
+    with own_memory("import") as folder:
+        history.import_old()                            # переносити нічого - і базу не створює
+        assert os.listdir(folder) == []
+        src = history.HIST_DIR
+        old_chats(src, "2026-12-20", rec("2026-12-20 10:00:00", "Старе без чату", "42"), rec("2026-12-20 10:00:01", "І ще одне", "43"))
+        old_chats(src, "2026-12-21", twice, twice, b'{"t": "2026-12-21 09:0', b"\xff\xfe\x00", b"[1]", b'{"q": null, "a": "x"}', b"",
+                  b'{"q": "\\ud83d", "a": ""}',
+                  rec("2026-12-21 12:00:00", "Що таке ключ?", "Набір", "f7", chat="c7"),
+                  rec("2026-12-21 12:01:00", "Коротше", "", "hint", chat="c7", error="немає мережі"),
+                  rec("2026-12-21 12:02:00", "Теж старе", "44", chat="old 2026-12-20 10:00:00 Старе без чату"))   # продовжений старий чат
+        os.makedirs(os.path.join(src, "2026-12-22.jsonl"))      # «файл», який не відкривається
+        code = """if True:
+            import os, sys
+            sys.path.insert(0, sys.argv[1])
+            from app import history
+            from app.db import memory
+            memory.DB_PATH, history.HIST_DIR, history.IMPORTED_DIR = sys.argv[2:5]
+            if sys.argv[5] == "middle":
+                real, seen = memory._add_question, []
+                def add(*a, **kw):
+                    seen.append(1)
+                    return real(*a, **kw) if len(seen) < 4 else os._exit(7)
+                memory._add_question = add
+            else:
+                os.rename = lambda *a: os._exit(7)
+            history.import_old()
+        """
+        for when, n in (("middle", 0), ("before rename", 7)):
+            p = subprocess.run([sys.executable, "-c", code, ROOT, memory.DB_PATH, src, history.IMPORTED_DIR, when], capture_output=True)
+            assert p.returncode == 7, p.stderr.decode(errors="replace")
+            assert history.count() == n and os.path.isdir(src), (when, history.count())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            history.import_old()
+        assert "2026-12-22.jsonl не прочитался" in out.getvalue() and "испорченных строк: 5" in out.getvalue(), out.getvalue()
+        assert history.count() == 7 and not os.path.exists(src) and len(os.listdir(history.IMPORTED_DIR)) == 3
+        assert [(c["id"], c["title"], c["tab"], c["t"], c["n"]) for c in history.chats()] == [
+            ("old 2026-12-20 10:00:00 Старе без чату", "Старе без чату", "ask", "2026-12-21 12:02:00", 2),
+            ("c7", "Що таке ключ?", "listen", "2026-12-21 12:01:00", 2),
+            ("c5", "Двічі", "ask", "2026-12-21 09:00:00", 2),
+            ("old 2026-12-20 10:00:01 І ще одне", "І ще одне", "ask", "2026-12-20 10:00:01", 1)]
+        hint, more = history.chat_records("c7")
+        assert more["parent"] == hint["id"] and more["error"] == "немає мережі" and more["mode"] == "sonnet" and "error" not in hint
+        history.import_old()
+        assert history.count() == 7
+        # запустили стару версію програми: з'явилася нова тека, у ній - старий і новий записи
+        old_chats(src, "2026-12-21", twice, rec("2026-12-21 13:00:00", "Нове", "45", chat="c8"))
+        history.import_old()
+        assert history.count() == 8 and not os.path.exists(src)
+        # база недоступна: файли лишаються на місці до наступного запуску
+        old_chats(src, "2026-12-23", rec("2026-12-23 10:00:00", "Потім", "46", chat="c9"))
+        path, memory.DB_PATH = memory.DB_PATH, folder
+        history.import_old()
+        memory.DB_PATH = path
+        assert os.path.isdir(src) and history.count() == 8
+        # «Видалити чати»: і база, і всі старі файли, зокрема ще не перенесені
+        history.clear()
+        assert history.count() == 0 and not [n for n in os.listdir(folder) if n.startswith("history")], os.listdir(folder)
+        history.import_old()
+        assert not history.load()
+
+
+@test
+def test_history_chats():
+    """Збереження, пошук без урахування регістру, експорт, «Видалити чати» не чіпає пар."""
+    from app import history
+    from app.db import memory
+    with own_memory("chats") as folder:
+        lec = make_v1(memory, folder)
+        first = history.add("Що таке нормальна форма?", "Вимога до таблиці", kind="f7", mode="Claude", chat="c1")
+        history.add("Коротше", "Правило ЇЖАКА", kind="hint", chat="c1", parent=first)
+        history.add("Інше", "", kind="text", error="немає мережі", chat="c2")
+        history.add("Чуже", "x", kind="hint", chat="c2", parent=first)         # підказка з іншого чату - не зв'язуємо
+        history.add("Без чату", "y")
+        assert os.path.exists(os.path.join(folder, "memory_v1.db"))
+        assert [r["q"] for r in history.load("НОРМАЛЬНА")] == ["Що таке нормальна форма?"]
+        assert [c["id"] for c in history.chats("  їжака ")] == ["c1"] and history.chats("їжака")[0]["title"] == "Що таке нормальна форма?"
+        assert not history.load("100%") and not history.chats("такого немає") and len(history.load(limit=2)) == 2
+        assert [(r["q"], r["parent"]) for r in history.chat_records("c1")] == [("Що таке нормальна форма?", None), ("Коротше", first)]
+        assert [r["parent"] for r in history.chat_records("c2")] == [None, None] and history.chat_records("c2")[0]["error"] == "немає мережі"
+        rec = history.chat_records("c1")[0]
+        assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", rec["t"]) and (rec["a"], rec["kind"], rec["mode"], rec["chat"]) == (
+            "Вимога до таблиці", "f7", "Claude", "c1")
+        assert history.chats()[0]["id"].startswith("old ") and [c["n"] for c in history.chats()] == [1, 2, 2]
+        out = os.path.join(folder, "чати.md")
+        history.export_markdown(history.load(), out)
+        assert "Правило ЇЖАКА" in read(out)
+        counts = {t: raw(memory.DB_PATH, f"SELECT count(*) FROM {t}") for t in ("lecture", "chunk", "transcript", "topic", "note", "note_item", "search")}
+        # копія бази зайнята - нічого не видаляється, можна повторити
+        if os.name == "nt":
+            with open(os.path.join(folder, "memory_v1.db"), "rb"):
+                assert "не сработала" in lecture_says(history.clear)
+            assert history.count() == 5
+        history.clear()
+        assert not history.load() and not history.chats() and not os.path.exists(os.path.join(folder, "memory_v1.db"))
+        assert counts == {t: raw(memory.DB_PATH, f"SELECT count(*) FROM {t}") for t in counts} and memory.last_note(lec)
+        with open(memory.DB_PATH, "rb") as f:
+            assert "ЇЖАКА".encode() not in f.read()          # текст зник і з самого файлу, а не лише зі списку
 
 
 @test
@@ -1603,7 +1832,40 @@ def test_ui_main_window():
         assert "«чем процесс отличается от потока»" in sent and "Request: а что такое волокно?" in sent
         assert web.last("begin")["tab"] == "listen" and len(fake_cli_ask.calls) == n_cli and app.followup_until == until
         from app import history
-        assert [r["kind"] for r in history.chat_records(app.chat_id)][-3:] == ["f7", "hint", "hint"]
+        recs = history.chat_records(app.chat_id)[-3:]
+        assert [r["kind"] for r in recs] == ["f7", "hint", "hint"]
+        assert [r["parent"] for r in recs] == [None, recs[0]["id"], recs[1]["id"]]
+        # этот же чат из меню: порядок прежний, уточнение после открытия — к той подсказке, о которой спросили
+        listened = app.chat_id
+        app.reset()
+        app.open_chat(listened)
+        pump(app, 0.3)
+        assert [b["question"] for b in web.all("begin")][-3:] == [r["q"] for r in recs]
+        card = web.last("begin")["id"]
+        app.ask_hint(card - 2, "подробнее")
+        pump(app, 0.5)
+        last = history.chat_records(listened)[-1]
+        assert (last["q"], last["parent"]) == ("подробнее", recs[0]["id"]) and "чем процесс отличается" in FakeSession.sent[-1][0]["text"]
+        app.ask_hint(card, "ещё раз")
+        pump(app, 0.5)
+        assert history.chat_records(listened)[-1]["parent"] == recs[2]["id"] and "«чем процесс отличается" in FakeSession.sent[-1][0]["text"]
+        # база недоступна: ответ всё равно в окне, меню пустое; сохранение выключено — в базе ничего нового
+        from app.db import memory
+        from app.ui.webwin import Bridge
+        n, path = history.count(), memory.DB_PATH
+        memory.DB_PATH = TMP
+        app.submit_text("без базы")
+        pump(app, 1.0)
+        assert "42" in web.last("finish")["md"] and not app.busy
+        assert Bridge(app).chats()["items"] == []
+        pump(app, 0.3)
+        assert "не сработала" in web.last("toast")["text"]
+        memory.DB_PATH = path
+        S.update(history_save=False)
+        app.submit_text("не сохранять")
+        pump(app, 1.0)
+        S.reset("history_save")
+        assert web.last("begin")["question"] == "не сохранять" and history.count() == n
         # материалы
         app.attach_text("## Ключевые слова\nACID, транзакция", "Конспект")
         pump(app, 0.8)
@@ -1648,6 +1910,16 @@ def test_ui_main_window():
         app.submit_text("а теперь умножь на три")
         pump(app, 1.0)
         assert "2+2" in fake_cli_ask.calls[-1][0][-1]["text"], "переписка старого чата уходит с новым вопросом"
+        # «Удалить чаты»: у подсказок на экране не остаётся номеров, которые база раздаст заново
+        app.open_chat(listened)
+        pump(app, 0.3)
+        assert any(h[2] for h in app.hints.values())
+        app.clear_history()
+        assert not history.count() and app.hints and not any(h[2] for h in app.hints.values())
+        app.ask_hint(max(app.hints), "после удаления")
+        pump(app, 0.5)
+        only, = history.chat_records(listened)
+        assert only["parent"] is None
         # кусок экрана: рамка мышкой → прикладывается к следующему вопросу вместо всего экрана
         from app.ui.region import RegionPicker
         got = []
@@ -1908,6 +2180,16 @@ def test_ui_settings():
         win.set_key("hotkey_move", "<ctrl>+<shift>+<left>")
         assert S.hotkey_move == "<ctrl>+<shift>"
         S.reset("hotkey_move")
+        # «Удалить все чаты»: база недоступна — так и сказано, иначе — удалено
+        from app import history
+        from app.db import memory
+        history.add("вопрос", "ответ", chat="c1")
+        path, memory.DB_PATH = memory.DB_PATH, TMP
+        win.act("clear_history")
+        memory.DB_PATH = path
+        assert "не сработала" in win.last("toast")["text"] and history.count()
+        win.act("clear_history")
+        assert win.last("toast")["text"] == "Чаты удалены" and not history.count()
         win.closed = True
         # знакомство: клавиши нажимаются на картинке, а не выполняются
         app.welcome_win = w = fake_page(WelcomeWindow)(app)

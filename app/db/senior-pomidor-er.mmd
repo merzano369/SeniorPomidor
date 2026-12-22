@@ -1,5 +1,5 @@
 ---
-title: Senior Pomidor - пам'ять лекцій (схема 1)
+title: Senior Pomidor - пам'ять лекцій (схема 2)
 ---
 erDiagram
     direction LR
@@ -9,8 +9,9 @@ erDiagram
     chunk ||--o| transcript : "розшифровано в"
     lecture ||..o{ topic : "ділиться на"
     lecture ||..o{ explanation : "має пояснення"
-    lecture |o..o{ hint : "має підказки"
-    hint ||..o{ hint_answer : "має відповіді"
+    chat ||..o{ question : "складається з"
+    question |o..o{ question : "має уточнення"
+    lecture |o..o{ question : "має запитання"
     lecture ||..o{ note : "має конспекти"
     note ||..o{ note_item : "містить"
     section ||..o{ note_item : "групує"
@@ -57,18 +58,21 @@ erDiagram
         TEXT text "NOT NULL"
         TEXT created_at "NOT NULL"
     }
-    hint {
-        INTEGER id PK
-        INTEGER lecture_id FK "NULL"
-        INTEGER at_ms "NULL"
-        TEXT heard "NOT NULL"
+    chat {
+        TEXT id PK
         TEXT created_at "NOT NULL"
     }
-    hint_answer {
+    question {
         INTEGER id PK
-        INTEGER hint_id FK "NOT NULL"
-        TEXT request "NULL"
+        TEXT chat_id FK "NOT NULL"
+        INTEGER parent_id FK "NULL"
+        INTEGER lecture_id FK "NULL"
+        INTEGER at_ms "NULL"
+        TEXT source "NOT NULL"
         TEXT text "NOT NULL"
+        TEXT answer "NOT NULL"
+        TEXT mode "NOT NULL"
+        TEXT error "NULL"
         TEXT created_at "NOT NULL"
     }
     note {
