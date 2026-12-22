@@ -166,8 +166,11 @@ class Bridge(PageBridge):
     def submit(self, text):
         self._post(self._app.submit_text, str(text))
 
-    def quick(self, kind):
-        self._post(self._app.quick, str(kind))
+    def quick(self, kind, card=None):
+        self._post(self._app.quick, str(kind), card)
+
+    def ask_hint(self, card, text):
+        self._post(self._app.ask_hint, card, str(text))
 
     def copy(self, text, what="текст"):
         self._post(self._app._copy_text, str(text or ""), str(what))

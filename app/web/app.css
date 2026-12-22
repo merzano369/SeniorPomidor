@@ -18,13 +18,18 @@ html.ghostpreview #win { opacity: var(--ghost) !important; }
 #tabs button { font-size: 15px; }
 #pill { display: none; height: 44px; max-width: 100%; min-width: 0; padding: 0 14px; border-radius: 17px; background: var(--well); font-size: 14px; font-weight: 500; align-items: center; gap: 8px; white-space: nowrap; }
 #pillTxt { overflow: hidden; text-overflow: ellipsis; }
-#pillTime { font-family: var(--mono); }
+#pillTime { font-family: var(--mono); flex: none; }
 #pillKey { padding: 2px 7px; border-radius: 7px; background: var(--fill); font-size: 12px; color: var(--ic); }
 html.island #head { padding: 10px 12px; }
 html.island #tabs, html.island #body { display: none; }
 html.island #pill { display: flex; }
 html.island .rz { display: none; }
-@media (max-width: 470px) { #head { gap: 4px; padding-left: 8px; padding-right: 8px; } #tabs button { padding: 0 11px; font-size: 14px; } #pillKey { display: none; } }
+/* шапке тесно (squeeze в app.js): сначала меньше отступы, потом прячется знак «невидимо» (если всё в порядке), потом вкладки — значками */
+#tabs button > svg { display: none; }
+html.sq1 #head { gap: 4px; padding-left: 8px; padding-right: 8px; } html.sq1 #tabs button { padding: 0 11px; font-size: 14px; }
+html.sq2 #shield.ok { display: none; }
+html.sq3 #tabs button { padding: 0 14px; } html.sq3 #tabs button > svg { display: block; } html.sq3 #tabs .t { display: none; }
+@media (max-width: 470px) { #pillKey, html.island #shield.ok { display: none; } html.island #head { gap: 4px; padding-left: 8px; padding-right: 8px; } }
 
 /* ленты */
 #body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
@@ -84,11 +89,11 @@ html.island .rz { display: none; }
 .badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; display: grid; place-items: center; }
 #tabs button { display: flex; align-items: center; gap: 8px; }
 #lnote { display: flex; align-items: center; gap: 10px; margin: 16px 20px 0; font-size: 14px; color: var(--ic); } #lnoteTxt { flex: 1; min-width: 0; }
-#hintsEmpty { flex: 1; min-height: 0; padding: 12px 20px 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; text-align: center; }
+#hintsEmpty { flex: 1; min-height: 0; padding: 12px 20px 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; text-align: center; overflow: hidden; }
 #hintsEmpty > div { max-width: 330px; } #hintsEmpty h1 { font-size: 18px; line-height: 26px; font-weight: 600; } #hintsEmpty p { margin-top: 6px; line-height: 23px; color: var(--muted); }
 #feedListen { padding-top: 16px; } #feedListen .card { gap: 12px; } #feedListen .card + .card { margin-top: 26px; } #feedListen .card:not(.cur) .acts { margin-bottom: -22px; }
 #recb { padding: 4px 6px 4px 16px; min-height: 52px; border-radius: 20px; background: color-mix(in srgb, var(--accent) 16%, transparent); display: flex; align-items: center; gap: 12px; }
-#recTxt { font-weight: 500; white-space: nowrap; } #recT { font-family: var(--mono); font-size: 14px; } .wave { flex: 1; min-width: 0; width: 0; height: 20px; }
+#recTxt { font-weight: 500; white-space: nowrap; } #recT { font-family: var(--mono); font-size: 14px; } #recTxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .wave { flex: 1; min-width: 0; width: 0; height: 20px; }
 .heardq { display: flex; align-items: flex-start; gap: 8px; } .heardq > div { flex: 1; min-width: 0; } .heardq .ib { margin-right: -8px; }
 .heardq small, .tipc > small { display: block; font-size: 13px; line-height: 18px; color: var(--muted); }
 .heardq .qtext { margin-top: 4px; padding: 0; background: none; border-radius: 0; font-size: .93em; line-height: 1.5; color: var(--muted); } .heardq .thumb { margin-top: 8px; }
@@ -116,6 +121,21 @@ html.island .rz { display: none; }
 .psteps i.now { background: none; border: 8px solid var(--accent); animation: pulse 1.6s ease-in-out infinite; } .pbar { height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; } .pbar div { height: 100%; border-radius: 3px; background: var(--accent); }
 .pdoc { gap: 14px; } .pdoc > b { font-size: 17px; line-height: 24px; font-weight: 600 !important; } #pair .pdoc h2 { margin-bottom: 3px; color: var(--accent); } .pdoc .a p { margin-bottom: 6px; } .pdoc .a :not(pre) > code { padding: 0; background: none; font-size: 14px; }
 .tag.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); padding: 2px 8px; }
+
+/* узкое окно: подписи и кнопки переносятся на свою строку, а не сжимаются в «Б…» */
+@media (max-width: 440px) {
+  #pair .prow { flex-wrap: wrap; } #pTime:not(.off) { flex: 1; } .psub { order: 5; flex-basis: 100%; }
+  .past { flex-wrap: wrap; } #pair .past .g { flex-basis: 170px; }
+}
+@media (max-width: 380px) { #pair .prow .btn { padding: 0 10px; } }
+/* низкое окно: место — ответу, а не кнопкам */
+@media (max-height: 480px) {
+  #sect { margin-top: 4px; } #sect button { height: 36px; } #foot { padding: 4px 12px 10px; gap: 6px; } #feedListen, #pair { padding-top: 10px; }
+  #lbar { flex-wrap: nowrap; gap: 6px; } #lbar .btn { height: 40px; min-width: 0; flex-shrink: 1; padding: 0 12px; border-radius: 16px; font-size: 14px; } #lbar kbd, #lbar svg, #hintsEmpty .bigkey { display: none; }
+  #lbar .btn span { overflow: hidden; text-overflow: ellipsis; } #follow { height: 44px; padding: 2px 2px 2px 14px; } #fInp, #fSend { height: 40px; }
+}
+
+@media (max-height: 400px) { #follow { display: none; } }
 
 /* низ окна */
 #foot { flex: none; padding: 8px 14px 14px; display: flex; flex-direction: column; gap: 8px; }

@@ -92,6 +92,19 @@ LISTEN_DETAILED = (LISTEN_PROMPT
                             "two to four sentences, up to 60 words in total")
                    .replace("2–3 bullets, up to 10 simple words each", "3–5 bullets, up to 15 simple words each"))
 
+# кнопки под подсказкой и поле «Спроси ещё про эту подсказку»: подсказка — в самом запросе (Claude мог перезапуститься)
+HINT_FOLLOWUP = """This is not an audio fragment: the user is asking about a hint you gave earlier.
+Question that was heard: «{question}»
+Your hint:
+<hint>
+{hint}
+</hint>
+
+Request: {request}
+
+Reply in the language of that hint and keep its format, starting with the "Say" label. If the request needs a longer reply, \
+ignore the length limits from your instructions."""
+
 ANALYZE_PROMPT = ("This is not a question from a lecture: the user has just attached materials (they are in your instructions, "
                   "in the <materials> tag). Reply briefly in simple words, 3–5 lines, without the \"Say:\" label: what these "
                   "materials are, what their main topics are and which questions on them you can help with. If it is a list "

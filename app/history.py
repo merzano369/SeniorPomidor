@@ -13,8 +13,9 @@ from .i18n import tr
 from .phrase import phrase
 
 HIST_DIR = os.path.join(WORKDIR, "history")
-KIND_ICONS = {"voice": "🎙", "text": "⌨", "f7": "🎧", "materials": "📎"}
-KIND_NAMES = {"voice": "голосом", "text": "текстом", "f7": "звук компьютера", "materials": "материалы"}
+KIND_ICONS = {"voice": "🎙", "text": "⌨", "f7": "🎧", "hint": "🎧", "materials": "📎"}
+KIND_NAMES = {"voice": "голосом", "text": "текстом", "f7": "звук компьютера", "hint": "вопрос к подсказке", "materials": "материалы"}
+LISTEN_KINDS = ("f7", "hint")       # лента «Подсказки»: вопрос со звука и уточнение к подсказке
 
 
 def add(question, answer, kind="voice", mode="", error="", chat=""):
@@ -68,7 +69,7 @@ def chats(query="", limit=300):
         c = out.setdefault(cid, {"id": cid, "t": r.get("t", ""), "n": 0})
         c["n"] += 1
         c["title"] = r.get("q", "")       # в итоге останется первый вопрос чата
-        c["tab"] = "listen" if r.get("kind") == "f7" else "ask"
+        c["tab"] = "listen" if r.get("kind") in LISTEN_KINDS else "ask"
         if q and q in (r.get("q", "") + "\n" + r.get("a", "")).lower():
             hit.add(cid)
     return [c for c in out.values() if not q or c["id"] in hit][:limit]

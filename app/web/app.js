@@ -1,7 +1,8 @@
 // Senior Pomidor — главное окно: лента вопросов и ответов, вкладки «Спросить» и «Слушать», чаты, панели.
 "use strict";
 
-const SRC_NAME = { voice: "голосом", f7: "со звука", text: "", materials: "материалы", quick: "" };
+const SRC_NAME = { voice: "голосом", f7: "со звука", text: "", materials: "материалы", quick: "", hint: "" };
+const QUICKS = ["Короче", "Подробнее", "Объясни проще", "Пример"];
 const LANGS = { cs: "C#", csharp: "C#", "c#": "C#", cpp: "C++", "c++": "C++", c: "C", py: "Python", python: "Python", js: "JavaScript", javascript: "JavaScript",
                 ts: "TypeScript", typescript: "TypeScript", java: "Java", sql: "SQL", html: "HTML", css: "CSS", bash: "Bash", sh: "Bash", json: "JSON", go: "Go", php: "PHP", kotlin: "Kotlin" };
 const st = { cards: new Map(), tab: "ask", hotkeys: {}, mathRender: true, mats: [], cut: false, shot: null, busy: false, panel: null, recLevels: [], rec: false, tail: false,
@@ -114,15 +115,19 @@ function begin(p) {
   const meta = [p.src ? tr(SRC_NAME[p.src]) : "", p.t, p.meta ? tr(p.meta) : ""].filter(Boolean).join(" · ");
   const thumb = p.thumb ? `<img class="thumb" src="${p.thumb}" alt="" data-shot="${p.id}">` : "";
   const wait = '<div class="wait"><i></i><i></i><i></i></div>';
-  if (tab === "listen") {
+  // «Короче» — надпись программы (переводится), вопрос словами — текст человека
+  const asked = () => esc(p.src === "quick" || p.src === "hint" && QUICKS.includes(p.question) ? tr(p.question) : p.question);
+  if (p.src === "hint") {
+    c.innerHTML = `<div class="q"><div class="qtext">${asked()}</div></div><div class="tipc"><small>Подсказка</small><div class="a">${wait}</div></div>`;
+  } else if (tab === "listen") {
     c.innerHTML = `<div class="heardq"><div><small>Услышал</small><div class="qtext">${esc(p.question)}</div>${thumb}</div>` +
       `<button class="ib" data-fix="${p.id}" aria-label="Исправить услышанное" data-tip="Исправить услышанное">${ic("pencil")}</button></div><div class="tipc"><small>Подсказка</small><div class="a">${wait}</div></div>`;
   } else {
-    c.innerHTML = `<div class="q">${thumb}<div class="qtext">${esc(p.src === "quick" ? tr(p.question) : p.question)}</div><div class="meta">${esc(meta)}</div></div><div class="a">${wait}</div>`;
+    c.innerHTML = `<div class="q">${thumb}<div class="qtext">${asked()}</div><div class="meta">${esc(meta)}</div></div><div class="a">${wait}</div>`;
   }
   f.el.querySelectorAll(".card.cur").forEach(x => x.classList.remove("cur"));
   f.el.insertBefore(c, f.end);
-  st.cards.set(p.id, { el: c, md: "", codes: [], tab });
+  st.cards.set(p.id, { id: p.id, el: c, md: "", codes: [], tab });
   f.lastId = p.id; f.follow = true;
   setTab(tab);
   if (tab === "listen") setSect("hints");
@@ -160,7 +165,7 @@ function finish(p) {
   const acts = document.createElement("div");
   acts.className = "acts" + (p.error ? " need" : "");
   if (card.md.trim()) acts.innerHTML = `<button class="btn cpa" data-act="copy" aria-label="Копировать ответ" data-tip="Копировать ответ">${ic("copy", "s")}</button>` +
-    (p.quick ? (card.tab === "listen" ? ["Короче", "Подробнее", "Пример"] : ["Короче", "Подробнее", "Объясни проще", "Пример"]).map(x => `<button class="btn" data-quick="${x}">${x}</button>`).join("") : "");
+    (p.quick ? QUICKS.filter(x => card.tab === "ask" || x !== "Объясни проще").map(x => `<button class="btn" data-quick="${x}">${x}</button>`).join("") : "");
   if (p.error && p.login) acts.innerHTML += '<button class="btn pri" data-act="login">Войти в Claude</button>';
   if (p.error && p.fix) acts.innerHTML += '<button class="btn pri" data-act="settings">Открыть настройки</button>';
   if (acts.innerHTML) card.el.appendChild(acts);
@@ -186,7 +191,7 @@ $("body").addEventListener("click", e => {
     if (b.dataset.act === "copy") api("copy", cardOf(b).md, "ответ");
     else if (b.dataset.act === "settings") api("open_settings", "models");
     else if (b.dataset.act === "login") api("login");
-    else if (b.dataset.quick) api("quick", b.dataset.quick);
+    else if (b.dataset.quick) api("quick", b.dataset.quick, cardOf(b).id);
   } else if (th) api("shot_full", +th.dataset.shot).then(url => { if (url) { $("zoomImg").src = url; $("zoom").classList.add("on"); } });
 });
 $("zoom").onclick = () => $("zoom").classList.remove("on");
@@ -224,6 +229,16 @@ $("bHide").onclick = () => api("hide");
 $("shield").onclick = () => { if (st.compact) api("toggle_compact"); showCheck(); };
 $("head").addEventListener("dblclick", e => { if (!e.target.closest("button")) api("toggle_compact"); });
 $("hhOk").onclick = () => { $("hideHint").classList.remove("on"); api("hide_ok"); };
+
+// шапка не помещается (узкое окно, длинный язык, крупная точка записи) — уступает по шагам, самое нужное остаётся
+function squeeze() {
+  const cl = document.documentElement.classList;
+  cl.remove("sq1", "sq2", "sq3");
+  if (st.compact) return;
+  for (const step of ["sq1", "sq2", "sq3"]) { if ($("tabs").offsetWidth <= $("mid").clientWidth - 8) break; cl.add(step); }
+  document.querySelectorAll("#tabs button").forEach(b => { b.dataset.tip = cl.contains("sq3") ? b.getAttribute("aria-label") : ""; });
+}
+for (const id of ["head", "tabs"]) new ResizeObserver(squeeze).observe($(id));
 
 function drawState() {
   const L = st.listen, key = st.hotkeys.listen || "F7", listenTab = st.tab === "listen";

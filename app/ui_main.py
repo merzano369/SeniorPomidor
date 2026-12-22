@@ -21,7 +21,7 @@ from .claude import ClaudeSession, cli_ask, api_ask, explain_error, find_claude,
 from .config import S, WORKDIR, HERE, LAST_F7_WAV, load_api_key
 from .hotkeys import HotkeyManager, display as key_display, ACTIONS as HK_ACTIONS, current_binds, move_binds
 from .materials import Materials, extract_material, material_terms
-from .prompts import system_prompt, listen_prompt, analyze_prompt, MATERIALS_INTRO, FILE_IMAGE_RULE
+from .prompts import system_prompt, listen_prompt, analyze_prompt, HINT_FOLLOWUP, MATERIALS_INTRO, FILE_IMAGE_RULE
 from .screen import grab_screen, encode_image
 from . import stt
 from . import providers
@@ -137,6 +137,7 @@ class App:
         self.download_info = ""
         self.via_listen = False
         self.cur_is_listen = False
+        self.hints = {}                         # номер подсказки → [услышанный вопрос, подсказка] — для уточнений к ней
         self._sys_announced = False
         self._sys_err_shown = False
         self.last_f7_audio = None
@@ -465,8 +466,10 @@ class App:
             except Exception as e:
                 print("[окно] миниатюра:", e)
         self.web.send("begin", {"id": self.ans_no, "question": question, "src": src, "meta": meta, "thumb": thumb,
-                                "tab": "listen" if self.cur_source == "f7" else "ask", "t": time.strftime("%H:%M")})
+                                "tab": "listen" if self.cur_source in history.LISTEN_KINDS else "ask", "t": time.strftime("%H:%M")})
         self.cur_question, self.cur_answer = question, ""
+        if self.cur_source in history.LISTEN_KINDS:
+            self.hints[self.ans_no] = [question, ""]
 
     def shot_preview(self, sid):
         img = self.shots.get(sid)
@@ -713,16 +716,32 @@ class App:
              "down": lambda: self.web.send("scroll", {"dir": "down"}),
              "up": lambda: self.web.send("scroll", {"dir": "up"})}[action]()
 
-    def quick(self, kind):
-        """Кнопки под ответом: «Короче», «Подробнее», «Объясни проще», «Пример» — уточнение в том же диалоге."""
+    def quick(self, kind, card=None):
+        """Кнопки под ответом: «Короче», «Подробнее», «Объясни проще», «Пример» — уточнение в том же диалоге;
+        под подсказкой (card — её номер) ответ приходит туда же, в «Подсказки»."""
         prompt = QUICK.get(kind)
         if not prompt:
+            return
+        if card in self.hints:
+            self.ask_hint(card, kind, prompt)
             return
         self.next_source, self.next_icon = "text", "quick"
         self.ask(kind, screen=False, prompt=prompt + QUICK_LANGUAGE)
 
+    def ask_hint(self, card, text, request=None):
+        """Уточнение к подсказке: кнопкой (request — что просить у Claude) или своими словами."""
+        text = (text or "").strip()
+        if not text or card not in self.hints:
+            return
+        heard, hint = self.hints[card]
+        before = self.ans_no
+        self.ask(text, screen=False, listen=True, source="hint",
+                 prompt=HINT_FOLLOWUP.format(question=heard, hint=hint or "(no answer)", request=request or text))
+        if self.ans_no != before:
+            self.hints[self.ans_no][0] = heard      # следующее уточнение — всё о том же услышанном вопросе
+
     # ------------------------------------------------------------ вопрос
-    def ask(self, question, screen=True, prompt=None, listen=False, icon="🎧"):
+    def ask(self, question, screen=True, prompt=None, listen=False, icon="🎧", source=None):
         if self.busy:
             self.cancel(note="Прервано новым вопросом.")
         if not self.client and not self.cli and not self.provider:
@@ -770,9 +789,11 @@ class App:
             content.append({"type": "image", "source": {"type": "base64", "media_type": media, "data": b64}})
         content.append({"type": "text", "text": text})
 
-        source, src_icon = self.next_source, self.next_icon
+        if not source:
+            source = "f7" if listen and icon == "🎧" else "materials" if icon == "📎" else self.next_source
+        src_icon = self.next_icon
         self.next_source, self.next_icon = "voice", None
-        self.cur_source = "f7" if listen and icon == "🎧" else "materials" if icon == "📎" else source
+        self.cur_source = source
         self._begin_exchange(question, img, used_region, src=src_icon or self.cur_source, listen=listen)
         self.ask_t0 = time.time()
         print(f"[вопрос] {self.cur_source}, "
@@ -875,6 +896,8 @@ class App:
               + (f", ошибка: {str(error)[:200]}" if error else "") + (f", {note}" if note else ""))
         if answer:
             self.last_answer = self.cur_answer
+            if self.ans_no in self.hints:
+                self.hints[self.ans_no][1] = answer
         if S.history_save and (answer or error) and self.cur_question:
             try:
                 history.add(self.cur_question, answer + (("\n" + note) if note else ""),
@@ -1212,6 +1235,7 @@ class App:
         self.followup_until = 0.0
         self.error_hint = ""
         self.carry = ""
+        self.hints.clear()
         self.chat_id = new_chat_id()
         self.web.send("clear", {})
         self.toast("Новый чат", "plus")
@@ -1231,15 +1255,19 @@ class App:
         self.followup_until = 0.0
         self.error_hint = ""
         self.chat_id = chat
-        self.history, talk = [], []
+        self.history, talk, heard = [], [], ""
+        self.hints.clear()
         self.web.send("clear", {})
         for r in recs[-40:]:
             self.ans_no += 1
             q, a, kind = r.get("q", ""), r.get("a", ""), r.get("kind", "voice")
             self.web.send("begin", {"id": self.ans_no, "question": q, "src": kind, "meta": "", "thumb": None,
-                                    "tab": "listen" if kind == "f7" else "ask", "t": r.get("t", "")[11:16], "old": True})
+                                    "tab": "listen" if kind in history.LISTEN_KINDS else "ask", "t": r.get("t", "")[11:16], "old": True})
             self.web.send("finish", {"id": self.ans_no, "md": a, "error": r.get("error", ""), "hint": "", "note": "",
                                      "quick": bool(a), "fix": False, "login": False, "old": True})
+            if kind in history.LISTEN_KINDS:
+                heard = q if kind == "f7" else heard or q
+                self.hints[self.ans_no] = [heard, a]
             if a:
                 self.history += [{"role": "user", "content": [{"type": "text", "text": q}]},
                                  {"role": "assistant", "content": a}]

@@ -42,6 +42,7 @@ HINTS = [("Що таке зовнішній ключ і навіщо він по
          ("Ключ тут складається з двох стовпців. Чи можлива часткова залежність, якщо ключ з одного стовпця?",
           "**Скажи:** Ні. Вона з’являється лише тоді, коли ключ складений.\n\nЧасткова залежність означає, що стовпець залежить від частини ключа. "
           "В одного стовпця частин немає.")]
+HINT_MORE = "**Скажи:** Наприклад, в оцінці є номер студента, а його ім’я лежить в іншій таблиці."
 NEXT = {"start": "live", "finish": "writing", "transcript": "ready", "save": "before", "note": "writing", "silence_ok": "live"}
 
 
@@ -74,6 +75,14 @@ def main():
                 win.send("finish", {"id": state.hints, "md": a, "quick": True})
             else:
                 state.rec = time.time()
+
+        def ask_hint(self, card, text):
+            state.hints += 1
+            win.send("begin", {"id": state.hints, "question": text, "src": "hint", "tab": "listen"})
+            win.send("finish", {"id": state.hints, "md": HINT_MORE, "quick": True})
+
+        def quick(self, kind, card=None):
+            self.ask_hint(card, kind)
 
         def listen_cancel(self):
             state.rec = 0.0

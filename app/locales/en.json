@@ -812,6 +812,7 @@
   "видеокарты NVIDIA нет, процессор {n} потоков — turbo распознаёт за несколько секунд": "no NVIDIA graphics card, processor with {n} threads — turbo recognizes in a few seconds",
   "видеокарты NVIDIA нет, процессор слабый — модели полегче": "no NVIDIA graphics card, weak processor — lighter models",
   "вопрос без скриншота": "question without a screenshot",
+  "вопрос к подсказке": "question about a hint",
   "вопрос со звука компьютера: нажать в начале вопроса и ещё раз в конце (в запись попадают и {pre} с до нажатия)": "question from computer sound: press at the start of the question and again at the end (the recording also includes {pre} s before pressing)",
   "вопросы голосом и текстом — слева, вопросы со звука компьютера — справа": "voice and typed questions on the left, questions from computer sound on the right",
   "впиши адрес сервиса": "enter the service address",
