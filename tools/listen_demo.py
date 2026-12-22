@@ -53,10 +53,11 @@ NEXT = {"start": "live", "finish": "writing", "transcript": "ready", "save": "sa
 
 
 def main():
-    from app import i18n, webwin
+    from app import i18n
+    from app.ui import webwin
     from app.config import S
-    from app.ui_main import theme_vars
-    from app.ui_theme import THEMES
+    from app.ui.ui_main import theme_vars
+    from app.ui.ui_theme import THEMES
     i18n.load()
     state = SimpleNamespace(rec=0.0, hints=0, small=False, size=None)
 

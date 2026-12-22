@@ -10,9 +10,9 @@ from collections import deque
 
 import numpy as np
 
-from .config import S
-from .winsys import IS_WIN
-from .phrase import phrase
+from ..config import S
+from ..system.winsys import IS_WIN
+from ..phrase import phrase
 
 
 class Segmenter:

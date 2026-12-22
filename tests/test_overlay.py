@@ -30,7 +30,7 @@ sys.path.insert(0, ROOT)
 import numpy as np  # noqa: E402
 
 from app.config import S, Settings, DEFAULTS, WORKDIR  # noqa: E402
-from app import stt as _stt  # noqa: E402
+from app.speech import stt as _stt  # noqa: E402
 
 REAL_TRANSCRIBER = _stt.Transcriber   # тесты окон подменяют его заглушкой
 
@@ -133,7 +133,7 @@ def test_formula_render():
 
 @test
 def test_hotkeys():
-    from app.hotkeys import parse_spec, make_spec, display, problems
+    from app.system.hotkeys import parse_spec, make_spec, display, problems
     assert parse_spec("<f7>") == ((), "f7") and display("<f7>") == "F7"
     assert parse_spec("<ctrl>+<alt>+q") == (("ctrl", "alt"), "q") and display("<ctrl>+<alt>+q") == "Ctrl+Alt+Q"
     assert make_spec(("shift",), "f8") == "<shift>+<f8>"
@@ -146,7 +146,7 @@ def test_hotkeys():
 @test
 def test_hotkey_hook_esc_repeat():
     """Esc отменяет запись F7 каждый раз (раньше — только первый: отпускание Esc «залипало»)."""
-    from app import hotkeys
+    from app.system import hotkeys
 
     class Suppress(Exception):
         pass
@@ -266,7 +266,7 @@ def test_materials_store_and_terms():
 
 @test
 def test_audio_processing():
-    from app.audio import prepare_audio, to_16k, Segmenter, SystemAudio
+    from app.speech.audio import prepare_audio, to_16k, Segmenter, SystemAudio
     sr = 48000
     t = np.arange(sr * 2) / sr
     a = (0.05 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
@@ -297,7 +297,7 @@ def test_audio_processing():
 
 @test
 def test_claude_env_and_errors():
-    from app.claude import clean_env, explain_error
+    from app.ai.claude import clean_env, explain_error
     os.environ.update({"ANTHROPIC_API_KEY": "x", "ANTHROPIC_BASE_URL": "https://openrouter.ai", "CLAUDECODE": "1",
                        "CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_GIT_BASH_PATH": "C:\\git\\bash.exe"})
     env = clean_env()
@@ -318,7 +318,7 @@ def test_claude_env_and_errors():
 
 @test
 def test_conflicts_and_npm():
-    from app import setup_tools as st
+    from app.system import setup_tools as st
     cfg = os.path.join(TMP, "claude_cfg")
     os.makedirs(cfg, exist_ok=True)
     p = os.path.join(cfg, "settings.json")
@@ -353,7 +353,7 @@ def test_conflicts_and_npm():
 @test
 def test_installer_progress_parsing():
     """Разбор вывода установщика: полоски winget с «МБ / МБ», проценты, строки текста, «молчание» установщика."""
-    from app.setup_tools import _stream
+    from app.system.setup_tools import _stream
     code = ("import sys, time\n"
             "print('Found Claude Code [Anthropic.ClaudeCode]', flush=True)\n"
             "for d in (10, 25, 50): sys.stdout.write(f'  ██▒▒  {d}.0 MB / 50.0 MB\\r'); sys.stdout.flush(); time.sleep(0.05)\n"
@@ -415,7 +415,7 @@ class FakeOpenAI:
 
 @test
 def test_providers():
-    from app import providers as pv
+    from app.ai import providers as pv
     fake = FakeOpenAI()
     S.update(backend="provider", provider="custom", provider_base_url=fake.url, provider_model="m1",
              provider_vision="yes")
@@ -492,7 +492,8 @@ class FakeGroq:
                 "segments": [{"id": i, "text": " " + t} for i, t in enumerate(text.split("|"))]}
 
     def __enter__(self):
-        from app import providers as pv, stt_groq
+        from app.ai import providers as pv
+        from app.speech import stt_groq
         self.real_url, stt_groq.URL = stt_groq.URL, self.url
         pv.save_key("groq", "gsk_test")
         stt_groq.clear_pause()
@@ -500,7 +501,8 @@ class FakeGroq:
         return self
 
     def __exit__(self, *exc):
-        from app import providers as pv, stt_groq
+        from app.ai import providers as pv
+        from app.speech import stt_groq
         stt_groq.URL = self.real_url
         pv.save_key("groq", "")
         stt_groq.clear_pause()
@@ -516,7 +518,7 @@ TONE = (0.5 * np.sin(np.arange(16000) / 10)).astype(np.float32)     # секун
 @test
 def test_ai_models():
     """Выбор модели: в списке — только подключённое, адрес и модели прежнего сервиса не теряются."""
-    from app import ai_models, providers as pv
+    from app.ai import ai_models, providers as pv
     fake = FakeOpenAI()
     old, ai_models.find_claude = ai_models.find_claude, lambda: "claude"
     names = ("backend", "provider", "provider_base_url", "provider_model", "provider_listen_model", "provider_vision", "provider_saved", "cli_model")
@@ -555,7 +557,7 @@ def test_groq_adapter():
     """Запрос к Groq: multipart, WAV, подсказка, язык; разбор verbose_json."""
     import io
     import wave
-    from app import stt, stt_groq
+    from app.speech import stt, stt_groq
     with FakeGroq() as fake:
         fake.replies = [(200, fake.reply("Що таке процес?|І потік?"), {})]
         loud = np.concatenate([TONE, np.float32([2.0, -2.0, np.nan])])
@@ -610,7 +612,8 @@ def test_groq_fallback():
     """Groq отказал → тот же кусок распознаёт компьютер; модель грузится один раз и только при надобности."""
     import contextlib
     import io
-    from app import providers as pv, stt, stt_groq
+    from app.ai import providers as pv
+    from app.speech import stt, stt_groq
     loads, real = [], (stt.load_whisper, stt.model_cached, stt.whisper_device, stt.download_with_progress)
     stt.load_whisper = lambda name, device, cpu_threads=0: (loads.append(name), (FakeLocal(), "процессор"))[1]
     stt.model_cached = lambda name: name in ("small", "large-v3-turbo")
@@ -713,7 +716,7 @@ def test_groq_fallback():
 
 @test
 def test_prompts():
-    from app import prompts
+    from app.ai import prompts
     base = prompts.listen_prompt()
     S.update(listen_style="detailed")
     assert prompts.listen_prompt() != base and "up to 60 words" in prompts.listen_prompt() and "up to 15 simple words" in prompts.listen_prompt()
@@ -738,7 +741,7 @@ def test_prompts():
 
 @test
 def test_models_catalog():
-    from app import stt
+    from app.speech import stt
     hw_gpu = {"gpu": "RTX", "vram_mb": 8192, "cores": 12, "ram_gb": 32}
     hw_small = {"gpu": "MX", "vram_mb": 4096, "cores": 8, "ram_gb": 16}
     hw_cpu = {"gpu": "", "vram_mb": 0, "cores": 4, "ram_gb": 8}
@@ -892,7 +895,7 @@ def test_notes_file():
 
 
 def lecture_says(fn, *args):
-    from app import memory
+    from app.db import memory
     try:
         fn(*args)
     except memory.LectureError as e:
@@ -902,7 +905,7 @@ def lecture_says(fn, *args):
 
 def new_chunk(lecture, start_ms, text=None):
     """Шматок із файлом звуку в теці пари (і розшифровкою) -> номер і шлях."""
-    from app import memory
+    from app.db import memory
     path = os.path.join(memory.audio_dir(lecture), f"{start_ms}.wav")
     with open(path, "wb") as f:
         f.write(b"RIFF")
@@ -915,7 +918,7 @@ def new_chunk(lecture, start_ms, text=None):
 def lecture_tables():
     """Скільки рядків у кожній таблиці (пряме читання бази - лише для перевірки)."""
     import sqlite3
-    from app import memory
+    from app.db import memory
     db = sqlite3.connect(memory.DB_PATH)
     try:
         return {t: db.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in (
@@ -927,7 +930,7 @@ def lecture_tables():
 @test
 def test_memory_lecture():
     """Уся пара від початку до експорту, пошук, видалення."""
-    from app import memory
+    from app.db import memory
     before = lecture_tables() if os.path.exists(memory.DB_PATH) else None
     subject = memory.add_subject("Бази даних")
     assert memory.add_subject("  бази   ДАНИХ ") == subject != memory.add_subject("Алгоритми")
@@ -1004,7 +1007,7 @@ def test_memory_lecture():
 @test
 def test_memory_delete_only_inside():
     """Звук приймається лише в теці пари; видаляється лише тека пари всередині workspace/lectures."""
-    from app import memory
+    from app.db import memory
     lec, other = memory.start_lecture(), memory.start_lecture()
     _, near = new_chunk(other, 0)
     outside = os.path.join(TMP, "чуже")
@@ -1033,11 +1036,11 @@ def test_memory_delete_only_inside():
 def test_memory_crash():
     """Програму вбито посеред запису: пара незавершена, збережене на місці, недописана зміна скасована."""
     import subprocess
-    from app import memory
+    from app.db import memory
     code = """if True:
         import os, sys
         sys.path.insert(0, sys.argv[1])
-        from app import memory
+        from app.db import memory
         lec = memory.start_lecture(memory.add_subject("Фізика"))
         for n in range(3):
             path = os.path.join(memory.audio_dir(lec), f"{n}.wav")
@@ -1065,7 +1068,7 @@ def test_memory_crash():
 def test_memory_reopen():
     """Повторний запуск не чіпає базу; новіша база - зрозуміла відмова; збій під час створення не лишає пів схеми."""
     import sqlite3
-    from app import memory
+    from app.db import memory
     old = memory.DB_PATH, memory.SCHEMA_PATH
     try:
         memory.DB_PATH = os.path.join(TMP, "again.db")
@@ -1079,7 +1082,7 @@ def test_memory_reopen():
         memory.SCHEMA_PATH = "немає"                         # схема більше не читається
         assert memory.subjects() == [{"id": subject, "name": "Хімія"}]
         import subprocess
-        code = ("import sys; sys.path.insert(0, sys.argv[1]); from app import memory; memory.DB_PATH = sys.argv[2]; "
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from app.db import memory; memory.DB_PATH = sys.argv[2]; "
                 "print(len(memory.subjects()), memory.add_subject('Хімія'))")
         p = subprocess.run([sys.executable, "-c", code, ROOT, memory.DB_PATH], capture_output=True, text=True)
         assert p.stdout.split() == ["1", str(subject)], p.stderr
@@ -1096,7 +1099,7 @@ def test_memory_reopen():
 @test
 def test_memory_threads():
     """Один потік пише шматки, другий шукає; кілька потоків одночасно створюють базу."""
-    from app import memory
+    from app.db import memory
     old, errors = memory.DB_PATH, []
 
     def run(*jobs):
@@ -1412,12 +1415,13 @@ def fake_page(cls):
             finally:
                 webwin.PageWindow.__init__ = real
             self.on_ready()
-    from app import webwin
+    from app.ui import webwin
     return Fake
 
 
 def _patch_devices():
-    from app import ui_main, stt
+    from app.ui import ui_main
+    from app.speech import stt
     _quiet_tk()
     ui_main.Listener = Dummy
     ui_main.SystemAudio = DummyAudio
@@ -1425,7 +1429,7 @@ def _patch_devices():
     ui_main.cli_ask = fake_cli_ask
     ui_main.ClaudeSession = FakeSession
     S.update(welcome_seen=True, hide_hint_seen=True)
-    from app import ai_models
+    from app.ai import ai_models
     ai_models.find_claude = ui_main.find_claude = lambda: sys.executable          # «Claude Code найден»
     stt.Transcriber = DummyTranscriber
     stt.ListenTranscriber = lambda ui_q, models: Dummy()
@@ -1439,7 +1443,7 @@ def russian_left(texts):
 
 def make_app():
     S.update(ui_language="ru")      # команды в тестах — на русском, какой бы ни была система
-    from app import ui_main
+    from app.ui import ui_main
     _patch_devices()
     app = ui_main.App(web=FakeWeb())
     app._setup()
@@ -1561,7 +1565,7 @@ def test_ui_main_window():
         assert recs and recs[0]["q"] == "сколько будет 2+2" and recs[0]["kind"] == "text" and "42" in recs[0]["a"]
         assert history.load("2+2") and not history.load("такого точно нет")
         # чаты: список, поиск, старый чат открывается и продолжается
-        from app.webwin import Bridge
+        from app.ui.webwin import Bridge
         h = Bridge(app).chats("2+2")
         assert h["items"] and h["items"][0]["id"] == app.chat_id and h["items"][0]["tab"] == "ask", h
         old = app.chat_id
@@ -1575,7 +1579,7 @@ def test_ui_main_window():
         pump(app, 1.0)
         assert "2+2" in fake_cli_ask.calls[-1][0][-1]["text"], "переписка старого чата уходит с новым вопросом"
         # кусок экрана: рамка мышкой → прикладывается к следующему вопросу вместо всего экрана
-        from app.region import RegionPicker
+        from app.ui.region import RegionPicker
         got = []
         picker = RegionPicker(app, got.append)
         pump(app, 0.3)
@@ -1623,7 +1627,7 @@ def test_ui_main_window():
         files = sorted(os.listdir(where))
         assert len(files) == 2 and web.last("pair")["path"].endswith("(2).md"), files
         assert app.root.clipboard_get() == read(os.path.join(where, files[0])) == read(os.path.join(where, files[1]))
-        from app import winsys
+        from app.system import winsys
         shown, real_show = [], winsys.show_in_folder
         winsys.show_in_folder = shown.append
         app.listen_ui("reveal")
@@ -1652,14 +1656,14 @@ def test_ui_main_window():
         assert not app.visible and S.hide_hint_seen
         app.show()
         # тема меняется сразу, без перезапуска
-        from app.ui_theme import THEMES
+        from app.ui.ui_theme import THEMES
         for th in ("light", "midnight", "dark"):
             S.update(theme=th)
             pump(app, 0.3)
             assert web.last("theme")["vars"]["bg"] == THEMES[th]["BG"], th
             assert web.last("theme")["vars"]["accent"] == THEMES[th]["ACCENT"]
         # ответ через другого провайдера (поддельный сервис в формате OpenAI)
-        from app import providers as pv
+        from app.ai import providers as pv
         fake = FakeOpenAI()
         pv.save_key("custom", "good-key")
         S.update(backend="provider", provider="custom", provider_base_url=fake.url, provider_model="m1")
@@ -1713,9 +1717,9 @@ def test_ui_main_window():
 def test_ui_settings():
     if not UI:
         return "пропущен (нужен --ui)"
-    from app import stt_groq
-    from app.ui_settings import SettingsWindow, TABS
-    from app.ui_welcome import WelcomeWindow
+    from app.speech import stt_groq
+    from app.ui.ui_settings import SettingsWindow, TABS
+    from app.ui.ui_welcome import WelcomeWindow
     from app.config import DEFAULTS
     from app.languages import OPTIONS
     OWN_NAMES = {name for _, name in OPTIONS}       # «Українська» — так и должно быть на любом языке
@@ -1737,7 +1741,7 @@ def test_ui_settings():
             seen |= {i.get("key") for i in flat(page["items"])}
         # английская программа: ни на одной вкладке, в справке и строке состояния не остаётся русского текста
         from app import i18n
-        from app.ui_dialogs import help_sections
+        from app.ui.ui_dialogs import help_sections
         i18n.load("en")
         shown = []
         for key, title in TABS:
@@ -1769,7 +1773,7 @@ def test_ui_settings():
         win.set_value("mic_sensitivity", 5.0)
         win.set_value("wake_words", "клод, Помидор")
         assert S.alpha == 0.7 and S.mic_threshold_mult == 2.5 and S.wake_words == ["клод", "помидор"]
-        from app.prompts import default_system_prompt
+        from app.ai.prompts import default_system_prompt
         win.set_value("prompt_system", default_system_prompt())
         assert S.prompt_system == ""
         S.reset("answer_length", "alpha", "mic_threshold_mult", "wake_words")
@@ -1828,10 +1832,11 @@ def test_web_window():
     «Скажи:», окно не листается само, компактный режим, невидимость, нет на панели задач."""
     if not UI:
         return "пропущен (нужен --ui)"
-    from app import webwin, winsys
+    from app.ui import webwin
+    from app.system import winsys
     if not webwin.available():
         return "пропущен (нет pywebview)"
-    from app import ui_main
+    from app.ui import ui_main
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     import listen_demo
     _patch_devices()
@@ -2074,10 +2079,12 @@ def test_web_window():
 def test_ui_wizard():
     if not UI:
         return "пропущен (нужен --ui)"
-    from app import i18n, ui_wizard, audio
+    from app import i18n
+    from app.ui import ui_wizard
+    from app.speech import audio
     audio.Listener = Dummy
     audio.SystemAudio = DummyAudio
-    import app.hotkeys as hk
+    import app.system.hotkeys as hk
     hk.HotkeyManager = DummyHK
     ui_wizard.HotkeyManager = DummyHK
     _quiet_tk()
@@ -2119,8 +2126,8 @@ def test_whisper_wake_phrases():
         return "пропущен (нужен --whisper)"
     import subprocess
     import wave
-    from app import stt
-    from app.audio import to_16k
+    from app.speech import stt
+    from app.speech.audio import to_16k
     from app.textfmt import split_wake
     if not stt.model_cached("small"):
         return "пропущен (модель small не скачана)"

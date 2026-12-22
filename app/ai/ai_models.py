@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import providers
 from .claude import find_claude
-from .config import S, load_api_key
+from ..config import S, load_api_key
 
 CLAUDE_MODELS = [("sonnet", "Sonnet, умный и быстрый"), ("opus", "Opus, самый умный"), ("haiku", "Haiku, самый быстрый")]
 API_MODELS = [("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-opus-5-5", "Opus 5.5"), ("claude-haiku-5-5", "Haiku 5.5")]

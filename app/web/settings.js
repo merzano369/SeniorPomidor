@@ -1,4 +1,4 @@
-// Senior Pomidor — окно настроек: рисует элементы, которые прислала программа (app/ui_settings.py).
+// Senior Pomidor — окно настроек: рисует элементы, которые прислала программа (app/ui/ui_settings.py).
 "use strict";
 const st = { tab: "", opened: new Set() };
 const starts = { friendly: "Смотри, всё просто. ", neutral: "", formal: "Пояснение. " };

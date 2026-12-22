@@ -13,9 +13,9 @@ import threading
 import time
 
 from . import winsys
-from .config import HERE, ICON_PATH, WORKDIR
+from ..config import HERE, ICON_PATH, WORKDIR
 from .winsys import IS_WIN, NO_WINDOW
-from .phrase import phrase
+from ..phrase import phrase
 
 APP_NAME = "Senior Pomidor"
 CONFLICT_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL")
@@ -203,7 +203,7 @@ def install_claude(report, progress=None, heartbeat=None):
         code = _stream([wg, "install", "-e", "--id", "Anthropic.ClaudeCode", "--accept-package-agreements",
                         "--accept-source-agreements", "--disable-interactivity"], report, progress,
                        heartbeat=heartbeat)
-        from .claude import find_claude
+        from ..ai.claude import find_claude
         if find_claude():
             return True
         report(phrase("winget закончил с кодом {code}, но Claude Code не нашёлся — пробую официальный установщик.",
@@ -211,7 +211,7 @@ def install_claude(report, progress=None, heartbeat=None):
     report("Устанавливаю Claude Code официальным установщиком с claude.ai (несколько минут без вывода — это нормально)…")
     _stream(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
              "irm https://claude.ai/install.ps1 | iex"], report, progress, heartbeat=heartbeat)
-    from .claude import find_claude
+    from ..ai.claude import find_claude
     return bool(find_claude())
 
 
@@ -229,7 +229,7 @@ def open_login_console(cli):
     os.makedirs(os.path.dirname(script), exist_ok=True)
     with open(script, "w", encoding="utf-8") as f:
         f.write("@echo off\r\n" + "\r\n".join(lines) + "\r\n")
-    from .claude import clean_env
+    from ..ai.claude import clean_env
     subprocess.Popen(["cmd", "/k", script], creationflags=0x00000010, env=clean_env(),  # CREATE_NEW_CONSOLE
                      cwd=os.path.expanduser("~"))
 

@@ -1,0 +1,101 @@
+---
+title: Senior Pomidor - пам'ять лекцій (схема 1)
+---
+erDiagram
+    direction LR
+
+    subject |o..o{ lecture : "має"
+    lecture ||..o{ chunk : "складається з"
+    chunk ||--o| transcript : "розшифровано в"
+    lecture ||..o{ topic : "ділиться на"
+    lecture ||..o{ explanation : "має пояснення"
+    lecture |o..o{ hint : "має підказки"
+    hint ||..o{ hint_answer : "має відповіді"
+    lecture ||..o{ note : "має конспекти"
+    note ||..o{ note_item : "містить"
+    section ||..o{ note_item : "групує"
+    note ||..o{ export : "збережено як"
+
+    subject {
+        INTEGER id PK
+        TEXT name UK "NOT NULL"
+    }
+    lecture {
+        INTEGER id PK
+        INTEGER subject_id FK "NULL"
+        TEXT title "NULL"
+        TEXT summary "NULL"
+        TEXT started_at "NOT NULL"
+        TEXT status "NOT NULL"
+        TEXT audio_path UK "NULL"
+    }
+    chunk {
+        INTEGER id PK
+        INTEGER lecture_id FK "NOT NULL, U1"
+        INTEGER start_ms "NOT NULL, U1"
+        INTEGER duration_ms "NOT NULL"
+        TEXT audio_path UK "NULL"
+    }
+    transcript {
+        INTEGER chunk_id PK, FK
+        TEXT text "NOT NULL"
+        TEXT model "NOT NULL"
+        TEXT created_at "NOT NULL"
+    }
+    topic {
+        INTEGER id PK
+        INTEGER lecture_id FK "NOT NULL, U1"
+        INTEGER start_ms "NOT NULL, U1"
+        TEXT title "NOT NULL"
+        TEXT summary "NOT NULL"
+    }
+    explanation {
+        INTEGER id PK
+        INTEGER lecture_id FK "NOT NULL"
+        INTEGER from_ms "NOT NULL"
+        INTEGER to_ms "NOT NULL"
+        TEXT text "NOT NULL"
+        TEXT created_at "NOT NULL"
+    }
+    hint {
+        INTEGER id PK
+        INTEGER lecture_id FK "NULL"
+        INTEGER at_ms "NULL"
+        TEXT heard "NOT NULL"
+        TEXT created_at "NOT NULL"
+    }
+    hint_answer {
+        INTEGER id PK
+        INTEGER hint_id FK "NOT NULL"
+        TEXT request "NULL"
+        TEXT text "NOT NULL"
+        TEXT created_at "NOT NULL"
+    }
+    note {
+        INTEGER id PK
+        INTEGER lecture_id FK "NOT NULL"
+        TEXT model "NOT NULL"
+        TEXT created_at "NOT NULL"
+    }
+    section {
+        INTEGER id PK
+        TEXT name UK "NOT NULL"
+        INTEGER position UK "NOT NULL"
+        TEXT instruction "NOT NULL"
+    }
+    note_item {
+        INTEGER id PK
+        INTEGER note_id FK "NOT NULL, U1"
+        INTEGER section_id FK "NOT NULL, U1"
+        INTEGER position "NOT NULL, U1"
+        TEXT heading "NOT NULL"
+        TEXT body "NULL"
+        INTEGER start_ms "NULL"
+        INTEGER needs_check "NOT NULL"
+    }
+    export {
+        INTEGER id PK
+        INTEGER note_id FK "NOT NULL"
+        TEXT path "NOT NULL"
+        TEXT exported_at "NOT NULL"
+    }

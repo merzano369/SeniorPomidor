@@ -16,8 +16,8 @@ import threading
 from contextlib import contextmanager
 
 from . import memory_search
-from .config import LECTURES_DIR
-from .phrase import phrase
+from ..config import LECTURES_DIR
+from ..phrase import phrase
 
 DB_PATH = os.path.join(LECTURES_DIR, "memory.db")
 SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory_schema.sql")

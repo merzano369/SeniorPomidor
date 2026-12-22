@@ -5,7 +5,7 @@
 
 import tkinter as tk
 
-from . import winsys
+from ..system import winsys
 from .ui_theme import T, F, IS_WIN
 
 

@@ -15,11 +15,11 @@ import sys
 import threading
 import time
 
-from . import winsys
-from .config import S, WORKDIR
-from .i18n import tr, translate
+from ..system import winsys
+from ..config import HERE, S, WORKDIR
+from ..i18n import tr, translate
 
-WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+WEB_DIR = os.path.join(HERE, "app", "web")
 TITLE = "Senior Pomidor"
 SETTINGS_TITLE = TITLE + " · settings"      # заголовков никто не видит — по ним программа узнаёт свои окна
 WELCOME_TITLE = TITLE + " · welcome"
@@ -184,11 +184,11 @@ class Bridge(PageBridge):
     # --- кто отвечает
     def models(self, load=False):
         """Подключённые сервисы и их модели — для окошка у поля вопроса (load — со списками из интернета)."""
-        from . import ai_models
+        from ..ai import ai_models
         return translate(ai_models.choices(bool(load)))
 
     def use_model(self, service, model):
-        from . import ai_models
+        from ..ai import ai_models
         self._post(ai_models.choose, str(service), str(model))
 
     # --- слушать
@@ -207,7 +207,7 @@ class Bridge(PageBridge):
 
     # --- чаты
     def chats(self, query=""):
-        from . import history
+        from .. import history
         return {"items": history.chats(str(query or "")), "current": self._app.chat_id, "saving": bool(S.history_save)}
 
     def open_chat(self, chat):

@@ -166,9 +166,10 @@ def web_strings(path):
 
 def collect():
     found = set()
-    for name in sorted(os.listdir(os.path.join(ROOT, "app"))):
-        if name.endswith(".py") and name not in SKIP_FILES:
-            found |= py_strings(os.path.join(ROOT, "app", name))
+    for folder, _dirs, names in os.walk(os.path.join(ROOT, "app")):
+        for name in names:
+            if name.endswith(".py") and name not in SKIP_FILES:
+                found |= py_strings(os.path.join(folder, name))
     found |= py_strings(os.path.join(ROOT, "overlay.py"))
     for name in ("base.js", "app.js", "pair.js", "index.html", "settings.js", "settings.html", "welcome.js", "welcome.html"):
         found |= web_strings(os.path.join(ROOT, "app", "web", name))

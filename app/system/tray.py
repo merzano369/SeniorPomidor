@@ -4,8 +4,8 @@
 
 import threading
 
-from .config import ICON_PNG
-from .phrase import phrase
+from ..config import ICON_PNG
+from ..phrase import phrase
 
 
 class Tray:

@@ -13,17 +13,15 @@ with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
     for f in FILES:
         z.write(os.path.join(ROOT, f), "senior_pomidor/" + f)
     z.write(os.path.join(ROOT, "setup", "install.ps1"), "senior_pomidor/setup/install.ps1")
-    for name in sorted(os.listdir(os.path.join(ROOT, "app"))):
-        p = os.path.join(ROOT, "app", name)
-        if os.path.isfile(p) and name.endswith((".py", ".sql", ".ico", ".png")):
-            z.write(p, "senior_pomidor/app/" + name)
-    for name in sorted(os.listdir(os.path.join(ROOT, "app", "locales"))):   # переводы (украинский, английский)
-        z.write(os.path.join(ROOT, "app", "locales", name), "senior_pomidor/app/locales/" + name)
-    web = os.path.join(ROOT, "app", "web")      # окно программы: страница, стили, шрифты значков, формулы
-    for dirpath, _dirs, files in os.walk(web):
+    app = os.path.join(ROOT, "app")
+    for dirpath, dirs, files in os.walk(app):
+        dirs.sort()
+        # web (страницы, стили, шрифты) и locales (переводы) — целиком, из остальных папок — только сама программа
+        whole = os.path.relpath(dirpath, app).split(os.sep)[0] in ("web", "locales")
         for name in sorted(files):
-            p = os.path.join(dirpath, name)
-            z.write(p, "senior_pomidor/" + os.path.relpath(p, ROOT).replace(os.sep, "/"))
+            if whole or name.endswith((".py", ".sql", ".ico", ".png")):
+                p = os.path.join(dirpath, name)
+                z.write(p, "senior_pomidor/" + os.path.relpath(p, ROOT).replace(os.sep, "/"))
 os.replace(tmp, OUT)
 with zipfile.ZipFile(OUT) as z:
     for i in z.infolist():

@@ -4,7 +4,7 @@
 import base64
 import io
 
-from .config import S
+from ..config import S
 
 
 def _mss():

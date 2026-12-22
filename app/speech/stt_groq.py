@@ -20,9 +20,9 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import providers
-from .config import S
-from .phrase import phrase
+from ..ai import providers
+from ..config import S
+from ..phrase import phrase
 
 URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 RATE = 16000

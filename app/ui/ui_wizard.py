@@ -12,13 +12,14 @@ import threading
 import time
 import tkinter as tk
 
-from . import stt, winsys
-from .config import S, HERE, SETUP_STATE_PATH, ICON_PATH
-from .hotkeys import ACTIONS as HK_ACTIONS, current_binds, HotkeyManager, ACTION_TITLES, display as key_display, problems as key_problems, parse_spec
+from ..speech import stt
+from ..system import winsys
+from ..config import S, HERE, SETUP_STATE_PATH, ICON_PATH
+from ..system.hotkeys import ACTIONS as HK_ACTIONS, current_binds, HotkeyManager, ACTION_TITLES, display as key_display, problems as key_problems, parse_spec
 from .ui_theme import (T, F, MONO, Button, Choice, Meter, ScrollFrame, ThinScroll, label, init_fonts, dark_title_bar,
                        hand, text_cursor)
-from .i18n import command_language
-from .phrase import join, phrase
+from ..i18n import command_language
+from ..phrase import join, phrase
 
 STEPS = [
     ("claude", "Claude Code и вход"),
@@ -77,7 +78,7 @@ class Wizard:
         head.pack(fill="x", padx=18, pady=(20, 14))
         try:
             from PIL import Image, ImageTk
-            from .config import ICON_PNG
+            from ..config import ICON_PNG
             self._logo = ImageTk.PhotoImage(Image.open(ICON_PNG).resize((40, 40)))
             tk.Label(head, image=self._logo, bg=T["BG2"]).pack(side="left", padx=(0, 10))
         except Exception:
@@ -306,8 +307,8 @@ class Wizard:
 
     # ------------------------------------------------------------ шаг 1: Claude Code
     def _step_claude(self, p):
-        from .claude import find_claude, claude_version
-        from .setup_tools import npm_claude_files
+        from ..ai.claude import find_claude, claude_version
+        from ..system.setup_tools import npm_claude_files
         self.header(p, 1, "Claude Code и вход",
                     "Через Claude Code оверлей отвечает по твоей подписке Pro или Max — API-ключ не нужен. "
                     "Здесь проверим, что он установлен, не мешает старая копия и выполнен вход. Если хочешь отвечать "
@@ -358,7 +359,7 @@ class Wizard:
             self.status_line(res, True, "Вход проверен раньше — всё работало. Можно проверить ещё раз.")
 
     def _remove_npm(self, log):
-        from .setup_tools import remove_npm_claude
+        from ..system.setup_tools import remove_npm_claude
 
         def work():
             ok = remove_npm_claude(log)
@@ -367,7 +368,7 @@ class Wizard:
         self.run_bg("npm", work)
 
     def _install_claude(self, log):
-        from .setup_tools import install_claude
+        from ..system.setup_tools import install_claude
         self.mark("claude", "busy")
 
         def prog(frac, text):
@@ -387,8 +388,8 @@ class Wizard:
         self.run_bg("claude-install", work)
 
     def _open_login(self):
-        from .claude import find_claude
-        from .setup_tools import open_login_console
+        from ..ai.claude import find_claude
+        from ..system.setup_tools import open_login_console
         cli = find_claude()
         if not cli:
             from tkinter import messagebox
@@ -397,7 +398,7 @@ class Wizard:
         open_login_console(cli)
 
     def _check_login(self, res):
-        from .claude import find_claude, check_login, explain_error
+        from ..ai.claude import find_claude, check_login, explain_error
         for w in res.winfo_children():
             w.destroy()
         cli = find_claude()
@@ -427,7 +428,7 @@ class Wizard:
 
     # ------------------------------------------------------------ шаг 2: конфликты
     def _step_conflicts(self, p):
-        from .setup_tools import find_conflicts, claude_settings_path
+        from ..system.setup_tools import find_conflicts, claude_settings_path
         self.header(p, 2, "Конфликты настроек",
                     "Иногда в настройках Claude Code или в переменных среды Windows остаются чужой адрес сервера "
                     "или ключ (например, от других программ). Тогда Claude Code идёт не в твою подписку, а мимо неё "
@@ -452,7 +453,7 @@ class Wizard:
         self.mark("conflicts", "warn")
 
     def _fix_conflicts(self, items, log):
-        from .setup_tools import fix_conflicts
+        from ..system.setup_tools import fix_conflicts
 
         def work():
             fix_conflicts(items, log)
@@ -611,7 +612,7 @@ class Wizard:
 
     # ------------------------------------------------------------ шаг 5: микрофон и звук компьютера
     def _step_audio(self, p):
-        from .audio import list_input_devices, level_fraction, SystemAudio, Listener
+        from ..speech.audio import list_input_devices, level_fraction, SystemAudio, Listener
         self.header(p, 5, "Микрофон и звук компьютера",
                     "Проверим, что оверлей слышит тебя (команды «Клод, …») и звук компьютера (вопросы с лекции или "
                     "созвона по F7).")
@@ -691,7 +692,7 @@ class Wizard:
             return
 
         def work():
-            from .textfmt import split_wake
+            from ..textfmt import split_wake
             self.later(lambda: self._mic_line("info", "Распознаю…"))
             name = S.whisper_model if stt.model_cached(S.whisper_model) else next(
                 (n for n in ("small", "base", "tiny", "medium") if stt.model_cached(n)), None)
@@ -783,7 +784,7 @@ class Wizard:
 
     # ------------------------------------------------------------ шаг 7: ярлыки
     def _step_shortcuts(self, p):
-        from .setup_tools import shortcut_ok, autostart_enabled
+        from ..system.setup_tools import shortcut_ok, autostart_enabled
         self.header(p, 7, "Ярлыки",
                     "Ярлык «Senior Pomidor» запускает оверлей без чёрного окна консоли. Запуск вместе с Windows — "
                     "по желанию (по умолчанию выключен).")
@@ -805,7 +806,7 @@ class Wizard:
             self.mark("shortcuts", "done")
 
     def _make_shortcuts(self, res):
-        from .setup_tools import make_app_shortcuts, shortcut_path
+        from ..system.setup_tools import make_app_shortcuts, shortcut_path
         for w in res.winfo_children():
             w.destroy()
         want = [p for p in ("Desktop", "Programs") if self.sc_vars[p].get()]
@@ -814,7 +815,7 @@ class Wizard:
             for p in ("Desktop", "Programs"):
                 if not self.sc_vars[p].get() and os.path.isfile(shortcut_path(p)):
                     os.remove(shortcut_path(p))
-            from .setup_tools import set_autostart
+            from ..system.setup_tools import set_autostart
             set_autostart(self.sc_vars["Startup"].get())
             for m in made:
                 self.status_line(res, True, phrase("Ярлык: {path}", path=m))
@@ -845,7 +846,7 @@ class Wizard:
               wrap=620).pack(anchor="w", pady=(4, 0))
 
     def launch_overlay(self, close=True):
-        from .setup_tools import venv_pythonw
+        from ..system.setup_tools import venv_pythonw
         self.launched = True
         for fn in self.cleanups:
             try:

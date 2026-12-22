@@ -7,7 +7,7 @@
 
 import sys
 
-from .phrase import join, phrase
+from ..phrase import join, phrase
 
 IS_WIN = sys.platform == "win32"
 

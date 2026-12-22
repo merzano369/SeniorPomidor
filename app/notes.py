@@ -9,7 +9,7 @@ import json
 import os
 import re
 
-from . import winsys
+from .system import winsys
 from .config import S
 from .i18n import tr
 from .phrase import phrase

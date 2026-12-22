@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """Тексты справки (показываются панелью в главном окне)."""
 
-from .config import S
-from .hotkeys import display as key_display, move_display
-from .phrase import phrase
+from ..config import S
+from ..system.hotkeys import display as key_display, move_display
+from ..phrase import phrase
 
 HELP = [
     ("Голосом (микрофон)", [

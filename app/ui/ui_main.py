@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Главное окно оверлея: интерфейс — на движке Edge (app/web, app/webwin.py), логика — здесь.
+"""Главное окно оверлея: интерфейс — на движке Edge (app/web, app/ui/webwin.py), логика — здесь.
 
 Потоки: главный поток — цикл окна pywebview; поток «logic» — эта логика + служебные окна Tk (настройки, выделение
 куска экрана; корень Tk скрыт). Все остальные потоки общаются с логикой только через очередь ui_q (_poll каждые 30 мс),
@@ -15,23 +15,23 @@ import threading
 import time
 import tkinter as tk
 
-from . import winsys
-from .audio import Listener, SystemAudio, prepare_audio, level_fraction, save_wav
-from .claude import ClaudeSession, cli_ask, api_ask, explain_error, find_claude, is_login_error
-from .config import S, WORKDIR, HERE, LAST_F7_WAV, load_api_key
-from .hotkeys import HotkeyManager, display as key_display, ACTIONS as HK_ACTIONS, current_binds, move_binds
-from .materials import Materials, extract_material, material_terms
-from .prompts import system_prompt, listen_prompt, analyze_prompt, HINT_FOLLOWUP, MATERIALS_INTRO, FILE_IMAGE_RULE
-from .screen import grab_screen, encode_image
-from . import stt
-from . import providers
-from . import commands
-from . import history
-from . import i18n
-from . import notes
-from .textfmt import last_code_block, split_wake, is_junk, thousands
+from ..system import winsys
+from ..speech.audio import Listener, SystemAudio, prepare_audio, level_fraction, save_wav
+from ..ai.claude import ClaudeSession, cli_ask, api_ask, explain_error, find_claude, is_login_error
+from ..config import S, WORKDIR, HERE, LAST_F7_WAV, load_api_key
+from ..system.hotkeys import HotkeyManager, display as key_display, ACTIONS as HK_ACTIONS, current_binds, move_binds
+from ..materials import Materials, extract_material, material_terms
+from ..ai.prompts import system_prompt, listen_prompt, analyze_prompt, HINT_FOLLOWUP, MATERIALS_INTRO, FILE_IMAGE_RULE
+from ..system.screen import grab_screen, encode_image
+from ..speech import stt
+from ..ai import providers
+from .. import commands
+from .. import history
+from .. import i18n
+from .. import notes
+from ..textfmt import last_code_block, split_wake, is_junk, thousands
 from .ui_theme import T, init_fonts, apply_theme
-from .phrase import join, phrase
+from ..phrase import join, phrase
 
 BRAND = "Senior Pomidor"
 CSS_KEYS = {"BG": "bg", "BG2": "bg2", "BG3": "bg3", "BG4": "bg4", "FG": "fg", "MUTED": "muted", "FAINT": "faint",
@@ -1435,7 +1435,7 @@ class App:
         return {**current_binds(S), **move_binds(S)}
 
     def _start_tray(self):
-        from .tray import Tray
+        from ..system.tray import Tray
         if self.tray is None:
             self.tray = Tray(lambda ev: self.ui_q.put(("tray", ev)))
         if not self.tray.start():
@@ -1519,7 +1519,7 @@ class App:
 
     def login(self):
         """«Войти в Claude»: окно Claude Code для /login (после входа — просто спросить ещё раз)."""
-        from .setup_tools import open_login_console
+        from ..system.setup_tools import open_login_console
         cli = self.cli or find_claude()
         if not cli:
             self._write([("Не найден Claude Code — открой мастер: настройки → «Система» → «Проверить и починить».\n", ("err",))])
