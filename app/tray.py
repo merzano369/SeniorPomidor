@@ -5,6 +5,7 @@
 import threading
 
 from .config import ICON_PNG
+from .phrase import phrase
 
 
 class Tray:
@@ -24,7 +25,7 @@ class Tray:
             import pystray
             from PIL import Image
         except Exception as e:
-            self.error = f"нет библиотеки pystray ({e}) — запусти «Установить.bat», он её поставит"
+            self.error = phrase("нет библиотеки pystray ({err}) — запусти «Установить.bat», он её поставит", err=e)
             print("[трей]", self.error)
             return False
         try:

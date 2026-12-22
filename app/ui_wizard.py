@@ -17,6 +17,8 @@ from .config import S, HERE, SETUP_STATE_PATH, ICON_PATH
 from .hotkeys import ACTIONS as HK_ACTIONS, current_binds, HotkeyManager, ACTION_TITLES, display as key_display, problems as key_problems, parse_spec
 from .ui_theme import (T, F, MONO, Button, Choice, Meter, ScrollFrame, ThinScroll, label, init_fonts, dark_title_bar,
                        hand, text_cursor)
+from .i18n import command_language
+from .phrase import join, phrase
 
 STEPS = [
     ("claude", "Claude Code и вход"),
@@ -90,7 +92,7 @@ class Wizard:
             it.pack(fill="x", padx=8, pady=1)
             mark = tk.Label(it, text="", bg=T["BG2"], font=F(1), width=2)
             mark.pack(side="left", padx=(8, 4), pady=7)
-            txt = tk.Label(it, text=f"{i}. {title}", bg=T["BG2"], fg=T["MUTED"], font=F(0), anchor="w")
+            txt = tk.Label(it, text=phrase("{n}. {title}", n=i, title=phrase(title)), bg=T["BG2"], fg=T["MUTED"], font=F(0), anchor="w")
             txt.pack(side="left", fill="x", expand=True)
             for w in (it, mark, txt):
                 w.bind("<Button-1>", lambda e, k=key: self.show(k))
@@ -226,7 +228,7 @@ class Wizard:
             self.show(keys[i - 1])
 
     def header(self, p, num, title, text):
-        label(p, f"Шаг {num} из {len(STEPS)}" if num else "", muted=True, size=-1).pack(anchor="w", padx=24,
+        label(p, phrase("Шаг {n} из {total}", n=num, total=len(STEPS)) if num else "", muted=True, size=-1).pack(anchor="w", padx=24,
                                                                                          pady=(20, 0))
         label(p, title, size=6, bold=True).pack(anchor="w", padx=24, pady=(0, 4))
         label(p, text, muted=True, wrap=660).pack(anchor="w", padx=24, pady=(0, 14))
@@ -295,7 +297,8 @@ class Wizard:
 
     def _error_popup(self, name, e):
         from tkinter import messagebox
-        messagebox.showerror("Ошибка", f"Шаг не получился: {e}\nПодробности — в workspace\\overlay.log.",
+        messagebox.showerror("Ошибка", phrase("Шаг не получился: {err}\nПодробности — в workspace\\overlay.log.",
+                                              err=e),
                              parent=self.root)
 
     def refresh(self):
@@ -314,17 +317,18 @@ class Wizard:
         npm = npm_claude_files()
         cli = find_claude()
         if npm:
-            self.status_line(pan, None, "Нашлась старая копия Claude Code, установленная через npm:\n"
-                                        + "\n".join(npm) + "\nОна может перекрывать новую — тогда Claude Code не "
-                                        "запускается («claude.exe не является действительным приложением»). "
-                                        "Лучше её убрать (файлы переименуются в резервные копии).")
+            self.status_line(pan, None, phrase(
+                "Нашлась старая копия Claude Code, установленная через npm:\n{paths}\nОна может перекрывать новую — тогда "
+                "Claude Code не запускается («claude.exe не является действительным приложением»). Лучше её убрать (файлы "
+                "переименуются в резервные копии).", paths="\n".join(npm)))
             Button(pan, "Убрать старую копию", lambda: self._remove_npm(log), kind="primary").pack(anchor="w",
                                                                                                     pady=6)
         if cli:
-            self.status_line(pan, True, f"Claude Code установлен: {cli}")
+            self.status_line(pan, True, phrase("Claude Code установлен: {path}", path=cli))
             ver = label(pan, "версия: проверяю…", muted=True, size=-1)
             ver.pack(anchor="w", padx=28)
-            self.run_bg("claude-ver", lambda: self.later(lambda: ver.config(text="версия: " + claude_version(cli))))
+            self.run_bg("claude-ver", lambda: self.later(lambda: ver.config(
+                text=phrase("версия: {version}", version=claude_version(cli)))))
         else:
             self.status_line(pan, False, "Claude Code не найден.")
             label(pan, "Нажми «Установить» — поставлю официальный Claude Code от Anthropic через winget "
@@ -370,8 +374,9 @@ class Wizard:
             self.later(lambda: (self.inst_prog.set(frac), self.inst_state.config(text=text)))
 
         def beat(sec):
-            self.later(lambda: self.inst_state.config(text=f"идёт установка… {sec} с (программа установки "
-                                                           "может долго молчать — это нормально)"))
+            self.later(lambda: self.inst_state.config(text=phrase("идёт установка… {n} с (программа установки может "
+                                                                  "долго молчать — это нормально)",
+                                                                  n=sec)))
 
         def work():
             ok = install_claude(log, prog, beat)
@@ -408,10 +413,11 @@ class Wizard:
             def ui():
                 wait.destroy()
                 if ok:
-                    self.status_line(res, True, f"Всё работает: Claude ответил «{msg[:40]}». Подписка подключена.")
+                    self.status_line(res, True, phrase("Всё работает: Claude ответил «{text}». Подписка подключена.",
+                                                       text=msg[:40]))
                     self.mark("claude", "done")
                 else:
-                    self.status_line(res, False, f"Не работает: {msg[:300]}")
+                    self.status_line(res, False, phrase("Не работает: {err}", err=msg[:300]))
                     hint = explain_error(msg)
                     if hint:
                         self.status_line(res, None, hint)
@@ -429,8 +435,8 @@ class Wizard:
         pan = self.panel(p)
         items = find_conflicts()
         if not items:
-            self.status_line(pan, True, "Конфликтов нет: ни в " + claude_settings_path() +
-                             ", ни в переменных среды нет чужих адресов и ключей.")
+            self.status_line(pan, True, phrase(
+                "Конфликтов нет: ни в {path}, ни в переменных среды нет чужих адресов и ключей.", path=claude_settings_path()))
             self.mark("conflicts", "done")
             return
         for it in items:
@@ -461,11 +467,12 @@ class Wizard:
         pan = self.panel(p)
         hw = stt.hardware_info(refresh=True)
         if hw["gpu"]:
-            self.status_line(pan, "info", f"Нашёл видеокарту: {hw['gpu']} ({hw['vram_mb'] / 1024:.0f} ГБ памяти)."
-                             .replace(".0 ГБ", " ГБ"))
+            self.status_line(pan, "info", phrase("Нашёл видеокарту: {gpu} ({n} ГБ памяти).",
+                                                 gpu=hw["gpu"], n=f"{hw['vram_mb'] / 1024:.0f}"))
         else:
-            self.status_line(pan, "info", "Видеокарты NVIDIA нет — распознавание будет на процессоре "
-                                          f"({hw['cores']} потоков). Этот шаг можно пропустить.")
+            self.status_line(pan, "info", phrase("Видеокарты NVIDIA нет — распознавание будет на процессоре ({n} "
+                                                 "потоков). Этот шаг можно пропустить.",
+                                                 n=hw['cores']))
             self.mark("gpu", "done")
             return
         st = tk.Frame(pan, bg=T["BG2"])
@@ -497,7 +504,8 @@ class Wizard:
             if m:
                 done, total = int(m.group(1)), int(m.group(2))
                 self.later(lambda: (self.gpu_prog.set(done / total if total else 0),
-                                    self.gpu_state.config(text=f"качаю: {stt.fmt_size(done)} из {stt.fmt_size(total)}")))
+                                    self.gpu_state.config(text=phrase("качаю: {done} из {total}",
+                                                                      done=stt.fmt_size(done), total=stt.fmt_size(total)))))
                 return
             if line.startswith("[видеокарта]"):
                 self.later(lambda: self.gpu_state.config(text=line.replace("[видеокарта] ", "")))
@@ -518,8 +526,9 @@ class Wizard:
         hw = stt.hardware_info()
         rec = stt.recommend(hw)
         pan = self.panel(p)
-        self.status_line(pan, "info", f"Совет: для команд — {rec['mic']}, для F7 — {rec['listen']} ({rec['why']}).")
-        mic_opts = [(n, f"{n} · {stt.model_meta(n)['accuracy']}") for n in stt.MODEL_NAMES]
+        self.status_line(pan, "info", phrase("Совет: для команд — {mic}, для F7 — {listen} ({why}).",
+                                             mic=rec['mic'], listen=rec['listen'], why=rec['why']))
+        mic_opts = [(n, join(" · ", [n, stt.model_meta(n)["accuracy"]])) for n in stt.MODEL_NAMES]
         cur_listen = S.listen_whisper_model if S.listen_whisper_model != "auto" else rec["listen"]
         r = tk.Frame(pan, bg=T["BG2"])
         r.pack(fill="x", pady=(8, 2))
@@ -559,8 +568,8 @@ class Wizard:
             all_ok &= cached
             tk.Label(r, text=n, bg=T["BG3"], fg=T["FG"], font=F(0, "bold"), width=16, anchor="w").pack(side="left",
                                                                                                      padx=10, pady=6)
-            st = tk.Label(r, text=("✓ скачана · " + stt.fmt_size(stt.model_disk_size(n))) if cached else
-                          f"не скачана · {stt.fmt_size(stt.model_size_bytes(n))}", bg=T["BG3"],
+            st = tk.Label(r, text=phrase("✓ скачана · {size}", size=stt.fmt_size(stt.model_disk_size(n))) if cached else
+                          phrase("не скачана · {size}", size=stt.fmt_size(stt.model_size_bytes(n))), bg=T["BG3"],
                           fg=T["OK"] if cached else T["MUTED"], font=F(-1), anchor="w")
             st.pack(side="left")
             m = Meter(r, width=200, height=6, color=T["ACCENT"])
@@ -588,13 +597,14 @@ class Wizard:
 
                 def report(pr, st=st, m=m):
                     self.later(lambda: (m.set(pr.get("pct", 0) / 100),
-                                        st.config(text="⬇ " + (pr.get("text") or "готово"), fg=T["WARN"])))
+                                        st.config(text=join(" ", ["⬇", pr.get("text") or "готово"]), fg=T["WARN"])))
                 try:
                     stt.download_with_progress(n, report)
                 except Exception as e:
                     ok = False
-                    self.later(lambda e=e, st=st: st.config(text=f"не скачалась: {stt.short_err(e)} — нажми ещё раз, "
-                                                                 "продолжит с того же места", fg=T["ERR"]))
+                    self.later(lambda e=e, st=st: st.config(text=phrase("не скачалась: {err} — нажми ещё раз, продолжит с "
+                                                                        "того же места",
+                                                                        err=stt.short_err(e)), fg=T["ERR"]))
             self.later(lambda: self.mark("models", "done" if ok else "warn"))
             self.later(self._models_status)
         self.run_bg("models", work)
@@ -610,7 +620,7 @@ class Wizard:
         names = list_input_devices()
         r = tk.Frame(pan, bg=T["BG2"])
         r.pack(fill="x", pady=4)
-        Choice(r, [("", "Как в Windows (по умолчанию)")] + [(n, n) for n in names], S.mic_device,
+        Choice(r, [("", "Как в системе (по умолчанию)")] + [(n, n) for n in names], S.mic_device,
                lambda v: (S.update(mic_device=v), self.refresh()), width=46).pack(side="left")
         mic_meter = Meter(pan, width=420, height=10)
         mic_meter.pack(anchor="w", pady=4)
@@ -663,11 +673,11 @@ class Wizard:
                     meters[n].set(level_fraction(lv))
                     if lv > 0.01 and not heard["sys"]:
                         heard["sys"] = True
-                        self.sys_result.config(text=f"✓ Звук компьютера слышен: {n}", fg=T["OK"])
+                        self.sys_result.config(text=phrase("✓ Звук компьютера слышен: {name}", name=n), fg=T["OK"])
                         if self.marks.get("audio") != "done" and heard["mic"]:
                             self.mark("audio", "done")
                 if sa.state == "error":
-                    self.sys_result.config(text="✕ " + sa.error, fg=T["ERR"])
+                    self.sys_result.config(text=join(" ", ["✕", sa.error]), fg=T["ERR"])
             except tk.TclError:
                 return
             self.root.after(100, tick)
@@ -690,7 +700,7 @@ class Wizard:
                 return
             if not hasattr(self, "_test_model") or self._test_model[0] != name:
                 self._test_model = (name, stt.load_whisper(name, stt.whisper_device())[0])
-            segs, _ = self._test_model[1].transcribe(audio, language=None if S.language == "auto" else S.language,
+            segs, _ = self._test_model[1].transcribe(audio, language=command_language(),
                                                      beam_size=5, vad_filter=True,
                                                      initial_prompt=stt.WAKE_PROMPT)
             text = " ".join(s.text.strip() for s in segs).strip()
@@ -700,13 +710,15 @@ class Wizard:
                 if not text:
                     self._mic_line(None, "Ничего не разобрал — скажи ещё раз чуть громче.")
                 elif woke:
-                    self._mic_line(True, f"Услышал: «{text}» — слово «Клод» узнаю ✓")
+                    self._mic_line(True, phrase("Услышал: «{text}» — слово «Клод» узнаю ✓", text=text))
                     self._audio_heard["mic"] = True
                     if self._audio_heard["sys"]:
                         self.mark("audio", "done")
                 else:
-                    self._mic_line(None, f"Услышал: «{text}» — но «Клод» не узнал. Попробуй ещё раз; если не выходит "
-                                         "— добавь, как он слышит «Клод», в настройки → «Распознавание речи» → «Слова-обращения».")
+                    self._mic_line(None, phrase("Услышал: «{text}» — но «Клод» не узнал. Попробуй ещё раз; если не "
+                                                "выходит — добавь, как он слышит «Клод», в настройки → "
+                                                "«Распознавание речи» → «Слова-обращения».",
+                                                text=text))
             self.later(ui)
         self.run_bg("mictest", work)
 
@@ -756,7 +768,7 @@ class Wizard:
                     if parse_spec(spec) and not bad:
                         S.update(**{skey: spec})
                     else:
-                        self.key_warn.config(text="Не назначено: " + " ".join(bad), fg=T["ERR"])
+                        self.key_warn.config(text=phrase("Не назначено: {why}", why=join(" ", bad)), fg=T["ERR"])
                         lbl.config(text=key_display(S.get(skey)), fg=T["FG"])
                         return
                 lbl.config(text=key_display(S.get(skey)), fg=T["FG"])
@@ -766,7 +778,7 @@ class Wizard:
 
     def _key_warn(self):
         warn = key_problems(current_binds(S))
-        self.key_warn.config(text="\n".join("⚠ " + w for w in warn) if warn else "✓ Конфликтов нет.",
+        self.key_warn.config(text=join("\n", [join(" ", ["⚠", w]) for w in warn]) if warn else "✓ Конфликтов нет.",
                              fg=T["WARN"] if warn else T["OK"])
 
     # ------------------------------------------------------------ шаг 7: ярлыки
@@ -781,7 +793,8 @@ class Wizard:
                                       ("Startup", "Запускать вместе с Windows", autostart_enabled())):
             exists = shortcut_ok(place) if place != "Startup" else autostart_enabled()
             v = tk.BooleanVar(value=exists or (default and place != "Startup"))
-            tk.Checkbutton(pan, text=title + ("  (уже есть)" if exists else ""), variable=v, bg=T["BG2"], fg=T["FG"],
+            tk.Checkbutton(pan, text=phrase("{title}  (уже есть)", title=phrase(title)) if exists else title,
+                           variable=v, bg=T["BG2"], fg=T["FG"],
                            selectcolor=T["BG3"], activebackground=T["BG2"], activeforeground=T["FG"], font=F(0),
                            cursor=hand()).pack(anchor="w", pady=2)
             self.sc_vars[place] = v
@@ -804,12 +817,12 @@ class Wizard:
             from .setup_tools import set_autostart
             set_autostart(self.sc_vars["Startup"].get())
             for m in made:
-                self.status_line(res, True, f"Ярлык: {m}")
+                self.status_line(res, True, phrase("Ярлык: {path}", path=m))
             if self.sc_vars["Startup"].get():
                 self.status_line(res, True, "Оверлей будет запускаться вместе с Windows.")
             self.mark("shortcuts", "done")
         except Exception as e:
-            self.status_line(res, False, f"Не получилось создать ярлык: {e}")
+            self.status_line(res, False, phrase("Не получилось создать ярлык: {err}", err=e))
             self.mark("shortcuts", "warn")
 
     # ------------------------------------------------------------ финиш
@@ -820,14 +833,15 @@ class Wizard:
         for key, title in STEPS:
             m = self.marks.get(key)
             self.status_line(pan, True if m == "done" else None,
-                             title + ("" if m == "done" else " — не завершено (можно вернуться к шагу)"))
+                             title if m == "done" else
+                             phrase("{title} — не завершено (можно вернуться к шагу)", title=phrase(title)))
         pan2 = self.panel(p)
         label(pan2, "Как пользоваться", size=1, bold=True).pack(anchor="w")
-        label(pan2, f"• Скажи «Клод, …» и вопрос — сделаю скриншот и отвечу.\n"
-                    f"• {key_display(S.hotkey_listen)} — в начале вопроса со звука компьютера (лекция, созвон), "
-                    f"{key_display(S.hotkey_listen)} ещё раз — в конце.\n"
-                    "• 📎 / 📋 — прикрепить материалы (лекции, конспекты, вопросы).\n"
-                    "• Окно не видно на демонстрации экрана — внизу окна надпись «🛡 Скрыт от демонстрации».",
+        label(pan2, phrase("• Скажи «Клод, …» и вопрос — сделаю скриншот и отвечу.\n• {key} — в начале вопроса со "
+                           "звука компьютера (лекция, созвон), {key} ещё раз — в конце.\n• 📎 / 📋 — прикрепить "
+                           "материалы (лекции, конспекты, вопросы).\n• Окно не видно на демонстрации экрана — внизу "
+                           "окна надпись «🛡 Скрыт от демонстрации».",
+                           key=key_display(S.hotkey_listen)),
               wrap=620).pack(anchor="w", pady=(4, 0))
 
     def launch_overlay(self, close=True):

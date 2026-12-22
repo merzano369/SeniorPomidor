@@ -7,6 +7,8 @@
 
 import sys
 
+from .phrase import join, phrase
+
 IS_WIN = sys.platform == "win32"
 
 VK_CODES = {f"f{i}": 0x6F + i for i in range(1, 25)}
@@ -57,7 +59,7 @@ def move_mods(spec):
 
 def move_display(spec):
     mods = move_mods(spec)
-    return "+".join([MOD_TITLES[m] for m in mods] + ["стрелки"]) if mods else "нет"
+    return join("+", [MOD_TITLES[m] for m in mods] + ["стрелки"]) if mods else phrase("нет")
 
 
 # Клавиши, которые обычно нужны другим программам: предупреждаем
@@ -107,7 +109,7 @@ def display(spec):
     """"<ctrl>+<f7>" → "Ctrl+F7"; пусто — «нет»."""
     p = parse_spec(spec)
     if not p:
-        return "нет"
+        return phrase("нет")
     mods, key = p
     title = key.upper() if (len(key) == 1 or key.startswith("f")) else key.replace("_", " ").title()
     return "+".join([MOD_TITLES[m] for m in mods] + [title])
@@ -122,20 +124,23 @@ def problems(binds):
         if not spec:
             continue
         if not p:
-            out.append(f"«{spec}» — не понимаю такую клавишу ({ACTION_TITLES.get(action, action)}).")
+            out.append(phrase("«{key}» — не понимаю такую клавишу ({action}).",
+                              key=spec, action=phrase(ACTION_TITLES.get(action, action))))
             continue
         if p in seen:
-            out.append(f"{display(spec)} назначена дважды: «{ACTION_TITLES.get(seen[p], seen[p])}» и "
-                       f"«{ACTION_TITLES.get(action, action)}».")
+            out.append(phrase("{key} назначена дважды: «{other}» и «{action}».",
+                              key=display(spec), other=phrase(ACTION_TITLES.get(seen[p], seen[p])), action=phrase(ACTION_TITLES.get(action, action))))
         seen[p] = action
         mods, key = p
         if not mods and (len(key) == 1 or key in ("space", "enter", "tab", "backspace", "delete", "up", "down",
                                                   "left", "right")):
-            out.append(f"{display(spec)} без Ctrl/Alt нельзя: эта клавиша перестанет печатать в других программах.")
+            out.append(phrase("{key} без Ctrl/Alt нельзя: эта клавиша перестанет печатать в других программах.",
+                              key=display(spec)))
         why = BUSY_KEYS.get((mods, key))
         if why:
-            out.append(f"{display(spec)} обычно нужна другим программам ({why}) — пока оверлей запущен, "
-                       "она будет только у него.")
+            out.append(phrase("{key} обычно нужна другим программам ({why}) — пока оверлей запущен, она будет только "
+                              "у него.",
+                              key=display(spec), why=phrase(why)))
     return out
 
 

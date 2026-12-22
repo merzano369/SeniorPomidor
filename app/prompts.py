@@ -3,6 +3,7 @@
 (поле пустое — работают стандартные, кнопка «Вернуть как было» очищает поле)."""
 
 from .config import S
+from .languages import LANGUAGES
 
 # Инструкции — на английском: короче в токенах. Язык ОТВЕТА задаёт сама инструкция: как в вопросе пользователя.
 SYSTEM_PROMPT = """You are an assistant that sees the user's screen (a screenshot is attached to the message) and gets \
@@ -127,7 +128,7 @@ TONE_RULES = {"friendly": "Friendly tone: address the user informally (Russian �
                           "words, without being overfamiliar.",
               "formal": "Formal tone: address the user formally (Russian «вы», Ukrainian «ви»), neutral business wording, "
                         "no colloquialisms."}
-LANGUAGE_NAMES = {"uk": "Ukrainian", "en": "English", "ru": "Russian"}
+LANGUAGE_NAMES = {code: d["ai_name"] for code, d in LANGUAGES.items()}
 
 
 def fixed_language():

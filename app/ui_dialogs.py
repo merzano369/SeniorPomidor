@@ -3,6 +3,7 @@
 
 from .config import S
 from .hotkeys import display as key_display, move_display
+from .phrase import phrase
 
 HELP = [
     ("Голосом (микрофон)", [
@@ -61,4 +62,4 @@ def help_sections():
             "region": key_display(S.hotkey_region), "type": key_display(S.hotkey_type),
             "click": key_display(S.hotkey_click), "move": move_display(S.hotkey_move),
             "pre": f"{S.listen_pre_seconds:g}"}
-    return [[title, [[k.format(**keys), d.format(**keys)] for k, d in items]] for title, items in HELP]
+    return [[phrase(title), [[phrase(k, **keys), phrase(d, **keys)] for k, d in items]] for title, items in HELP]

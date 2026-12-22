@@ -17,6 +17,7 @@ import time
 
 from . import winsys
 from .config import S, WORKDIR
+from .i18n import tr, translate
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 TITLE = "Senior Pomidor"
@@ -220,7 +221,7 @@ class Bridge(PageBridge):
         self._post(self._app.paste_material)
 
     def drop_text(self, text):
-        self._post(self._app.attach_text, str(text), "Перетащенный текст")
+        self._post(self._app.attach_text, str(text), tr("Перетащенный текст"))
 
     def remove_material(self, mid):
         self._post(self._app.remove_material, mid)
@@ -366,7 +367,9 @@ class PageWindow:
 
     # ---------------------------------------------------------------- события в окно
     def send(self, name, payload=None, key=None):
-        """key — заменить ещё не отправленное событие с тем же ключом (строка состояния, печать ответа)."""
+        """key — заменить ещё не отправленное событие с тем же ключом (строка состояния, печать ответа).
+        Фразы (app/phrase.py) здесь переводятся на язык программы."""
+        payload = translate(payload)
         with self._cv:
             if key is not None and key in self._keys and self._keys[key] < len(self._q):
                 self._q[self._keys[key]] = [name, payload]

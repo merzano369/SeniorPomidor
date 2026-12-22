@@ -9,6 +9,8 @@ import shutil
 import time
 
 from .config import WORKDIR
+from .i18n import tr
+from .phrase import phrase
 
 HIST_DIR = os.path.join(WORKDIR, "history")
 KIND_ICONS = {"voice": "🎙", "text": "⌨", "f7": "🎧", "materials": "📎"}
@@ -79,10 +81,10 @@ def chat_records(chat):
 
 def export_markdown(records, path):
     """Сохранить записи в файл .md (читается Блокнотом, Word, Obsidian)."""
-    lines = ["# История Senior Pomidor", ""]
+    lines = [tr("# История Senior Pomidor"), ""]
     for r in sorted(records, key=lambda r: r.get("t", "")):
-        kind = KIND_NAMES.get(r.get("kind"), "")
-        lines += [f"## {r.get('t', '')} · {kind}", "", f"**Вопрос:** {r.get('q', '')}", "", r.get("a", ""), ""]
+        kind = tr(KIND_NAMES.get(r.get("kind"), ""))
+        lines += [f"## {r.get('t', '')} · {kind}", "", tr(phrase("**Вопрос:** {text}", text=r.get("q", ""))), "", r.get("a", ""), ""]
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 

@@ -22,6 +22,7 @@ import numpy as np
 
 from . import providers
 from .config import S
+from .phrase import phrase
 
 URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 RATE = 16000
@@ -81,7 +82,7 @@ def _check_pause(key):
     with _lock:
         left = _pause["until"] - time.monotonic()
         if left > 0 and _pause["key"] == key:
-            raise GroqError(f"Groq на паузе ещё {left:.0f} с", _pause["notice"], paused=True)
+            raise GroqError(phrase("Groq на паузе ещё {n} с", n=f"{left:.0f}"), _pause["notice"], paused=True)
 
 
 # ---------------------------------------------------------------- подготовка запроса
@@ -147,10 +148,10 @@ def _post(audio, language=None, prompt="", ignore_pause=False):
     global _ssl
     key = providers.load_key("groq")
     if not key:
-        raise GroqError("нет ключа Groq", NO_KEY)
+        raise GroqError(phrase("нет ключа Groq"), NO_KEY)
     if not key.isascii() or not key.isprintable() or " " in key:
         # проверяем сами: стандартная библиотека показала бы такой ключ в тексте ошибки
-        raise GroqError("в ключе Groq лишние знаки — скопируй его заново", BAD_KEY, 401)
+        raise GroqError(phrase("в ключе Groq лишние знаки — скопируй его заново"), BAD_KEY, 401)
     if not ignore_pause:
         _check_pause(key)
     fields = [("model", S.groq_stt_model), ("response_format", "verbose_json"), ("temperature", "0")]
@@ -183,7 +184,7 @@ def _post(audio, language=None, prompt="", ignore_pause=False):
         raise GroqError(msg, DOWN, e.status) from None
     except (OSError, ValueError, http.client.HTTPException) as e:   # связь оборвалась посреди ответа
         _set_pause(NET_PAUSE, key, DOWN)
-        raise GroqError(f"Groq ответил непонятно: {type(e).__name__}") from None
+        raise GroqError(phrase("Groq ответил непонятно: {err}", err=type(e).__name__)) from None
     clear_pause()
     print(f"[groq] {S.groq_stt_model}: {len(audio) / RATE:.1f} с звука ({len(wav) // 1024} КБ), "
           f"отправка + распознавание {time.monotonic() - t0:.2f} с")

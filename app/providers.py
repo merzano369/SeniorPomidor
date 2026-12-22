@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 
 from .config import S, WORKDIR
+from .phrase import phrase
 
 KEYS_PATH = os.path.join(WORKDIR, "api_keys.json")
 
@@ -135,7 +136,8 @@ def problem(cfg):
     if not cfg["base_url"]:
         return "Не задан адрес сервиса: настройки → «Модели ИИ» → «Адрес»."
     if cfg["needs_key"] and not cfg["key"]:
-        return f"Нет ключа для «{cfg['title']}»: настройки → «Модели ИИ» → впиши ключ и нажми «Сохранить»."
+        return phrase("Нет ключа для «{title}»: настройки → «Модели ИИ» → впиши ключ и нажми «Сохранить».",
+                      title=phrase(cfg["title"]))
     if not cfg["model"]:
         return "Не выбрана модель: настройки → «Модели ИИ» → «Загрузить список» и выбери модель."
     return ""
@@ -176,7 +178,8 @@ def open_url(req, timeout, context=None):
         raise ProviderError(f"HTTP {e.code}: {str(msg)[:400]}", e.code, wait) from None
     except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as e:
         reason = getattr(e, "reason", e)
-        raise ProviderError(f"нет связи с {url.split('/')[2] if '//' in url else url}: {reason}") from None
+        raise ProviderError(phrase("нет связи с {host}: {err}",
+                                   host=url.split('/')[2] if '//' in url else url, err=reason)) from None
 
 
 def to_openai(system, messages, vision):
@@ -247,15 +250,15 @@ def provider_ask(ui_q, cfg, rid, model, system, messages, cancel):
         if cancel.is_set():
             return
         if not got:
-            ui_q.put(("error", rid, f"{cfg['title']}: пустой ответ (модель {model})"))
+            ui_q.put(("error", rid, phrase("{title}: пустой ответ (модель {model})", title=phrase(cfg["title"]), model=model)))
         else:
             ui_q.put(("done", rid))
     except ProviderError as e:
         if not cancel.is_set():
-            ui_q.put(("error", rid, f"{cfg['title']}: {e}"))
+            ui_q.put(("error", rid, phrase("{title}: {err}", title=phrase(cfg["title"]), err=str(e))))
     except Exception as e:
         if not cancel.is_set():
-            ui_q.put(("error", rid, f"{cfg['title']}: {e}"))
+            ui_q.put(("error", rid, phrase("{title}: {err}", title=phrase(cfg["title"]), err=str(e))))
 
 
 def list_models(cfg, timeout=20):

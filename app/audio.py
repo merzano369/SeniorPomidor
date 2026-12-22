@@ -12,6 +12,7 @@ import numpy as np
 
 from .config import S
 from .winsys import IS_WIN
+from .phrase import phrase
 
 
 class Segmenter:
@@ -208,7 +209,7 @@ def open_input_stream(name, sr, block, callback):
         try:
             return st, sd.query_devices(kind="input")["name"]
         except Exception:
-            return st, "по умолчанию"
+            return st, phrase("по умолчанию")
     want = name.lower()
     devs = list(enumerate(sd.query_devices()))
     apis = sd.query_hostapis()
@@ -217,7 +218,7 @@ def open_input_stream(name, sr, block, callback):
     cands += [(i, d) for i, d in devs if d.get("max_input_channels", 0) > 0 and len(d["name"]) >= 20
               and want.startswith(d["name"].lower()) and (i, d) not in cands]
     if not cands:
-        raise RuntimeError(f"не нашёл микрофон «{name}»")
+        raise RuntimeError(phrase("не нашёл микрофон «{name}»", name=name))
     errors = []
     # Порядок: MME (как было всегда — Windows сам пересчитывает частоту), потом WASAPI с пересчётом, потом остальное.
     # Проверено: на некоторых устройствах (VB-Cable) WASAPI с пересчётом частоты открывается, но отдаёт тишину.
@@ -236,7 +237,7 @@ def open_input_stream(name, sr, block, callback):
             return st, d["name"]
         except Exception as e:
             errors.append(str(e))
-    raise RuntimeError(f"микрофон «{name}» не открылся: " + "; ".join(errors[-2:]))
+    raise RuntimeError(phrase("микрофон «{name}» не открылся: {err}", name=name, err="; ".join(errors[-2:])))
 
 
 class Listener(threading.Thread):
@@ -268,7 +269,9 @@ class Listener(threading.Thread):
         try:
             stream, self.device_name = open_input_stream(S.mic_device, self.SR, self.BLOCK, cb)
         except Exception as e:
-            self.ui_q.put(("mic_error", f"Не удалось открыть микрофон: {e}. Выбери другой: настройки → «Распознавание речи»."))
+            self.ui_q.put(("mic_error", phrase("Не удалось открыть микрофон: {err}. Выбери другой: настройки → "
+                                               "«Распознавание речи».",
+                                               err=e)))
             return
         print(f"[mic] микрофон: {self.device_name}")
         try:
@@ -406,7 +409,7 @@ class SystemAudio:
             pa = pyaudio.PyAudio()
             infos = list(pa.get_loopback_device_info_generator())
         except Exception as e:
-            return self._fail(f"Не удалось получить список устройств звука: {e}")
+            return self._fail(phrase("Не удалось получить список устройств звука: {err}", err=e))
         try:
             self.default_name = pa.get_default_wasapi_loopback().get("name", "")
         except Exception:
@@ -431,9 +434,9 @@ class SystemAudio:
             streams.append(st)
         if not devices:
             self._close_streams(streams, pa)
-            return self._fail("Не нашёл ни одного устройства вывода звука для записи"
-                              + (f" с названием «{S.listen_device}» — выбери другое: настройки → «Распознавание речи»" if want else "")
-                              + ".")
+            return self._fail(phrase("Не нашёл ни одного устройства вывода звука для записи с названием «{name}» — выбери "
+                                     "другое: настройки → «Распознавание речи».", name=S.listen_device) if want else
+                              "Не нашёл ни одного устройства вывода звука для записи.")
         with self.lock:
             self.pa, self.streams, self.devices = pa, streams, devices
         self.state, self.error = "ok", ""

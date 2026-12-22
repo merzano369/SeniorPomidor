@@ -21,10 +21,11 @@ import time
 import numpy as np
 
 from .config import S, WORKDIR, HERE, read_text, write_text
-from .i18n import tr
+from .i18n import command_language
 from .stt_groq import DOWN, GroqWhisper
 from .textfmt import strip_tail_junk
 from .winsys import IS_WIN, NO_WINDOW
+from .phrase import Phrase, join, phrase
 
 GPU_OK = os.path.join(WORKDIR, "gpu_ok.txt")
 GPU_FAIL = os.path.join(WORKDIR, "gpu_fail.txt")
@@ -146,16 +147,21 @@ def model_size_bytes(name, sizes=None):
     return sizes.get(name) or model_meta(name)["approx_mb"] * 2 ** 20
 
 
+def comma(x):
+    """12.34 → «12,3»."""
+    return f"{x:.1f}".replace(".", ",")
+
+
 def fmt_size(b):
     if b >= 2 ** 30:
-        return f"{b / 2 ** 30:.1f} ГБ".replace(".", ",")
-    return f"{max(1, round(b / 2 ** 20))} МБ"
+        return phrase("{n} ГБ", n=comma(b / 2 ** 30))
+    return phrase("{n} МБ", n=max(1, round(b / 2 ** 20)))
 
 
 def delete_model(name, in_use=()):
     """Удаляет скачанную модель из кэша HuggingFace. Модель, которая сейчас работает, удалить нельзя."""
     if name in in_use:
-        raise RuntimeError("эта модель сейчас используется — сначала выбери другую")
+        raise RuntimeError(phrase("эта модель сейчас используется — сначала выбери другую"))
     path = model_cache_path(name)
     if not os.path.isdir(path):
         return
@@ -181,12 +187,15 @@ def download_with_progress(name, report, every=1.0):
             speed = inst if speed == 0 else 0.6 * speed + 0.4 * inst
             last_t, last_b = now, b
             pct = min(99, int(b * 100 / total)) if total else 0
-            txt = f"{fmt_size(b)} из {fmt_size(total)} ({pct}%)" if total else fmt_size(b)
+            parts = [phrase("{done} из {total} ({pct}%)", done=fmt_size(b), total=fmt_size(total), pct=pct)
+                     if total else fmt_size(b)]
             if speed > 1024:
-                txt += f", {speed / 2 ** 20:.1f} МБ/с".replace(".", ",")
+                parts.append(phrase("{n} МБ/с", n=comma(speed / 2 ** 20)))
                 left = (total - b) / speed if total and speed > 0 else 0
                 if left > 5:
-                    txt += f", ещё ~{int(left // 60)} мин" if left >= 90 else f", ещё ~{int(left)} с"
+                    parts.append(phrase("ещё ~{n} мин", n=int(left // 60)) if left >= 90 else
+                                 phrase("ещё ~{n} с", n=int(left)))
+            txt = join(", ", parts)
             report({"done": b, "total": total, "speed": speed, "pct": pct, "text": txt})
 
     threading.Thread(target=poll, daemon=True, name="download-progress").start()
@@ -249,17 +258,20 @@ def recommend(hw=None):
     gpu = hw["gpu"] and hw["vram_mb"] >= 3500
     if gpu and hw["vram_mb"] >= 6000:
         return {"mic": "small", "listen": "large-v3",
-                "why": f"есть видеокарта {hw['gpu']} ({hw['vram_mb'] // 1024} ГБ) — самая точная модель работает за секунду"}
+                "why": phrase("есть видеокарта {gpu} ({gb} ГБ) — самая точная модель работает за секунду",
+                              gpu=hw['gpu'], gb=hw['vram_mb'] // 1024)}
     if gpu:
         return {"mic": "small", "listen": "large-v3-turbo",
-                "why": f"видеокарта {hw['gpu']} с небольшой памятью — turbo почти так же точна и легче"}
+                "why": phrase("видеокарта {gpu} с небольшой памятью — turbo почти так же точна и легче",
+                              gpu=hw['gpu'])}
     if hw["cores"] >= 8:
         return {"mic": "small", "listen": "large-v3-turbo",
-                "why": f"видеокарты NVIDIA нет, процессор {hw['cores']} потоков — turbo распознаёт за несколько секунд"}
+                "why": phrase("видеокарты NVIDIA нет, процессор {n} потоков — turbo распознаёт за несколько секунд",
+                              n=hw['cores'])}
     if hw["cores"] >= 4:
         return {"mic": "base", "listen": "medium",
-                "why": "видеокарты NVIDIA нет, процессор слабый — модели полегче"}
-    return {"mic": "tiny", "listen": "small", "why": "очень слабый компьютер — самые лёгкие модели"}
+                "why": phrase("видеокарты NVIDIA нет, процессор слабый — модели полегче")}
+    return {"mic": "tiny", "listen": "small", "why": phrase("очень слабый компьютер — самые лёгкие модели")}
 
 
 # ---------------------------------------------------------------- видеокарта
@@ -424,10 +436,10 @@ def load_whisper(name, device, cpu_threads=0):
     with _LOAD_LOCK:
         if device == "cuda":
             try:
-                return WhisperModel(name, device="cuda", compute_type="float16"), "видеокарта"
+                return WhisperModel(name, device="cuda", compute_type="float16"), phrase("видеокарта")
             except Exception as e:
                 print(f"[whisper] {name} на видеокарте не загрузилась ({e}) — беру процессор")
-        return WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=cpu_threads), "процессор"
+        return WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=cpu_threads), phrase("процессор")
 
 
 def listen_model_name(device):
@@ -502,8 +514,8 @@ def setup_gpu(report=print, force=False):
     if not cublas_available():
         pkgs.append("nvidia-cublas-cu12")
     if pkgs:
-        report("[видеокарта] Нашёл видеокарту NVIDIA. Докачиваю библиотеки CUDA, чтобы распознавание шло на ней "
-               "(0,7–1,2 ГБ, только один раз): " + " ".join(pkgs))
+        report(phrase("[видеокарта] Нашёл видеокарту NVIDIA. Докачиваю библиотеки CUDA, чтобы распознавание шло на ней "
+                      "(0,7–1,2 ГБ, только один раз): {names}", names=" ".join(pkgs)))
         if run_pip(pkgs, report) != 0:
             report("[видеокарта] Не получилось поставить библиотеки — распознавание будет на процессоре.")
             return "fail"
@@ -571,7 +583,12 @@ def pick_language(model, audio, allowed, vad=None):
 
 
 GROQ = "groq"
-GROQ_WHERE = "Groq (облако)"
+GROQ_WHERE = phrase("Groq (облако)")
+
+
+def model_where(name, where):
+    """«small · видеокарта»."""
+    return join(" · ", [name, where])
 
 
 class CloudFirst:
@@ -598,7 +615,7 @@ class CloudFirst:
         self._where = value
 
     def cloud_info(self):
-        return f"{S.groq_stt_model} · {tr(GROQ_WHERE)}"
+        return model_where(S.groq_stt_model, GROQ_WHERE)
 
     def _ask_groq(self, recognize):
         """→ результат recognize() или None, если Groq отказал (тогда распознаёт компьютер)."""
@@ -642,7 +659,7 @@ class Transcriber(CloudFirst, threading.Thread):
         if self.cloud():
             self.ui_q.put(("mic_model", "ready", self.cloud_info()))
         elif self.models.mic is not None and self.models.mic_name == S.whisper_model:
-            self.ui_q.put(("mic_model", "ready", f"{self.models.mic_name} · {self._where}"))
+            self.ui_q.put(("mic_model", "ready", model_where(self.models.mic_name, self._where)))
         else:
             self.request_model(S.whisper_model)
 
@@ -692,7 +709,7 @@ class Transcriber(CloudFirst, threading.Thread):
                 model, self._where = self._load(name)
             except Exception as e:
                 print(f"[whisper] запасная модель {name} не загрузилась: {e}")
-                self.ui_q.put(("mic_model", "error", f"{name}: {short_err(e)}"))
+                self.ui_q.put(("mic_model", "error", join(": ", [name, short_err(e)])))
                 return self.models.mic
             self.models.mic, self.models.mic_name, self._stale = model, name, False
             print(f"[whisper] запасная модель для команд: {name} · {self._where}")
@@ -732,7 +749,7 @@ class Transcriber(CloudFirst, threading.Thread):
         name = S.whisper_model
         cached = model_cached(name)
         self.ui_q.put(("status", "loading", "Загружаю распознавание речи…" if cached
-                       else f"Скачиваю модель распознавания {name} (один раз)…"))
+                       else phrase("Скачиваю модель распознавания {name} (один раз)…", name=name)))
         model = err = None
         try:
             if not cached:
@@ -743,14 +760,15 @@ class Transcriber(CloudFirst, threading.Thread):
         self.models.mic, self.models.mic_name = model, name
         self.models.mic_ready.set()  # теперь может грузиться точная модель для F7
         if model is None:
-            self.ui_q.put(("fatal", f"Не удалось загрузить распознавание речи ({name}): {err}. "
-                                    "Проверь интернет и место на диске, затем выбери модель в "
-                                    "настройки → «Распознавание речи» (она скачается)."))
+            self.ui_q.put(("fatal", phrase("Не удалось загрузить распознавание речи ({name}): {err}. Проверь "
+                                           "интернет и место на диске, затем выбери модель в настройки → "
+                                           "«Распознавание речи» (она скачается).",
+                                           name=name, err=err)))
             while self.models.mic is None and not self.cloud():  # ждём, пока в настройках выберут модель — тогда оживаем
                 time.sleep(0.5)
         else:
             print(f"[whisper] микрофон: {name} · {self._where}")
-            self.ui_q.put(("mic_model", "ready", f"{name} · {self._where}"))
+            self.ui_q.put(("mic_model", "ready", model_where(name, self._where)))
 
     def _switch(self, name):
         with self._local_lock:
@@ -763,16 +781,16 @@ class Transcriber(CloudFirst, threading.Thread):
                 download_with_progress(name, lambda p: self.ui_q.put(("mic_model", "progress", p)))
             model, where = self._load(name)
         except Exception as e:
-            self.ui_q.put(("mic_model", "error", f"{name}: {e}"))
+            self.ui_q.put(("mic_model", "error", join(": ", [name, str(e)])))
             return
         old = self.models.mic
         self.models.mic, self.models.mic_name, self._where, self._stale = model, name, where, False
         del old
         print(f"[whisper] микрофон: теперь {name} · {where}")
-        self.ui_q.put(("mic_model", "ready", f"{name} · {where}"))
+        self.ui_q.put(("mic_model", "ready", model_where(name, where)))
 
     def _groq_text(self, audio):
-        segs, _ = self.groq.transcribe(audio, language=S.language if S.language != "auto" else None, vad_filter=True,
+        segs, _ = self.groq.transcribe(audio, language=command_language(), vad_filter=True,
                                        initial_prompt=WAKE_PROMPT, hotwords=(S.mic_hint or "").strip() or None)
         return " ".join(seg.text.strip() for seg in segs).strip()
 
@@ -786,7 +804,7 @@ class Transcriber(CloudFirst, threading.Thread):
             model = self._local_model()
             if model is None:
                 return ""
-        lang = S.language if S.language != "auto" else None
+        lang = command_language()
         for attempt in (1, 2):
             try:
                 if lang is None:
@@ -896,7 +914,7 @@ class ListenTranscriber(CloudFirst, threading.Thread):
                     model, where = self._load(want, device)
                     name = want
                 except Exception as e:
-                    self.ui_q.put(("listen_model", "fallback", f"{want}: {e}"))
+                    self.ui_q.put(("listen_model", "fallback", join(": ", [want, str(e)])))
             else:
                 # пока качается нужная модель — работаем на уже скачанной
                 for alt in ("large-v3-turbo", "large-v3", "medium", "small"):
@@ -909,7 +927,7 @@ class ListenTranscriber(CloudFirst, threading.Thread):
                             continue
                 upgrade = True
         if model is None and self.models.mic is not None:
-            model, where, name = self.models.mic, "та же, что для микрофона", self.models.mic_name
+            model, where, name = self.models.mic, phrase("та же, что для микрофона"), self.models.mic_name
         if model is None and upgrade:    # команды распознаёт Groq, а для F7 ничего подходящего не скачано
             name = next((n for n in ("base", "tiny") if model_cached(n)), want)
             try:
@@ -921,13 +939,13 @@ class ListenTranscriber(CloudFirst, threading.Thread):
             except Exception as e:
                 print(f"[whisper] {name} не скачалась/не загрузилась: {e}")
         if model is None:   # задания не висят: _recognize ответит этой ошибкой (и попробует загрузить ещё раз)
-            err = "модель распознавания не загрузилась"
+            err = phrase("модель распознавания не загрузилась")
             self.ui_q.put(("listen_model", "error", err))
             return err
         with self.lock:
             self.model, self._where, self.model_name, self._stale = model, where, name, False
         print(f"[whisper] звук компьютера: {name} · {where}")
-        self.ui_q.put(("listen_model", "ready", f"{name} · {where}"))
+        self.ui_q.put(("listen_model", "ready", model_where(name, where)))
         if upgrade and not self.cloud():
             self.request_model(want)
         return ""
@@ -939,7 +957,7 @@ class ListenTranscriber(CloudFirst, threading.Thread):
             return
         want = listen_model_name(whisper_device())
         if want == self.model_name and self.model is not None:
-            self.ui_q.put(("listen_model", "upgraded", f"{want} · {self._where}"))
+            self.ui_q.put(("listen_model", "upgraded", model_where(want, self._where)))
         else:
             self.request_model(want)
 
@@ -967,19 +985,19 @@ class ListenTranscriber(CloudFirst, threading.Thread):
                 self.ui_q.put(("listen_model", "download", want))
                 download_with_progress(want, lambda p: self.ui_q.put(("listen_model", "progress", p)))
             if want == self.models.mic_name and self.models.mic is not None:
-                model, where = self.models.mic, "та же, что для микрофона"
+                model, where = self.models.mic, phrase("та же, что для микрофона")
             else:
                 model, where = self._load(want, device)
         except Exception as e:
             print(f"[whisper] {want} не скачалась/не загрузилась: {e}")
-            self.ui_q.put(("listen_model", "upgrade_fail", f"{want}: {e}"))
+            self.ui_q.put(("listen_model", "upgrade_fail", join(": ", [want, str(e)])))
             self.switching = None
             return
         with self.lock:  # подменяем между заданиями
             self.model, self._where, self.model_name, self._stale = model, where, want, False
         self.switching = None
         print(f"[whisper] звук компьютера: теперь {want} · {where}")
-        self.ui_q.put(("listen_model", "upgraded", f"{want} · {where}"))
+        self.ui_q.put(("listen_model", "upgraded", model_where(want, where)))
 
     def _vad_ok(self, audio):
         """Можно ли доверять фильтру тишины. Если он выкидывает хотя бы полсекунды звука, который явно слышен
@@ -1025,16 +1043,17 @@ class ListenTranscriber(CloudFirst, threading.Thread):
                 text = strip_tail_junk(" ".join(seg.text.strip() for seg in segs))
                 return text, lang or getattr(info, "language", ""), None
             except Exception as e:
-                err = f"ошибка распознавания: {e}"
+                err = phrase("ошибка распознавания: {err}", err=e)
                 print("[stt]", err)
                 if own and attempt == 1 and self._where == "видеокарта":  # видеокарта сбоит — на процессор
                     try:
                         self.model, self._where = load_whisper(self.model_name, "cpu", cpu_threads=self.threads)
                         model = self.model
-                        self.ui_q.put(("listen_model", "ready", f"{self.model_name} · процессор (видеокарта дала сбой)"))
+                        self.ui_q.put(("listen_model", "ready", phrase("{name} · процессор (видеокарта дала сбой)",
+                                                                       name=self.model_name)))
                         continue
                     except Exception as e2:
-                        err = f"ошибка распознавания: {e2}"
+                        err = phrase("ошибка распознавания: {err}", err=e2)
                 break
         return "", lang, err
 
@@ -1054,7 +1073,7 @@ class ListenTranscriber(CloudFirst, threading.Thread):
                     model = self.models.mic
                 else:
                     if not model_cached(name):
-                        report(name, "", 0.0, "модель не скачана", 0.0)
+                        report(name, "", 0.0, phrase("модель не скачана"), 0.0)
                         continue
                     model, _ = self._load(name, whisper_device())
                 t1 = time.time()
@@ -1068,5 +1087,7 @@ class ListenTranscriber(CloudFirst, threading.Thread):
 
 
 def short_err(e):
+    if isinstance(str(e), Phrase):
+        return str(e)
     s = str(e).strip().splitlines()
     return re.sub(r"\s+", " ", s[-1] if s else repr(e))[:200]

@@ -38,50 +38,24 @@ const ic = (name, cls) => `<svg class="i ${cls || ""}" viewBox="0 0 20 20" aria-
 document.querySelectorAll("[data-ic]").forEach(e => e.insertAdjacentHTML("afterbegin", ic(e.dataset.ic)));
 
 // ======================================================================= язык программы
-// Тексты в коде — русские; словарь {русский: перевод} приходит из программы (init.i18n). Переводится всё, что
-// видно в окне, кроме вопросов, ответов, кода и полей ввода. «{}» в словаре — подставляемое значение.
-const I18N = { on: false, exact: new Map(), tpl: [], cache: new Map() };
+// Постоянные надписи в коде — русские; словарь {русский: перевод} приходит из программы (init.i18n), переводится всё,
+// что видно в окне, кроме вопросов, ответов, кода и полей ввода. Надпись со значением — tr("Шаг {n} из 3", { n }).
+// Фразы из программы приходят уже переведёнными (app/i18n.py: translate).
+const I18N = { on: false, texts: new Map() };
 const I18N_SKIP = ".a, .qtext, code, pre, .katex, input, textarea, .notr";
 const I18N_ATTRS = ["data-tip", "placeholder", "aria-label"];
-const CYR = /[А-Яа-яЁёІіЇїЄєҐґ]/;
-const reEsc = x => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function setI18n(p) {
-  I18N.exact.clear(); I18N.tpl = []; I18N.cache.clear();
-  I18N.on = !!(p && p.lang && p.lang !== "ru" && p.dict);
-  document.documentElement.lang = (p && p.lang) || "ru";
-  if (!I18N.on) return;
-  for (const [src, dst] of Object.entries(p.dict)) {
-    if (!dst) continue;
-    if (src.includes("{}")) I18N.tpl.push([new RegExp("^" + src.split("{}").map(reEsc).join("(.+?)") + "$", "s"), dst]);
-    else I18N.exact.set(src, dst);
-  }
-  I18N.tpl.sort((a, b) => b[0].source.length - a[0].source.length);
+  I18N.on = p.lang !== p.source;
+  I18N.texts = new Map(Object.entries(p.dict).filter(([, dst]) => dst));
+  document.documentElement.lang = p.lang;
 }
-function trOne(t) {
-  if (I18N.exact.has(t)) return I18N.exact.get(t);
-  for (const [rx, dst] of I18N.tpl) {
-    const m = t.match(rx);
-    if (m) { let out = dst; for (const g of m.slice(1)) out = out.replace("{}", I18N.exact.get(g) ?? g); return out; }
-  }
-  return null;
-}
-function tr(t) {
-  if (!I18N.on || !t || !CYR.test(t)) return t;
-  if (I18N.cache.has(t)) return I18N.cache.get(t);
-  let out = trOne(t);
-  if (out == null) {
-    const m = t.match(/^([^\p{L}«("']*)([\s\S]*?)([\s.:!?…,;]*)$/u);
-    if (m && m[2] && (m[1] || m[3])) { const c = trOne(m[2]); if (c != null) out = m[1] + c + m[3]; }
-  }
-  if (out == null && t.includes("\n")) out = t.split("\n").map(tr).join("\n");
-  if (out == null && t.includes(" · ")) out = t.split(" · ").map(tr).join(" · ");
-  if (out == null) out = t;
-  I18N.cache.set(t, out);
-  return out;
+function tr(t, vals) {
+  const out = I18N.texts.get(t) ?? t;
+  return vals ? out.replace(/\{(\w+)\}/g, (m, k) => vals[k] ?? m) : out;
 }
 function trTextNode(n) {
   const v = n.nodeValue;
-  if (!v || !CYR.test(v)) return;
+  if (!v || !v.trim()) return;
   const p = n.parentElement;
   if (!p || p.closest(I18N_SKIP)) return;
   const m = v.match(/^(\s*)([\s\S]*?)(\s*)$/);
@@ -91,7 +65,7 @@ function trTextNode(n) {
 function trAttrs(el) {
   for (const a of I18N_ATTRS) {
     const v = el.getAttribute && el.getAttribute(a);
-    if (v && CYR.test(v)) { const out = tr(v); if (out !== v) el.setAttribute(a, out); }
+    if (v) { const out = tr(v); if (out !== v) el.setAttribute(a, out); }
   }
 }
 function trTree(root) {

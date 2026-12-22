@@ -5,6 +5,7 @@
 import threading
 
 from .config import S
+from . import i18n
 from .hotkeys import display as key_display
 from .webwin import PageBridge, PageWindow, WELCOME_TITLE
 
@@ -20,8 +21,7 @@ class WelcomeWindow(PageWindow):
     bridge = WelcomeBridge
 
     def on_ready(self):
-        from . import i18n
-        self.send("init", {"i18n": {"lang": i18n.lang(), "dict": i18n.catalog(i18n.lang())},
+        self.send("init", {"i18n": i18n.page_payload(),
                            "theme": self.app._theme_payload(), "protect": bool(S.protect),
                            "keys": {"listen": key_display(S.hotkey_listen), "talk": key_display(S.hotkey_talk),
                                     "region": key_display(S.hotkey_region), "toggle": key_display(S.hotkey_toggle)}})
