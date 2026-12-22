@@ -21,6 +21,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # папк�
 # рабочая папка; SENIOR_POMIDOR_WORKDIR — только для тестов (чтобы не трогать настоящие настройки и материалы)
 WORKDIR = os.environ.get("SENIOR_POMIDOR_WORKDIR") or os.path.join(HERE, "workspace")
 MATERIALS_DIR = os.path.join(WORKDIR, "materials")
+LECTURES_DIR = os.path.join(WORKDIR, "lectures")     # память лекций: база и звук пар (app/memory.py)
 SETTINGS_PATH = os.path.join(WORKDIR, "settings.json")
 LOG_PATH = os.path.join(WORKDIR, "overlay.log")
 ICON_PATH = os.path.join(HERE, "app", "icon.ico")

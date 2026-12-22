@@ -891,6 +891,256 @@ def test_notes_file():
     assert notes.shown(os.path.join(where, "a.md")) == "notes / a.md"
 
 
+def lecture_says(fn, *args):
+    from app import memory
+    try:
+        fn(*args)
+    except memory.LectureError as e:
+        return str(e)
+    raise AssertionError("помилки не було")
+
+
+def new_chunk(lecture, start_ms, text=None):
+    """Шматок із файлом звуку в теці пари (і розшифровкою) -> номер і шлях."""
+    from app import memory
+    path = os.path.join(memory.audio_dir(lecture), f"{start_ms}.wav")
+    with open(path, "wb") as f:
+        f.write(b"RIFF")
+    chunk = memory.add_chunk(lecture, start_ms, path)
+    if text is not None:
+        memory.save_transcript(chunk, text, "small")
+    return chunk, path
+
+
+def lecture_tables():
+    """Скільки рядків у кожній таблиці (пряме читання бази - лише для перевірки)."""
+    import sqlite3
+    from app import memory
+    db = sqlite3.connect(memory.DB_PATH)
+    try:
+        return {t: db.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in (
+            "lecture", "chunk", "transcript", "topic", "explanation", "hint", "hint_answer", "note", "note_item", "export", "search")}
+    finally:
+        db.close()
+
+
+@test
+def test_memory_lecture():
+    """Уся пара від початку до експорту, пошук, видалення."""
+    from app import memory
+    before = lecture_tables() if os.path.exists(memory.DB_PATH) else None
+    subject = memory.add_subject("Бази даних")
+    assert memory.add_subject("  бази   ДАНИХ ") == subject != memory.add_subject("Алгоритми")
+    assert [s["name"] for s in memory.subjects()] == ["Алгоритми", "Бази даних"]
+    before = before or lecture_tables()
+    lec = memory.start_lecture()
+    a, path = new_chunk(lec, 0)
+    memory.set_chunk_duration(a, 60000)
+    memory.pause_lecture(lec)
+    assert [(x["id"], x["status"], x["subject"]) for x in memory.unfinished_lectures()] == [(lec, "paused", None)]
+    memory.resume_lecture(lec)
+    b, _ = new_chunk(lec, 60000)
+    memory.set_chunk_duration(b, 45000)
+    memory.set_subject(lec, subject)
+    assert [(c["id"], c["start_ms"], c["duration_ms"]) for c in memory.pending_chunks(lec)] == [(a, 0, 60000), (b, 60000, 45000)]
+    assert os.path.samefile(memory.pending_chunks(lec)[0]["audio_path"], path)
+    memory.save_transcript(a, "Функціональна залежність між атрибутами", "small")
+    memory.finish_lecture(lec)
+    assert not memory.search("залежностей")                     # розшифровано ще не все
+    memory.save_transcript(b, "Друга нормальна форма", "small")
+    assert not memory.pending_chunks(lec) and not memory.unfinished_lectures()
+    hit = memory.search("залежностей")
+    assert [(h[0], h[1], h[2]) for h in hit] == [(3, a, lec)], hit
+    assert "закончена" in lecture_says(memory.resume_lecture, lec)
+    # теми зберігаються заново без залишків у пошуку
+    memory.save_topics(lec, "Чернетка", "", [{"start_ms": 0, "title": "Помилкова", "summary": "синхрофазотрон"}])
+    memory.save_topics(lec, "Нормалізація", "Про нормальні форми", [
+        {"start_ms": 0, "title": "Залежності", "summary": "визначення"}, {"start_ms": 60000, "title": "2НФ", "summary": "часткові"}])
+    assert not memory.search("синхрофазотрон")
+    past, = memory.past_lectures()
+    assert (past["title"], past["subject"], past["duration_ms"]) == ("Нормалізація", "Бази даних", 105000), past
+    # конспект: останній замінює попередній у пошуку; невідомий розділ скасовує весь конспект
+    assert memory.last_note(lec) is None
+    memory.save_note(lec, "sonnet", [{"section": "Терміни", "heading": "Гіпотенуза"}])
+    note = memory.save_note(lec, "sonnet", [
+        {"section": "Формули", "heading": "$X \\to Y$", "body": "X визначає Y", "start_ms": 61000, "needs_check": True},
+        {"section": "Терміни", "heading": "Детермінант", "body": "ліва частина"}])
+    rows = lecture_tables()
+    assert "Вигадка" in lecture_says(memory.save_note, lec, "sonnet", [
+        {"section": "Терміни", "heading": "x"}, {"section": "Вигадка", "heading": "y"}])
+    assert lecture_tables() == rows
+    last = memory.last_note(lec)
+    assert last["id"] == note and [(i["section"], i["needs_check"]) for i in last["items"]] == [("Терміни", False), ("Формули", True)]
+    assert memory.search("детермінанта")[0][0] == 2 and not memory.search("гіпотенуза")
+    hint = memory.save_hint("Що таке ключ?", "Скажи: мінімальний набір", lec, 30000)
+    memory.add_hint_answer(hint, "Коротше", "Набір атрибутів")
+    memory.save_explanation(lec, 0, 60000, "Про залежності")
+    exported = os.path.join(TMP, "конспект.md")
+    inside = os.path.join(memory.audio_dir(lec), "мій", "конспект.md")      # користувач зберіг у теку зі звуком
+    os.makedirs(os.path.dirname(inside))
+    for p in (exported, inside):
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("текст")
+        memory.save_export(note, p)
+    assert all(n > before[t] for t, n in lecture_tables().items()), lecture_tables()
+    # пошук збирається заново і дає те саме
+    found = memory.search("нормальна форма")
+    memory.rebuild_index()
+    assert found and memory.search("нормальна форма") == found
+    assert "Функціональна" in memory.context("залежностей") and memory.open_chunks(lec, 61000, 0) == [(60000, "Друга нормальна форма")]
+    assert memory.catalog("Бази даних")[0][0] == lec
+    # звук зайнятий - пара лишається; потім видаляється все, крім експортованих файлів
+    if os.name == "nt":
+        rows = lecture_tables()
+        with open(path, "rb"):
+            assert "не удалился" in lecture_says(memory.delete_lecture, lec)
+        assert lecture_tables() == rows
+    memory.delete_lecture(lec)
+    assert lecture_tables() == before and not memory.search(["залежностей", "детермінант"])
+    assert not os.path.exists(path) and os.path.exists(exported) and os.path.exists(inside)
+    assert "больше нет" in lecture_says(memory.delete_lecture, lec)
+
+
+@test
+def test_memory_delete_only_inside():
+    """Звук приймається лише в теці пари; видаляється лише тека пари всередині workspace/lectures."""
+    from app import memory
+    lec, other = memory.start_lecture(), memory.start_lecture()
+    _, near = new_chunk(other, 0)
+    outside = os.path.join(TMP, "чуже")
+    os.makedirs(outside, exist_ok=True)
+    for bad in (os.path.join(outside, "a.wav"), near, os.path.join(memory.audio_dir(lec), "..", "a.wav")):
+        try:
+            memory.add_chunk(lec, 0, bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+    for bad in (outside, memory.LECTURES_DIR, os.path.join(memory.LECTURES_DIR, "..", "чуже")):
+        os.makedirs(bad, exist_ok=True)
+        try:
+            memory._remove_folder(bad, [])
+        except OSError:
+            assert os.path.isdir(bad)
+            continue
+        raise AssertionError(bad)
+    memory.delete_lecture(lec)
+    assert os.path.exists(near)
+    memory.delete_lecture(other)
+    assert not os.path.exists(os.path.dirname(near))
+
+
+@test
+def test_memory_crash():
+    """Програму вбито посеред запису: пара незавершена, збережене на місці, недописана зміна скасована."""
+    import subprocess
+    from app import memory
+    code = """if True:
+        import os, sys
+        sys.path.insert(0, sys.argv[1])
+        from app import memory
+        lec = memory.start_lecture(memory.add_subject("Фізика"))
+        for n in range(3):
+            path = os.path.join(memory.audio_dir(lec), f"{n}.wav")
+            open(path, "wb").close()
+            memory.add_chunk(lec, n * 60000, path, 60000)
+        with memory._db(write=True) as db:
+            db.execute("DELETE FROM chunk")
+            print(lec, flush=True)
+            os._exit(1)
+    """
+    p = subprocess.run([sys.executable, "-c", code, ROOT], capture_output=True, text=True)
+    assert p.returncode == 1 and p.stdout.strip(), p.stderr
+    lec = int(p.stdout)
+    lost, = memory.unfinished_lectures()
+    assert (lost["id"], lost["status"], lost["subject"], lost["duration_ms"]) == (lec, "recording", "Фізика", 180000), lost
+    chunks = memory.pending_chunks(lec)
+    assert [c["start_ms"] for c in chunks] == [0, 60000, 120000] and all(os.path.exists(c["audio_path"]) for c in chunks)
+    memory.resume_lecture(lec)
+    new_chunk(lec, 180000)
+    memory.finish_lecture(lec)
+    memory.delete_lecture(lec)
+
+
+@test
+def test_memory_reopen():
+    """Повторний запуск не чіпає базу; новіша база - зрозуміла відмова; збій під час створення не лишає пів схеми."""
+    import sqlite3
+    from app import memory
+    old = memory.DB_PATH, memory.SCHEMA_PATH
+    try:
+        memory.DB_PATH = os.path.join(TMP, "again.db")
+        broken = os.path.join(TMP, "broken.sql")
+        with open(broken, "w", encoding="utf-8") as f:
+            f.write(read(old[1]).replace("CREATE TABLE export", "CREATE TABLE note"))
+        memory.SCHEMA_PATH = broken
+        assert "не сработала" in lecture_says(memory.subjects)
+        memory.SCHEMA_PATH = old[1]
+        subject = memory.add_subject("Хімія")               # після невдалої спроби база створюється начисто
+        memory.SCHEMA_PATH = "немає"                         # схема більше не читається
+        assert memory.subjects() == [{"id": subject, "name": "Хімія"}]
+        import subprocess
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from app import memory; memory.DB_PATH = sys.argv[2]; "
+                "print(len(memory.subjects()), memory.add_subject('Хімія'))")
+        p = subprocess.run([sys.executable, "-c", code, ROOT, memory.DB_PATH], capture_output=True, text=True)
+        assert p.stdout.split() == ["1", str(subject)], p.stderr
+        db = sqlite3.connect(memory.DB_PATH)
+        db.execute("PRAGMA user_version = 2")
+        db.close()
+        data = open(memory.DB_PATH, "rb").read()
+        assert "более новой" in lecture_says(memory.subjects) and "более новой" in lecture_says(memory.start_lecture)
+        assert open(memory.DB_PATH, "rb").read() == data
+    finally:
+        memory.DB_PATH, memory.SCHEMA_PATH = old
+
+
+@test
+def test_memory_threads():
+    """Один потік пише шматки, другий шукає; кілька потоків одночасно створюють базу."""
+    from app import memory
+    old, errors = memory.DB_PATH, []
+
+    def run(*jobs):
+        def safe(job):
+            try:
+                job()
+            except Exception:
+                errors.append(traceback.format_exc())
+        threads = [threading.Thread(target=safe, args=(j,)) for j in jobs]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        assert not errors and not any(t.is_alive() for t in threads), errors[:1]
+    try:
+        memory.DB_PATH = os.path.join(TMP, "threads.db")
+        run(*[lambda: memory.add_subject("Історія")] * 8)
+        assert len(memory.subjects()) == 1
+        ready = memory.start_lecture()
+        new_chunk(ready, 0, "залежність")
+        memory.finish_lecture(ready)
+        live, done, searches = memory.start_lecture(), threading.Event(), []
+
+        def write():
+            try:
+                for n in range(60):
+                    new_chunk(live, n * 60000, f"залежність номер {n}")
+                memory.finish_lecture(live)
+            finally:
+                done.set()
+
+        def look():
+            while not done.is_set():
+                searches.append(len(memory.search("залежностей", limit=100)))
+        run(write, look)
+        assert searches and min(searches) >= 1, searches[:5]
+        assert len(memory.search("залежностей", lecture=live, limit=100)) == 60
+        for lec in (ready, live):
+            memory.delete_lecture(lec)
+        return f"пошуків під час запису: {len(searches)}"
+    finally:
+        memory.DB_PATH = old
+
+
 @test
 def test_languages():
     """Новый язык — это только новый файл; язык системы узнаётся на Windows, macOS и Linux."""
