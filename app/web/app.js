@@ -273,7 +273,56 @@ function submit() { const v = inp.value.trim(); if (!v) return; inp.value = ""; 
 $("send").onclick = () => { if (st.busy && !inp.value.trim()) api("cancel"); else { submit(); inp.focus(); } };
 $("bShot").onclick = () => api("pick_region");
 $("bMic").onclick = () => api("talk");
-$("model").onclick = () => api("open_settings", "models");
+$("model").insertAdjacentHTML("beforeend", ic("up", "s"));
+
+// ----------------------------------------------------------------------- кто отвечает: окошко с моделями подключённых сервисов
+const modelsOpen = () => menuEl.classList.contains("on") && menuEl._anchor === $("model");
+const STATES = { loading: "Загружаю список моделей…", error: "Список моделей не загрузился" };
+$("model").onclick = async () => {
+  if (modelsOpen()) return closeMenu();
+  const known = await api("models");                  // сначала — что известно сразу, потом — списки сервисов из интернета
+  if (!known) return;
+  openMenu($("model"), "", true);
+  drawModels(known);
+  const full = await api("models", true);              // заодно узнаём, запущена ли модель на этом компьютере
+  if (full && modelsOpen() && JSON.stringify(full) !== JSON.stringify(known)) drawModels(full);
+};
+function drawModels(r) {
+  const old = menuEl.querySelector(".find input"), text = old ? old.value : "", top = menuEl.scrollTop;
+  const groups = r.groups.map(g => `<div class="g"><div class="lbl">${esc(g.title)}</div>` + g.models.map(([id, name]) => {
+    const on = g.id === r.service && id === g.model;
+    return `<button class="it" data-v="${esc(g.id + " " + id)}" aria-selected="${on}"><span class="t ${id === name ? "notr" : ""}">${esc(name)}</span>${on ? ic("check", "s") : ""}</button>`;
+  }).join("") + (g.state ? `<div class="none">${STATES[g.state]}</div>` : "") + "</div>").join("");
+  const many = r.groups.reduce((n, g) => n + g.models.length, 0) > 12;
+  menuEl.classList.add("models");
+  menuEl.innerHTML = (many ? '<div class="find"><input type="text" autocomplete="off" spellcheck="false" aria-label="Найти модель" placeholder="Найти модель"></div>' : "") +
+    groups + `<div class="none" id="noModels" hidden>Ничего не найдено</div><div class="foot"><div class="sep"></div><button class="it" data-v="settings">${ic("sliders")}<span class="t">Другие сервисы и ключи…</span></button></div>`;
+  menuEl._pick = v => {
+    if (v === "settings") return api("open_settings", "models");
+    const i = v.indexOf(" ");
+    api("use_model", v.slice(0, i), v.slice(i + 1));
+  };
+  if (many) {
+    const f = menuEl.querySelector(".find input");
+    f.value = text; f.oninput = () => filterModels(f.value); f.focus({ preventScroll: true });
+    f.onkeydown = e => { if (e.key === "Enter") { const it = [...menuEl.querySelectorAll(".g .it")].find(x => x.offsetParent); if (it) it.click(); } };
+    filterModels(text);
+  }
+  placeMenu($("model"), true);
+  menuEl.scrollTop = top;
+}
+function filterModels(text) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  let found = false;
+  for (const g of menuEl.querySelectorAll(".g")) {
+    const title = g.firstChild.textContent.toLowerCase();
+    let any = false;
+    g.querySelectorAll(".it").forEach(it => { const s = title + " " + it.textContent.toLowerCase(); it.hidden = !words.every(w => s.includes(w)); any = any || !it.hidden; });
+    g.hidden = !any && words.length > 0; found = found || any;
+  }
+  $("noModels").hidden = found || !words.length;
+  placeMenu($("model"), true);
+}
 $("bMat").onclick = e => {
   const items = st.mats.map(m => `<button class="it" data-v="rm:${m.id}">${ic(m.icon)}<span class="t notr">${esc(m.title)}</span>${ic("close", "s")}</button>`).join("");
   if (openMenu(e.currentTarget, `<button class="it" data-v="files">${ic("clip")}<span class="t">Прикрепить файлы…</span></button>` +

@@ -38,6 +38,7 @@ DEFAULTS = {
     "provider_model": "",             # модель для «Клод, …» ("" — по умолчанию у провайдера)
     "provider_listen_model": "",      # модель для F7 ("" — та же)
     "provider_vision": "auto",        # видит ли модель картинки: auto / yes / no
+    "provider_saved": {},             # то же (адрес, модели) для сервисов, которыми пользовались раньше
     "claude_cmd": "",                 # путь к claude.exe; "" — найти самому
     "cli_model": "sonnet",            # модель для «Клод, …»: sonnet / opus / haiku
     "cli_effort": "medium",           # сколько думать: low / medium / high ("" — по умолчанию для модели)

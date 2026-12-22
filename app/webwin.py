@@ -181,6 +181,16 @@ class Bridge(PageBridge):
     def talk(self):
         self._app.ui_q.put(("talk",))
 
+    # --- кто отвечает
+    def models(self, load=False):
+        """Подключённые сервисы и их модели — для окошка у поля вопроса (load — со списками из интернета)."""
+        from . import ai_models
+        return translate(ai_models.choices(bool(load)))
+
+    def use_model(self, service, model):
+        from . import ai_models
+        self._post(ai_models.choose, str(service), str(model))
+
     # --- слушать
     def listen(self):
         self._app.ui_q.put(("listen",))

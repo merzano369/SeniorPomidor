@@ -91,6 +91,7 @@ class App:
         self.audio_q = queue.Queue()
 
         self.history = []
+        self.talk = []                          # [(вопрос, ответ)] этого чата — для другой модели, если её сменили посреди чата
         self.rid = 0
         self.ans_no = 0
         self.busy = False
@@ -904,6 +905,7 @@ class App:
               + (f", ошибка: {str(error)[:200]}" if error else "") + (f", {note}" if note else ""))
         if answer:
             self.last_answer = self.cur_answer
+            self.talk.append((self.cur_question, answer))
             if self.ans_no in self.hints:
                 self.hints[self.ans_no][1] = answer
         if S.history_save and (answer or error) and self.cur_question:
@@ -1298,6 +1300,7 @@ class App:
         self.session_id = None
         self.session_gen += 1
         self.history.clear()
+        self.talk.clear()
         if self.busy and self.via_listen:  # шёл разбор прошлых материалов — новый важнее
             self._finish(note="Прервано: добавились новые материалы.")
         if self.listen_session:
@@ -1318,6 +1321,7 @@ class App:
         if self.listen_session:
             self.listen_session.stop()  # и вопросы с компьютера начинаем с чистого листа
         self.history.clear()
+        self.talk.clear()
         self.session_id = None
         self.session_gen += 1
         self.followup_until = 0.0
@@ -1343,7 +1347,7 @@ class App:
         self.followup_until = 0.0
         self.error_hint = ""
         self.chat_id = chat
-        self.history, talk, heard = [], [], ""
+        self.talk, heard = [], ""
         self.hints.clear()
         self.web.send("clear", {})
         for r in recs[-40:]:
@@ -1357,13 +1361,18 @@ class App:
                 heard = q if kind == "f7" else heard or q
                 self.hints[self.ans_no] = [heard, a]
             if a:
-                self.history += [{"role": "user", "content": [{"type": "text", "text": q}]},
-                                 {"role": "assistant", "content": a}]
-                talk.append(f"Question: {q}\nAnswer: {a}")
+                self.talk.append((q, a))
                 self.last_answer = a
         self.cur_answer = ""
-        self.carry = ("This continues an earlier conversation. Here it is:\n" + "\n\n".join(talk)[-12000:]) if talk else ""
+        self._resume_talk()
         self._idle()
+
+    def _resume_talk(self):
+        """Тот, кто будет отвечать, этого чата не помнит (открыт старый чат, другой сервис) — напоминаем переписку."""
+        self.history = [m for q, a in self.talk for m in ({"role": "user", "content": [{"type": "text", "text": q}]},
+                                                          {"role": "assistant", "content": a})]
+        talk = "\n\n".join(f"Question: {q}\nAnswer: {a}" for q, a in self.talk)
+        self.carry = ("This continues an earlier conversation. Here it is:\n" + talk[-12000:]) if talk and self.cli else ""
 
     def copy(self, code_only=False):
         src = self.cur_answer or self.last_answer
@@ -1623,15 +1632,23 @@ class App:
             self.listen_session = None
         if changed & {"backend", "claude_cmd", "cli_model", "api_model", "provider", "provider_base_url", "provider_model",
                       "provider_listen_model", "provider_vision", "api_key_saved"}:
+            if changed & {"backend", "provider"}:      # ответ прежнего сервиса не должен попасть в переписку нового
+                self.cancel(note="Прервано: поменялись материалы или настройки — спроси ещё раз.")
+            had_cli = bool(self.cli)
             ok, problem = self._init_backend()
-            self.session_id = None
-            self.session_gen += 1
-            if self.listen_session:
-                self.listen_session.stop()
-                self.listen_session = None
+            if not (had_cli and self.cli and changed <= {"cli_model"}):     # другая модель Claude продолжает тот же диалог
+                self.session_id = None
+                self.session_gen += 1
+                if self.listen_session:
+                    self.listen_session.stop()
+                    self.listen_session = None
+                if had_cli or self.cli:
+                    self._resume_talk()
             w.send("mode", self._mode_payload(), key="mode")
-            self._write([(phrase("Подключение к ИИ: {name}", name=phrase(self._mode_name())) if ok else problem,
-                          ("meta",) if ok else ("err",))])
+            if ok:
+                self.toast(phrase("Отвечает: {name}", name=phrase(self._short_mode())))
+            else:
+                self._write([(problem, ("err",))])
         if "notes_folder" in changed and self.note:
             self._note_where()
         if changed & ({k for _, k in HK_ACTIONS} | {"hotkey_move"}):
