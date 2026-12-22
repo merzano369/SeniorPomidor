@@ -20,11 +20,15 @@ from .prompts import default_system_prompt, default_listen_prompt, ANALYZE_PROMP
 from .setup_tools import autostart_enabled, set_autostart
 from .ui_theme import THEME_NAMES
 from .webwin import PageBridge, PageWindow, SETTINGS_TITLE
+from . import i18n
+from .languages import OPTIONS
+from .phrase import join, phrase
+from .textfmt import thousands
 
 TABS = [("tone", "Тон ответа"), ("speech", "Распознавание речи"), ("models", "Модели ИИ"), ("look", "Вид"),
         ("keys", "Комбинации клавиш"), ("materials", "Материалы"), ("system", "Система")]
 
-LANG_OPTS = [("auto", "Определять автоматически"), ("uk", "Украинский"), ("en", "Английский"), ("ru", "Русский")]
+LANG_OPTS = [("auto", "Определять автоматически")] + OPTIONS
 STT_ENGINES = [("local", "На компьютере"), ("groq", "Groq (через интернет)")]
 GROQ_MODELS = [("whisper-large-v3-turbo", "large-v3-turbo, быстрее"), ("whisper-large-v3", "large-v3, точнее")]
 CLAUDE_MODELS = [("sonnet", "Sonnet, умный и быстрый"), ("opus", "Opus, самый умный"), ("haiku", "Haiku, самый быстрый")]
@@ -126,8 +130,7 @@ class SettingsWindow(PageWindow):
         self.app.ui_q.put(("call", lambda: None if self.closed else fn()))
 
     def on_ready(self):
-        from . import i18n
-        self.send("init", {"i18n": {"lang": i18n.lang(), "dict": i18n.catalog(i18n.lang())},
+        self.send("init", {"i18n": i18n.page_payload(),
                            "theme": self.app._theme_payload(), "alpha": float(S.alpha), "protect": bool(S.protect),
                            "tabs": opts(TABS)})
         self._sent = None
@@ -240,7 +243,7 @@ class SettingsWindow(PageWindow):
             set_autostart(bool(v))
             self.msg.pop("autostart", None)
         except Exception as e:
-            self.say("autostart", f"Не получилось: {e}", "err")
+            self.say("autostart", phrase("Не получилось: {err}", err=e), "err")
 
     def _set_cmp(self, v):
         name, on = v
@@ -260,7 +263,8 @@ class SettingsWindow(PageWindow):
         k = key_display(S.hotkey_listen)
         own = any(S.get(key).strip() for key in ("prompt_system", "prompt_listen"))
         editors = []
-        for key, title in (("prompt_system", "Инструкции для вопросов"), ("prompt_listen", f"Инструкции для {k}"),
+        for key, title in (("prompt_system", "Инструкции для вопросов"),
+                           ("prompt_listen", phrase("Инструкции для {key}", key=k)),
                            ("prompt_analyze", "Когда добавлены материалы")):
             editors += [row("area", key, title, value=(S.get(key) or "").strip() or PROMPTS[key](), rows=8, mono=True,
                             save=True)]
@@ -269,13 +273,13 @@ class SettingsWindow(PageWindow):
         return [
             seg("answer_length", "Длина", [("short", "Коротко"), ("normal", "Обычно"), ("long", "Подробно")]),
             seg("answer_tone", "Тон", [("friendly", "Дружеский"), ("neutral", "Нейтральный"), ("formal", "Официальный")]),
-            select("answer_language", "Язык ответа", [("question", "Как в вопросе"), ("program", "Как язык программы"),
-                                                      ("uk", "Украинский"), ("en", "Английский"), ("ru", "Русский")]),
+            select("answer_language", "Язык ответа", [("question", "Как в вопросе"), ("program", "Как язык программы")]
+                   + OPTIONS),
             row("area", "answer_wishes", "Свои пожелания", rows=3,
                 placeholder="Например: сначала главная мысль, потом пример"),
             {"t": "sample", "len": S.answer_length, "tone": S.answer_tone},
             more("tone", "Дополнительно",
-                 select("listen_style", f"Подсказка по {k}", [("short", "Одна-две фразы"), ("detailed", "Подробнее")]),
+                 select("listen_style", phrase("Подсказка по {key}", key=k), [("short", "Одна-две фразы"), ("detailed", "Подробнее")]),
                  toggle("student_style", "Решения «как в тетради»", "Дано, найти, решение, ответ"),
                  toggle("math_render", "Формулы как в учебнике", "Дроби, корни, степени"),
                  head("Свои инструкции для ИИ", "Сейчас работают свои" if own else "Сейчас стандартные"),
@@ -322,7 +326,8 @@ class SettingsWindow(PageWindow):
                  seg("mic_stt_engine", "Чем распознавать команды", STT_ENGINES,
                      "С Groq каждая фраза с микрофона уходит в интернет, можно упереться в лимит запросов"),
                  select("whisper_model", "Модель для команд", local),
-                 select("language", "Язык команд", LANG_OPTS),
+                 select("language", "Язык команд", [("program", "Как язык программы")] + LANG_OPTS,
+                        "На нём же ждём команды: «стоп», «новая задача», «скопируй код»"),
                  select("mic_device", "Микрофон", mic_opts),
                  {"t": "meter", "id": "mic", "label": "Громкость сейчас"},
                  row("range", "mic_sensitivity", "Чувствительность", "Правее — слышит тише и дальше, но чаще "
@@ -333,7 +338,7 @@ class SettingsWindow(PageWindow):
                  slider("followup_seconds", "Дополнять без слова «Клод»", 0, 60, 1, "{} с", "Столько секунд после ответа"),
                  text("wake_words", "Слова-обращения", "Как распознавание слышит «Клод», через запятую"),
                  text("mic_hint", "Подсказки распознаванию", "Термины и имена через запятую")),
-            more("listen", f"Запись вопроса, {k}",
+            more("listen", phrase("Запись вопроса, {key}", key=k),
                  select("listen_device", "Откуда брать звук", out_opts),
                  *[{"t": "meter", "id": f"dev{i}", "label": n} for i, (n, _) in enumerate(levels)],
                  slider("listen_pre_seconds", "Секунд до нажатия", 0, 6, 0.5, "{} с", "Сколько звука до первого нажатия "
@@ -353,8 +358,8 @@ class SettingsWindow(PageWindow):
         if not hw:
             return "Смотрю, что за компьютер…"
         if hw.get("gpu"):
-            return (f"Видеокарта {hw['gpu']}, распознавание работает на ней" if stt.whisper_device() == "cuda" else
-                    f"Видеокарта {hw['gpu']} ещё не подготовлена, работает процессор")
+            return (phrase("Видеокарта {gpu}, распознавание работает на ней", gpu=hw['gpu']) if stt.whisper_device() == "cuda" else
+                    phrase("Видеокарта {gpu} ещё не подготовлена, работает процессор", gpu=hw['gpu']))
         return "Видеокарты NVIDIA нет, распознаёт процессор"
 
     def _in_use(self):
@@ -371,7 +376,7 @@ class SettingsWindow(PageWindow):
                             S.listen_whisper_model) == name
         d = self.downloading.get(name)
         card = {"t": "card", "id": "m_" + name, "title": "Whisper " + name, "tag": "Советуем" if name == best else "",
-                "on": chosen, "note": f"{meta['accuracy']} · {meta['speed']}", "btns": []}
+                "on": chosen, "note": join(" · ", [meta["accuracy"], meta["speed"]]), "btns": []}
         if d is not None:
             card.update(pct=d["pct"], note=d["text"] or "начинаю скачивание…")
         elif stt.model_cached(name):
@@ -379,7 +384,7 @@ class SettingsWindow(PageWindow):
             if name not in self._in_use():
                 card["btns"].insert(0, ["model_delete", "Удалить", "quiet", name])
         else:
-            card["note"] += " · " + stt.fmt_size(stt.model_size_bytes(name))
+            card["note"] = join(" · ", [card["note"], stt.fmt_size(stt.model_size_bytes(name))])
             card["btns"] = [["model_download", "Скачать", "pri" if name == best else "", name]]
         if name in self.msg:
             card["err"] = self.msg[name][0]
@@ -392,7 +397,7 @@ class SettingsWindow(PageWindow):
         try:
             stt.delete_model(name, self._in_use())
         except Exception as e:
-            self.say(name, f"Модель не удалилась: {e}")
+            self.say(name, phrase("Модель не удалилась: {err}", err=e))
 
     def do_model_download(self, name):
         if name in self.downloading:
@@ -417,8 +422,9 @@ class SettingsWindow(PageWindow):
             def done():
                 self.downloading.pop(name, None)
                 if err:
-                    self.msg[name] = (f"Не скачалась: {err}. Проверь интернет и место на диске, потом «Скачать» ещё "
-                                      "раз: продолжит с того же места.", "err")
+                    self.msg[name] = (phrase("Не скачалась: {err}. Проверь интернет и место на диске, потом "
+                                             "«Скачать» ещё раз: продолжит с того же места.",
+                                             err=err), "err")
                 self.refresh()
             self.later(done)
         threading.Thread(target=work, daemon=True, name=f"download-{name}").start()
@@ -441,9 +447,9 @@ class SettingsWindow(PageWindow):
         def work():
             try:
                 secs, _text = stt_groq.check()
-                ok, msg = True, f"Groq ответил за {secs:.1f} с.".replace(".", ",", 1)
+                ok, msg = True, phrase("Groq ответил за {n} с.", n=stt.comma(secs))
             except Exception as e:
-                ok, msg = False, f"Groq не ответил: {str(e)[:300]}"
+                ok, msg = False, phrase("Groq не ответил: {err}", err=str(e)[:300])
             self.later(lambda: self.say("groq", msg, "ok" if ok else "err"))
         threading.Thread(target=work, daemon=True, name="groq-check").start()
 
@@ -454,8 +460,10 @@ class SettingsWindow(PageWindow):
             self.cmp_on = {n for n in names if n in self._in_use() or (n == stt.GROQ and S.listen_stt_engine == "groq")}
         have = self.app.last_f7_audio is not None or os.path.isfile(LAST_F7_WAV)
         k = key_display(S.hotkey_listen)
-        out = [head("Сравнить модели", f"Последнюю запись {k} распознают выбранные модели, и видно, какая лучше" if have
-                    else f"Записей пока нет. Задай вопрос клавишей {k} и возвращайся сюда")]
+        out = [head("Сравнить модели", phrase("Последнюю запись {key} распознают выбранные модели, и видно, какая "
+                                              "лучше",
+                                              key=k) if have
+                    else phrase("Записей пока нет. Задай вопрос клавишей {key} и возвращайся сюда", key=k))]
         out += [{"t": "toggle", "key": "_cmp", "arg": n, "label": stt.GROQ_WHERE if n == stt.GROQ else n, "hint": "",
                  "value": n in self.cmp_on} for n in names]
         out += [btns(("compare", "Сравнить", "pri" if have else "off"))]
@@ -475,7 +483,7 @@ class SettingsWindow(PageWindow):
         self.cmp = {n: ("жду очереди…", "") for n in names}
 
         def report(name, txt, secs, err, _total):
-            res = ("ошибка", err) if err else (f"распознано за {secs:.1f} с".replace(".", ","), txt or "(пусто)")
+            res = ("ошибка", err) if err else (phrase("распознано за {n} с", n=stt.comma(secs)), txt or phrase("(пусто)"))
             self.later(lambda: (self.cmp.__setitem__(name, res), self.refresh()))
 
         def work():
@@ -509,12 +517,12 @@ class SettingsWindow(PageWindow):
                 *getattr(self, "_conn_" + (S.backend if S.backend in ("subscription", "api") else "provider"))(k),
                 more("shot", "Снимок экрана вместе с вопросом",
                      toggle("screen_question", "Снимок к голосовым и текстовым вопросам"),
-                     toggle("listen_screen", f"Снимок к вопросу по {k}", "Видно слайд, задание или код на экране"),
+                     toggle("listen_screen", phrase("Снимок к вопросу по {key}", key=k), "Видно слайд, задание или код на экране"),
                      select("monitor", "Какой монитор снимать", [("mouse", "Тот, где курсор"), ("primary", "Основной"),
                                                                  ("all", "Все сразу")]),
                      slider("max_image_side", "Размер снимка для вопросов", 800, 2560, 32, "{} пикс.",
                             "Больше — лучше виден мелкий текст, но ответ чуть медленнее"),
-                     slider("listen_image_side", f"Размер снимка для {k}", 640, 2048, 32, "{} пикс.")),
+                     slider("listen_image_side", phrase("Размер снимка для {key}", key=k), 640, 2048, 32, "{} пикс.")),
                 more("ai_fine", "Тонкая настройка",
                      text("claude_cmd", "Путь к Claude Code", "Пусто — найти самому"),
                      select("cli_image_mode", "Как передавать снимок", [("inline", "Картинкой в сообщении"),
@@ -522,7 +530,7 @@ class SettingsWindow(PageWindow):
                      slider("max_tokens", "Длина ответа по ключу", 512, 16000, 512, "{} токенов"),
                      slider("keep_last_images", "Снимков в памяти чата", 0, 6, 1),
                      slider("max_history_messages", "Сообщений в памяти чата", 6, 100, 2),
-                     slider("listen_max_turns", f"Ответов {k} до новой сессии", 5, 60, 1))]
+                     slider("listen_max_turns", phrase("Ответов {key} до новой сессии", key=k), 5, 60, 1))]
 
     def do_use_ai(self, cid):
         self.msg.pop("ai", None)
@@ -539,8 +547,8 @@ class SettingsWindow(PageWindow):
         return [head("Claude", "Claude Code найден" if ok else "Claude Code не найден. Открой «Проверить и починить»"),
                 select("cli_model", "Модель для вопросов", CLAUDE_MODELS),
                 select("cli_effort", "Сколько думать", EFFORTS),
-                select("listen_model", f"Модель для {k}", CLAUDE_MODELS),
-                select("listen_effort", f"Сколько думать для {k}", EFFORTS),
+                select("listen_model", phrase("Модель для {key}", key=k), CLAUDE_MODELS),
+                select("listen_effort", phrase("Сколько думать для {key}", key=k), EFFORTS),
                 btns(("login_check", "Проверить вход в Claude"), ("login", "Войти в Claude"),
                      ("wizard", "Проверить и починить")), self.said("ai")]
 
@@ -560,7 +568,7 @@ class SettingsWindow(PageWindow):
                 *([btns(("open", "Где взять ключ" if p.needs_key else "Сайт сервиса", "quiet", p.key_url))]
                   if p.key_url else []),
                 text("provider_model", "Модель для вопросов", value=S.provider_model or p.model, list=ids),
-                text("provider_listen_model", f"Модель для {k}", "Пусто — та же", list=ids),
+                text("provider_listen_model", phrase("Модель для {key}", key=k), "Пусто — та же", list=ids),
                 select("provider_vision", "Модель видит картинки", [("auto", "Как обычно у сервиса"), ("yes", "Да"),
                                                                     ("no", "Нет")]),
                 text("provider_base_url", "Адрес сервиса", "Обычно менять не нужно" if p.base_url else
@@ -588,9 +596,9 @@ class SettingsWindow(PageWindow):
         def work():
             try:
                 ids = providers.list_models(providers.current())
-                res = (f"Моделей: {len(ids)}. Выбери в поле «Модель».", "ok")
+                res = (phrase("Моделей: {n}. Выбери в поле «Модель».", n=len(ids)), "ok")
             except Exception as e:
-                ids, res = [], (f"Не получилось: {e}\n" + providers.explain(str(e)), "err")
+                ids, res = [], (join("\n", [phrase("Не получилось: {err}", err=e), providers.explain(str(e))]), "err")
             self.later(lambda: (setattr(self, "model_ids", ids), self.say("ai", *res)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -601,8 +609,7 @@ class SettingsWindow(PageWindow):
             cfg = providers.current()
             bad = providers.problem(cfg)
             ok, msg = (False, bad) if bad else providers.check(cfg)
-            res = f"Работает: «{msg[:40]}»" if ok else msg[:300] + ("\n" + providers.explain(msg) if providers.explain(msg)
-                                                                    else "")
+            res = phrase("Работает: «{text}»", text=msg[:40]) if ok else join("\n", [msg[:300], providers.explain(msg)])
             self.later(lambda: self.say("ai", res, "ok" if ok else "err"))
         threading.Thread(target=work, daemon=True).start()
 
@@ -618,7 +625,7 @@ class SettingsWindow(PageWindow):
         def work():
             ok, msg = check_login(cli)
             hint = "" if ok else explain_error(msg)
-            res = "Вход в порядке, Claude отвечает." if ok else f"Не работает: {msg[:300]}" + (f"\n{hint}" if hint else "")
+            res = "Вход в порядке, Claude отвечает." if ok else join("\n", [phrase("Не работает: {err}", err=msg[:300]), hint])
             self.later(lambda: self.say("ai", res, "ok" if ok else "err"))
         threading.Thread(target=work, daemon=True, name="login-check").start()
 
@@ -627,7 +634,6 @@ class SettingsWindow(PageWindow):
 
     # ------------------------------------------------------------ 4. вид
     def page_look(self):
-        from .i18n import LANGS
         a = self.app
         return [
             row("range", "alpha", "Непрозрачность фона", "Прозрачным становится только фон, текст остаётся чётким.",
@@ -635,10 +641,11 @@ class SettingsWindow(PageWindow):
             row("range", "text_px", "Размер текста", min=13, max=20, step=1, fmt="{}", wide=True,
                 preview="Так будет выглядеть ответ."),
             {"t": "toggle", "key": "_click_through", "label": "Клики сквозь окно", "value": a.click_through,
-             "hint": f"Мышка действует на программу под окном. На окне появляется пометка. Вернуть: {key_display(S.hotkey_click)}"},
+             "hint": phrase("Мышка действует на программу под окном. На окне появляется пометка. Вернуть: {key}",
+                            key=key_display(S.hotkey_click))},
             toggle("remember_geometry", "Помнить место и размер окна"),
             select("theme", "Цвета", list(THEME_NAMES.items())),
-            select("ui_language", "Язык программы", [("auto", "Как в Windows")] + list(LANGS.items()),
+            select("ui_language", "Язык программы", [("auto", "Как в системе")] + OPTIONS,
                    "Меняется после перезапуска"),
             btns(("restart", "Перезапустить программу"), ("reset_place", "Вернуть окно на место")),
             more("look", "Дополнительно",
@@ -704,7 +711,7 @@ class SettingsWindow(PageWindow):
         trial[{k: a for a, k in HK_ACTIONS}[skey]] = spec
         bad = [w for w in key_problems(trial) if "нельзя" in w or "дважды" in w]
         if not parse_spec(spec) or bad:
-            self.msg["keys"] = ("Не назначено.\n" + ("\n".join(bad) or "Такую клавишу нельзя."), "err")
+            self.msg["keys"] = (join("\n", ["Не назначено."] + (bad or ["Такую клавишу нельзя."])), "err")
             return
         S.update(**{skey: make_spec(*parse_spec(spec))})
 
@@ -715,7 +722,7 @@ class SettingsWindow(PageWindow):
                 btns(("mat_files", "Прикрепить файлы", "pri"), ("mat_paste", "Текст из буфера"),
                      *([("mat_clear", "Убрать все", "danger")] if items else [])),
                 *([{"t": "card", "title": it["title"], "raw": True,
-                    "note": f"{it['chars']:,} знаков".replace(",", " "),
+                    "note": phrase("{n} знаков", n=thousands(it["chars"])),
                     "btns": [["mat_view", "Посмотреть", "", it["id"]], ["mat_remove", "Убрать", "", it["id"]]]}
                    for it in items] or [note("Материалов пока нет. Файл можно просто перетащить в главное окно.")]),
                 more("mats", "Дополнительно",
@@ -742,11 +749,11 @@ class SettingsWindow(PageWindow):
 
     # ------------------------------------------------------------ 7. система
     def page_system(self):
-        level, status = self.app.guard.status()
+        level, _ = self.app.guard.status()
         return [
             toggle("protect", "Невидимость для показа и записи экрана",
                    "Собеседники в Zoom, Teams, Discord и Meet окон программы не видят"),
-            note(status, "shield", {"ok": "ok", "partial": "warn"}.get(level, "err")),
+            note(self.app.guard.status_line(), "shield", {"ok": "ok", "partial": "warn"}.get(level, "err")),
             btns(("check_hidden", "Проверить невидимость")),
             {"t": "toggle", "key": "_autostart", "label": "Запускать вместе с Windows", "hint": "",
              "value": autostart_enabled()}, self.said("autostart"),
@@ -769,7 +776,7 @@ class SettingsWindow(PageWindow):
     def do_clear_history(self):
         from . import history
         history.clear()
-        self.send("toast", {"text": "Чаты удалены", "icon": "trash"})
+        self.send("toast", {"text": phrase("Чаты удалены"), "icon": "trash"})
 
     def do_log(self):
         winsys.open_path(LOG_PATH)
@@ -781,7 +788,7 @@ class SettingsWindow(PageWindow):
         self.app.open_welcome()
 
     def do_diag_copy(self):
-        self.app._copy_text(self.diag_text, "диагностика")
+        self.app._copy_text(i18n.tr(self.diag_text), "диагностика")
 
     def do_diag(self):
         self._diag()
@@ -792,31 +799,37 @@ class SettingsWindow(PageWindow):
         def work():
             lines = []
             cli = find_claude()
-            lines.append(f"Claude Code: {cli or 'не найден'}")
+            lines.append(phrase("Claude Code: {path}", path=cli or phrase("не найден")))
             if cli:
-                lines.append(f"  версия: {claude_version(cli)}")
-            lines.append(f"Отвечает: {app._mode_name()}")
+                lines.append(phrase("версия: {version}", version=claude_version(cli)))
+            lines.append(phrase("Отвечает: {name}", name=phrase(app._mode_name())))
             hw = stt.hardware_info(refresh=True)
-            lines.append(f"Видеокарта: {hw['gpu'] or 'NVIDIA нет'}" + (f", {hw['vram_mb']} МБ" if hw["gpu"] else ""))
-            gpu = "пройдена" if os.path.isfile(stt.GPU_OK) else "не пройдена" if os.path.isfile(stt.GPU_FAIL) else "не делалась"
-            where = "видеокарта" if stt.whisper_device() == "cuda" else "процессор"
-            lines.append(f"Распознаёт: {where} (ctranslate2 {stt.ctranslate2_version()}, проверка видеокарты {gpu})")
-            lines.append(f"Процессор: {hw['cores']} потоков, память {hw['ram_gb']} ГБ")
+            lines.append(phrase("Видеокарта: {gpu}, {n} МБ", gpu=hw["gpu"], n=hw["vram_mb"]) if hw["gpu"] else
+                         "Видеокарты NVIDIA нет")
+            gpu = phrase("пройдена" if os.path.isfile(stt.GPU_OK) else "не пройдена" if os.path.isfile(stt.GPU_FAIL) else
+                         "не делалась")
+            where = phrase("видеокарта" if stt.whisper_device() == "cuda" else "процессор")
+            lines.append(phrase("Распознаёт: {where} (ctranslate2 {version}, проверка видеокарты {gpu})",
+                                where=where, version=stt.ctranslate2_version(), gpu=gpu))
+            lines.append(phrase("Процессор: {n} потоков, память {gb} ГБ", n=hw['cores'], gb=hw['ram_gb']))
             mic = S.groq_stt_model if S.mic_stt_engine == stt.GROQ else app.models.mic_name
-            lines.append(f"Модель команд: {mic or '—'} ({app.transcriber.where if app.transcriber else ''})")
+            lines.append(phrase("Модель команд: {name} ({where})",
+                                name=mic or '—', where=app.transcriber.where if app.transcriber else ''))
             if app.listen_tr:
                 f7 = S.groq_stt_model if S.listen_stt_engine == stt.GROQ else app.listen_tr.model_name
-                lines.append(f"Модель {key_display(S.hotkey_listen)}: {f7 or '—'} ({app.listen_tr.where})")
-            cached = [f"{n} ({stt.fmt_size(stt.model_disk_size(n))})" for n in stt.MODEL_NAMES if stt.model_cached(n)]
-            lines.append("Скачанные модели: " + (", ".join(cached) or "нет"))
-            lines.append(f"Микрофон: {app.listener.device_name if app.listener else '—'}")
+                lines.append(phrase("Модель {key}: {name} ({where})",
+                                    key=key_display(S.hotkey_listen), name=f7 or '—', where=app.listen_tr.where))
+            cached = [phrase("{name} ({size})", name=n, size=stt.fmt_size(stt.model_disk_size(n))) for n in stt.MODEL_NAMES if stt.model_cached(n)]
+            lines.append(phrase("Скачанные модели: {names}", names=join(", ", cached) if cached else phrase("нет")))
+            lines.append(phrase("Микрофон: {name}", name=app.listener.device_name if app.listener else '—'))
             sa = app.sysaudio
             if sa:
-                lines.append(f"Звук компьютера: {sa.state}" + (f", {sa.error}" if sa.error else "") +
-                             f", устройств: {len(sa.devices)}")
-            lines.append(f"Невидимость: {app.guard.status()[1]} (Windows сборка {winsys.windows_build()})")
-            lines.append(f"Клавиши: режим {app.hk.mode or 'нет'}")
-            txt = "\n".join(lines)
+                lines.append(join(", ", [phrase("Звук компьютера: {state}", state=sa.state), sa.error,
+                                         phrase("устройств: {n}", n=len(sa.devices))]))
+            lines.append(phrase("Невидимость: {status} (Windows сборка {build})",
+                                status=app.guard.status_line(), build=winsys.windows_build()))
+            lines.append(phrase("Клавиши: режим {mode}", mode=app.hk.mode or phrase("нет")))
+            txt = join("\n", lines)
             self.later(lambda: (setattr(self, "diag_text", txt), self.refresh()))
         threading.Thread(target=work, daemon=True, name="diag").start()
 

@@ -116,8 +116,14 @@ the mouse acts on the program underneath.
 ## Languages
 
 The program speaks English, Ukrainian and Russian: windows, tooltips, messages and Claude's answers. By default it follows
-the Windows language; to change it, go to Settings → “Appearance” → “Program language” (applies after a restart). The main
-voice commands work in all three languages.
+the system language; to change it, go to Settings → “Appearance” → “Program language” (applies after a restart).
+
+Voice commands (“Claude, stop”, “new task”, “copy the code”…) are expected in the program language. To choose another one:
+Settings → “Speech recognition” → “Voice commands and microphone” → “Command language”; “Detect automatically” accepts all
+languages at once.
+
+To add a language, put one more file into `app/locales`: copy `en.json`, name it with the language code (`pl.json`) and
+translate it. The code does not need to change.
 
 ## Typed questions, a part of the screen, chats
 

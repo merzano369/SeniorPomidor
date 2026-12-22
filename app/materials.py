@@ -11,6 +11,7 @@ from collections import Counter
 
 from .config import S, MATERIALS_DIR
 from .textfmt import plural
+from .phrase import phrase
 
 TEXT_EXT = {".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".tex", ".log", ".ini",
             ".py", ".js", ".ts", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".go", ".rs", ".kt", ".swift", ".php",
@@ -91,26 +92,27 @@ def extract_material(path, cli):
     from .claude import claude_read_file
     ext = os.path.splitext(path)[1].lower()
     if ext in OLD_OFFICE:
-        raise ValueError(f"формат {ext} не читается — сохрани файл как {OLD_OFFICE[ext]} или PDF")
+        raise ValueError(phrase("формат {ext} не читается — сохрани файл как {other} или PDF",
+                                ext=ext, other=OLD_OFFICE[ext]))
     if ext == ".docx":
         return _docx_text(path), "Word"
     if ext == ".pptx":
         text = _pptx_text(path)
         n = text.count("[Слайд ")
-        return text, f"PowerPoint, {n} {plural(n, 'слайд', 'слайда', 'слайдов')}"
+        return text, phrase("PowerPoint, {n} {slides}", n=n, slides=phrase(plural(n, "слайд", "слайда", "слайдов")))
     if ext == ".pdf":
         text, pages = _pdf_text(path)
         if len(re.sub(r"\s+|\[Стр\. \d+\]", "", text)) >= 40 * max(1, pages):
-            return text, f"PDF, {pages} стр."
+            return text, phrase("PDF, {n} стр.", n=pages)
         if not cli:
-            raise ValueError("PDF без текстового слоя (скан) — такой может прочитать только Claude Code")
-        return claude_read_file(cli, path), f"PDF-скан, {pages} стр., прочитал Claude"
+            raise ValueError(phrase("PDF без текстового слоя (скан) — такой может прочитать только Claude Code"))
+        return claude_read_file(cli, path), phrase("PDF-скан, {n} стр., прочитал Claude", n=pages)
     if ext in TEXT_EXT or (ext not in IMAGE_EXT and _looks_textual(path)):
         with open(path, "rb") as f:
-            return _decode_text(f.read()), "текст"
+            return _decode_text(f.read()), phrase("текст")
     if cli:
-        return claude_read_file(cli, path), ("картинка, прочитал Claude" if ext in IMAGE_EXT else "прочитал Claude")
-    raise ValueError("этот формат не поддерживается")
+        return claude_read_file(cli, path), phrase("картинка, прочитал Claude" if ext in IMAGE_EXT else "прочитал Claude")
+    raise ValueError(phrase("этот формат не поддерживается"))
 
 
 _STOP_WORDS = set("""

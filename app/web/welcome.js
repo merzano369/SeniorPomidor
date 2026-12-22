@@ -14,7 +14,7 @@ const SAY = {
 const cap = (k, on) => `<button class="cap notr" data-k="${k}" aria-pressed="${on}">${esc(st.keys[k])}</button>`;
 function draw() {
   const s = st.step;
-  $("num").textContent = `Шаг ${s} из 3`;
+  $("num").textContent = tr("Шаг {n} из {total}", { n: s, total: 3 });
   [$("title").textContent, $("text").textContent] = COPY[s];
   $("stage").innerHTML = s === 1
     ? '<div class="two"><div><h2>Спросить</h2><p>Пишешь вопрос или говоришь «Клод, …». Помощник видит экран и отвечает, как в обычном чате.</p><p>Можно обвести часть экрана или приложить файл.</p></div><div><h2>Слушать</h2><p>Помощник слушает звук компьютера: лекцию, видео или созвон.</p><p>Отметь начало и конец вопроса, и он ответит коротко и простыми словами.</p></div></div>'

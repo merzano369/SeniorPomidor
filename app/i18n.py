@@ -1,116 +1,63 @@
 # -*- coding: utf-8 -*-
-"""Языки программы: русский (исходный), украинский, английский.
+"""Перевод интерфейса. Сами языки — app/languages.py и app/locales, фразы со значениями — app/phrase.py.
 
-Как устроено: тексты в коде остаются русскими, а переводятся НА ВЫХОДЕ — перед тем как попасть на экран:
-  * окна Tk (настройки, мастер, сообщения) — через перехват опций text/title/message (install_tk);
-  * главное окно — словарь уходит в окно, app.js переводит текст на странице (кроме вопросов и ответов);
-  * логика (голосовые команды, сравнения строк) не трогается — сломать её переводом нельзя.
-Словари — app/locales/<язык>.json: {"русский текст": "перевод"}. «{}» в тексте — подставляемое значение
-(«Ключ сохранён {}»). Новые тексты собирает tools/i18n_extract.py, проверка полноты — тест test_i18n."""
+Тексты в коде русские и переводятся НА ВЫХОДЕ, в одном месте для каждого вида окон:
+  * окна на движке Edge: фразы переводит PageWindow.send (translate), постоянные надписи — страница по словарю (base.js);
+  * окна Tk: перехват опций text/title/message (install_tk).
+Логика (сравнения строк, журнал) всегда видит русский текст — сломать её переводом нельзя.
+Новые тексты собирает tools/i18n_extract.py, полноту проверяет тест test_i18n."""
 
-import json
-import os
-import re
+from .config import S
+from .languages import LANGUAGES, SOURCE, system_language
+from .phrase import Phrase
 
-from .config import S, HERE
-
-LANGS = {"ru": "Русский", "uk": "Українська", "en": "English"}
-LOCALE_DIR = os.path.join(HERE, "app", "locales")
-CYR = re.compile("[А-Яа-яЁёІіЇїЄєҐґ]")
-_PREFIX = re.compile(r"^([^\wА-Яа-яЁёІіЇїЄєҐґ«(\"']*)(.*?)([\s.:!?…,;]*)$", re.S)
-
-_state = {"lang": None, "exact": {}, "tpl": [], "cache": {}}
-
-
-def detect():
-    """Язык Windows: украинский / русский / иначе английский."""
-    try:
-        import ctypes
-        primary = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF
-        return {0x22: "uk", 0x19: "ru"}.get(primary, "en")
-    except Exception:
-        return "ru"
+_state = {"lang": None, "texts": {}}
 
 
 def lang():
-    want = getattr(S, "ui_language", "auto") or "auto"
-    return want if want in LANGS else detect()
+    """Язык программы: выбранный в настройках или язык системы."""
+    return S.ui_language if S.ui_language in LANGUAGES else system_language()
 
 
-def catalog(code):
-    """{русский: перевод} для языка (пусто для русского и если файла нет)."""
-    if code == "ru":
-        return {}
-    try:
-        with open(os.path.join(LOCALE_DIR, code + ".json"), encoding="utf-8") as f:
-            return {k: v for k, v in json.load(f).items() if v}
-    except (OSError, ValueError):
-        return {}
-
-
-def _template_re(src):
-    parts = [re.escape(p) for p in src.split("{}")]
-    return re.compile("^" + "(.+?)".join(parts) + "$", re.S)
+def command_language():
+    """Язык голосовых команд; None — любой («Определять автоматически»)."""
+    return lang() if S.language == "program" else S.language if S.language in LANGUAGES else None
 
 
 def load(code=None):
     code = code or lang()
-    cat = catalog(code)
-    _state.update(lang=code, exact={}, tpl=[], cache={})
-    for src, dst in cat.items():
-        if "{}" in src:
-            _state["tpl"].append((_template_re(src), dst, src.count("{}")))
-        else:
-            _state["exact"][src] = dst
-    _state["tpl"].sort(key=lambda t: -len(t[0].pattern))   # сначала самые длинные (точные) шаблоны
-    return cat
-
-
-def _one(text):
-    ex = _state["exact"]
-    if text in ex:
-        return ex[text]
-    for rx, dst, n in _state["tpl"]:
-        m = rx.match(text)
-        if m:
-            vals = [ex.get(g, g) for g in m.groups()]
-            out = dst
-            for v in vals:
-                out = out.replace("{}", v, 1)
-            return out
-    return None
+    _state.update(lang=code, texts={k: v for k, v in LANGUAGES[code]["texts"].items() if v})
 
 
 def tr(text):
-    """Перевести показываемый текст (если перевода нет — вернуть как есть)."""
-    if not isinstance(text, str) or not text:
+    """Перевести показываемый текст (перевода нет — вернуть как есть)."""
+    if not isinstance(text, str):
         return text
     if _state["lang"] is None:
         load()
-    if _state["lang"] == "ru" or not CYR.search(text):
-        return text
-    cache = _state["cache"]
-    if text in cache:
-        return cache[text]
-    out = _one(text)
-    if out is None:
-        m = _PREFIX.match(text)        # «⚠ Текст.» — значок и знаки по краям отдельно
-        if m and m.group(2) and (m.group(1) or m.group(3)):
-            core = _one(m.group(2))
-            if core is not None:
-                out = m.group(1) + core + m.group(3)
-    if out is None and "\n" in text:   # несколько строк — по строкам
-        out = "\n".join(tr(line) for line in text.split("\n"))
-    if out is None and " · " in text:
-        out = " · ".join(tr(part) for part in text.split(" · "))
-    if out is None:
-        out = text
-    if len(cache) < 20000:
-        cache[text] = out
-    return out
+    texts = _state["texts"]
+    if not isinstance(text, Phrase):
+        core = text.strip()             # отступы вокруг текста в словарь не попадают
+        return text.replace(core, texts[core], 1) if core in texts else text
+    src = texts.get(text.src, text.src)
+    return src.format(**{k: tr(v) if isinstance(v, Phrase) else v for k, v in text.vals.items()}) if text.vals else src
 
 
-_ = tr
+def translate(data):
+    """Данные для страницы: переводятся только фразы, обычные строки (вопросы, ответы, имена файлов) не трогаются."""
+    if isinstance(data, Phrase):
+        return tr(data)
+    if isinstance(data, dict):
+        return {k: translate(v) for k, v in data.items()}
+    if isinstance(data, (list, tuple)):
+        return [translate(v) for v in data]
+    return data
+
+
+def page_payload():
+    """Язык и словарь постоянных надписей для страницы (setI18n в base.js)."""
+    code = lang()
+    return {"lang": code, "source": SOURCE, "dict": LANGUAGES[code]["texts"]}
 
 
 def install_tk():

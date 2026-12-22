@@ -66,6 +66,11 @@ def plural(n, one, few, many):
     return one if n % 10 == 1 else few if 2 <= n % 10 <= 4 else many
 
 
+def thousands(n):
+    """12345 → «12 345»."""
+    return f"{n:,}".replace(",", " ")
+
+
 # ---------------------------------------------------------------- Markdown
 
 MATH = "\x00math"   # маркер формулы в списке сегментов: (MATH, (tex, display))

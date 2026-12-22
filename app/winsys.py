@@ -13,6 +13,8 @@ import sys
 import threading
 import time
 
+from .phrase import join, phrase
+
 IS_WIN = sys.platform == "win32"
 
 WDA_NONE = 0x00
@@ -318,27 +320,32 @@ class CaptureGuard:
         states = self.window_states()
         return bool(states) and all(a == WDA_EXCLUDEFROMCAPTURE for _, a in states)
 
+    def status_line(self):
+        """Состояние со значком — для журнала и настроек."""
+        level, text = self.status()
+        return join(" ", ["🛡" if level == "ok" else "⚠", text])
+
     def status(self, widget=None):
         """→ (уровень, текст для окна): уровень "ok" / "partial" / "off" / "fail"."""
         if not IS_WIN:
-            return "fail", "⚠ Не скрыт: невидимость на демонстрации есть только в Windows"
+            return "fail", "Не скрыт: невидимость на демонстрации есть только в Windows"
         if not self.enabled:
-            return "off", "⚠ Не скрыт: невидимость выключена в настройках"
+            return "off", "Не скрыт: невидимость выключена в настройках"
         states = self.window_states()   # только видимые окна: у спрятанного/свёрнутого окна Windows может не ответить
         if widget is not None:
             h = tk_hwnd(widget)
             if h and user32.IsWindowVisible(h) and not user32.IsIconic(h) and h not in [s[0] for s in states]:
                 states = [(h, get_affinity(h))] + states
         if not states:  # окон на экране нет — значит, и показывать нечего; защита включена для будущих окон
-            return ("ok", "🛡 Скрыт от демонстрации экрана") if self.mode == WDA_EXCLUDEFROMCAPTURE else \
-                ("partial", "⚠ Скрыт не полностью: эта Windows старая — на демонстрации вместо окна будет "
+            return ("ok", "Скрыт от демонстрации экрана") if self.mode == WDA_EXCLUDEFROMCAPTURE else \
+                ("partial", "Скрыт не полностью: эта Windows старая — на демонстрации вместо окна будет "
                             "чёрный прямоугольник. Полная невидимость — с Windows 10 версии 2004.")
         if all(a == WDA_EXCLUDEFROMCAPTURE for _, a in states):
-            return "ok", "🛡 Скрыт от демонстрации экрана"
+            return "ok", "Скрыт от демонстрации экрана"
         if states and all(a in (WDA_MONITOR, WDA_EXCLUDEFROMCAPTURE) for _, a in states):
-            return "partial", ("⚠ Скрыт не полностью: эта Windows старая — на демонстрации вместо окна будет "
+            return "partial", ("Скрыт не полностью: эта Windows старая — на демонстрации вместо окна будет "
                                "чёрный прямоугольник. Полная невидимость — с Windows 10 версии 2004.")
-        return "fail", "⚠ Не скрыт: Windows не дала включить защиту окна"
+        return "fail", "Не скрыт: Windows не дала включить защиту окна"
 
 
 def grab_monitor_of(hwnd):
@@ -506,7 +513,7 @@ def make_shortcut(lnk, target, args="", workdir="", icon="", desc=""):
               + f"$s.Description = {_ps_quote(desc)}; $s.Save(); 'ok'")
     code, out = run_powershell(script)
     if code != 0 or not os.path.isfile(lnk):
-        raise RuntimeError(out.strip()[-300:] or f"код {code}")
+        raise RuntimeError(out.strip()[-300:] or phrase("код {code}", code=code))
     return lnk
 
 

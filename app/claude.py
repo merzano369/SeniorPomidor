@@ -17,6 +17,7 @@ from collections import deque
 
 from .config import S, WORKDIR, MATERIALS_DIR
 from .winsys import IS_WIN, NO_WINDOW
+from .phrase import phrase
 
 _KEEP_CLAUDE_VARS = {"CLAUDE_CODE_GIT_BASH_PATH", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
                      "CLAUDE_CODE_OAUTH_TOKEN"}  # вход по токену подписки (claude setup-token) — оставляем
@@ -82,7 +83,7 @@ def claude_version(cli, timeout=30):
                            timeout=timeout, env=clean_env(), **NO_WINDOW)
         return (r.stdout or r.stderr).strip().splitlines()[0] if (r.stdout or r.stderr).strip() else ""
     except Exception as e:
-        return f"ошибка: {e}"
+        return phrase("ошибка: {err}", err=e)
 
 
 LOGIN_HINT = ("Вход в Claude устарел — так бывает раз в несколько недель. Нажми «Войти в Claude» ниже: откроется "
@@ -136,7 +137,7 @@ def check_login(cli, timeout=120):
     except subprocess.TimeoutExpired:
         return False, "Claude Code не ответил за 2 минуты (нет интернета или он ждёт входа)."
     except Exception as e:
-        return False, f"не удалось запустить Claude Code: {e}"
+        return False, phrase("не удалось запустить Claude Code: {err}", err=e)
     data = {}
     for line in reversed((r.stdout or "").strip().splitlines()):
         if line.startswith("{"):
@@ -148,7 +149,7 @@ def check_login(cli, timeout=120):
     if data and not data.get("is_error") and (data.get("result") or "").strip():
         return True, data["result"].strip()
     msg = (data.get("result") or "").strip() or (r.stderr or r.stdout or "").strip()[-500:] \
-        or f"Claude Code завершился с кодом {r.returncode}"
+        or phrase("Claude Code завершился с кодом {code}", code=r.returncode)
     return False, msg
 
 
@@ -200,7 +201,7 @@ class ClaudeSession:
             self.proc.stdin.flush()
         except Exception as e:
             self.rid = None
-            self.ui_q.put(("error", rid, f"Claude Code не принял сообщение: {e}"))
+            self.ui_q.put(("error", rid, phrase("Claude Code не принял сообщение: {err}", err=e)))
             self.restart()
 
     def _reader(self, proc, err):
@@ -238,7 +239,7 @@ class ClaudeSession:
                     threading.Thread(target=self.restart, daemon=True).start()
         if proc is self.proc and self.rid is not None:
             tail = "".join(err).strip()[-600:]
-            q.put(("error", self.rid, "Claude Code закрылся. " + tail))
+            q.put(("error", self.rid, phrase("Claude Code закрылся. {err}", err=tail)))
             self.rid = None
 
     def restart(self):
@@ -279,7 +280,7 @@ def cli_ask(ui_q, cli, rid, content, session_id, gen, cancel, set_proc):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8", errors="replace", bufsize=1, **NO_WINDOW)
     except Exception as e:
-        ui_q.put(("error", rid, f"не удалось запустить Claude Code: {e}"))
+        ui_q.put(("error", rid, phrase("не удалось запустить Claude Code: {err}", err=e)))
         return
     set_proc(proc)
     err_lines = []
@@ -290,7 +291,7 @@ def cli_ask(ui_q, cli, rid, content, session_id, gen, cancel, set_proc):
         proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
         proc.stdin.close()
     except Exception as e:
-        ui_q.put(("error", rid, f"Claude Code не принял сообщение: {e}"))
+        ui_q.put(("error", rid, phrase("Claude Code не принял сообщение: {err}", err=e)))
         return
 
     streamed = got_text = False
@@ -339,7 +340,7 @@ def cli_ask(ui_q, cli, rid, content, session_id, gen, cancel, set_proc):
     proc.wait()
     if error is None and proc.returncode and not got_text:
         tail = "".join(err_lines[-15:]).strip()
-        error = tail or f"Claude Code завершился с кодом {proc.returncode}"
+        error = tail or phrase("Claude Code завершился с кодом {code}", code=proc.returncode)
     if error:
         ui_q.put(("error", rid, error))
     else:

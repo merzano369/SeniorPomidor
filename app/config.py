@@ -9,6 +9,9 @@ import json
 import os
 import threading
 
+from .languages import CODES
+from .phrase import phrase
+
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")  # предупреждения HuggingFace не нужны
 os.environ.setdefault("HF_HUB_VERBOSITY", "error")
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")  # обычная загрузка — её прогресс видно по размеру файла
@@ -60,8 +63,8 @@ DEFAULTS = {
     "mic_stt_engine": "local",        # "local" — на компьютере; "groq" — в облаке Groq (каждая фраза — запрос)
     "whisper_model": "small",         # tiny / base / small / medium / large-v3-turbo / large-v3
     "whisper_device": "auto",         # "auto" — видеокарта NVIDIA, если прошла проверку; "cpu" — процессор
-    "language": "ru",                 # язык команд: ru / uk / en / auto
-    "ui_language": "auto",            # язык программы: auto (как в Windows) / ru / uk / en
+    "language": "program",            # язык команд: program (как язык программы) / auto (любой) / код языка
+    "ui_language": "auto",            # язык программы: auto (как в системе) / код языка (app/locales)
     "mic_hint": "",                   # подсказки распознаванию команд: термины через запятую
     "wake_words": ["клод", "клодик", "кладик", "клодя", "клоди", "клоуд", "клауд", "клот", "глод",
                    "claude", "cloud", "clod"],
@@ -134,7 +137,6 @@ DEFAULTS = {
     "tray": False,                    # значок в трее (его видно на демонстрации — поэтому выключен)
 }
 
-LANG_NAMES = {"auto": "определять самому", "ru": "русский", "uk": "украинский", "en": "английский"}
 
 
 class Settings:
@@ -178,7 +180,9 @@ class Settings:
                 if not isinstance(data, dict):
                     raise ValueError("не словарь")
             except (OSError, ValueError) as e:
-                object.__setattr__(self, "load_error", f"файл настроек повреждён ({e}) — взяты значения по умолчанию")
+                object.__setattr__(self, "load_error", phrase("файл настроек повреждён ({err}) — взяты значения по "
+                                                              "умолчанию",
+                                                              err=e))
                 try:
                     os.replace(self._path, self._path + ".bad")
                 except OSError:
@@ -253,11 +257,11 @@ CHOICES = {
     "mic_stt_engine": ("local", "groq"), "listen_stt_engine": ("local", "groq"),
     "groq_stt_model": ("whisper-large-v3-turbo", "whisper-large-v3"),
     "answer_length": ("short", "normal", "long"), "answer_tone": ("friendly", "neutral", "formal"),
-    "answer_language": ("program", "question", "uk", "en", "ru"), "listen_source": ("system", "mic"),
+    "answer_language": ("program", "question", *CODES), "listen_source": ("system", "mic"),
     "cli_image_mode": ("inline", "file"), "whisper_device": ("auto", "cpu", "cuda"),
-    "listen_style": ("short", "detailed"), "language": ("auto", "ru", "uk", "en"),
-    "ui_language": ("auto", "ru", "uk", "en"),
-    "listen_language": ("auto", "ru", "uk", "en"), "math_fontset": ("cm", "stix", "dejavusans", "dejavuserif"),
+    "listen_style": ("short", "detailed"), "language": ("program", "auto", *CODES),
+    "ui_language": ("auto", *CODES),
+    "listen_language": ("auto", *CODES), "math_fontset": ("cm", "stix", "dejavusans", "dejavuserif"),
     "cli_effort": ("", "low", "medium", "high", "xhigh", "max"),
     "listen_effort": ("", "low", "medium", "high", "xhigh", "max"),
 }

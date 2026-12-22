@@ -12,6 +12,7 @@
 import json
 import os
 import queue
+import re
 import shutil
 import sys
 import tempfile
@@ -726,24 +727,36 @@ def test_models_catalog():
 
 @test
 def test_i18n():
-    """Переводы: все показываемые тексты есть на украинском и английском, «{}» на месте; перевод на выходе работает."""
+    """Переводы: у каждого языка есть все тексты с теми же именами значений; фразы переводятся точно, чужой текст — нет."""
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     import i18n_extract
     from app import i18n
-    strings = i18n_extract.collect()
-    for code in ("uk", "en"):
-        cat = i18n.catalog(code)
-        missing = [x for x in strings if not cat.get(x)]
+    from app.languages import LANGUAGES, SOURCE
+    from app.phrase import Phrase, join, phrase
+    strings = i18n_extract.collect()        # остановится, если где-то текст склеен со значением мимо phrase()/tr()
+    names = lambda t: sorted(set(re.findall(r"\{\w*\}", t)))
+    for code in set(LANGUAGES) - {SOURCE}:
+        texts = LANGUAGES[code]["texts"]
+        missing = [x for x in strings if not texts.get(x)]
         assert not missing, (code, missing[:5])
-        bad = [k for k, v in cat.items() if k.count("{}") != v.count("{}")]
+        extra = set(texts) - set(strings)
+        assert not extra, (code, "лишние тексты", sorted(extra)[:5])
+        bad = [k for k, v in texts.items() if names(k) != names(v)]
         assert not bad, (code, bad[:5])
+    said = phrase("Подключение к ИИ: {name}", name="Claude · sonnet")
+    assert said == "Подключение к ИИ: Claude · sonnet" and "ИИ" in said      # для логики — обычная русская строка
+    assert phrase("Не получилось: {err}", err=RuntimeError(phrase("нет ключа Groq"))).vals["err"].src == "нет ключа Groq"
+    assert isinstance(str(RuntimeError(said)), Phrase) and isinstance(said.strip()[:300], Phrase)
     try:
         i18n.load("en")
         assert i18n.tr("Сохранить") == "Save"
-        assert i18n.tr("Жду «Клод, …» или F7") == "Waiting for “Claude, …” or F7"        # шаблон с подстановкой
-        assert i18n.tr("560 пикс.") == "560 px"
-        assert i18n.tr("голосом · 14:02 · со скриншотом") == "by voice · 14:02 · with a screenshot"
-        assert i18n.tr("Какой-то текст пользователя") == "Какой-то текст пользователя"   # чего нет — как есть
+        assert i18n.tr(said) == "AI connection: Claude · sonnet"
+        assert i18n.tr(phrase("Жду «Клод, …» или {key}", key="F7")) == "Waiting for “Claude, …” or F7"
+        assert i18n.tr(join(" · ", ["small", "", phrase("видеокарта")])) == "small · graphics card"
+        # значения не переводятся, даже если совпали с текстом программы; фигурные скобки в них не мешают
+        assert i18n.tr(phrase("Убрано: {title}", title="Настройки {x}")) == "Removed: Настройки {x}"
+        got = i18n.translate({"a": [said, "Сохранить"], "n": 1})
+        assert got == {"a": ["AI connection: Claude · sonnet", "Сохранить"], "n": 1}, got
         i18n.load("uk")
         assert i18n.tr("Настройки") == "Налаштування"
         if UI:
@@ -753,11 +766,73 @@ def test_i18n():
             r.withdraw()
             lbl = tk.Label(r, text="Закрыть")
             assert lbl.cget("text") == "Закрити"
-            lbl.config(text="Сохранить")
-            assert lbl.cget("text") == "Зберегти"
+            lbl.config(text=phrase("Шаг {n} из {total}", n=1, total=7))
+            assert lbl.cget("text") == "Крок 1 з 7", lbl.cget("text")
             r.destroy()
     finally:
         i18n.load("ru")
+
+
+@test
+def test_languages():
+    """Новый язык — это только новый файл; язык системы узнаётся на Windows, macOS и Linux."""
+    from app import i18n, languages
+    from app.config import CHOICES
+    folder = os.path.join(TMP, "locales")
+    shutil.copytree(languages.LOCALE_DIR, folder)
+    with open(os.path.join(folder, "pl.json"), "w", encoding="utf-8") as f:
+        json.dump({"name": "Polski", "ai_name": "Polish"}, f)
+    with open(os.path.join(folder, "xx.json"), "w", encoding="utf-8") as f:
+        f.write("{испорчен")
+    found = languages.read_all(folder)
+    assert list(found) == ["uk", "en", "ru", "pl"] and found["pl"]["commands"] == {}, list(found)
+    assert all(set(languages.CODES) <= set(CHOICES[k]) for k in ("ui_language", "language", "listen_language", "answer_language"))
+    assert languages.pick(["uk_UA.UTF-8"]) == "uk" and languages.pick(["pl-PL", "ru-RU"]) == "ru"
+    assert languages.pick(["C.UTF-8", ""]) == "en" and languages.system_language() in languages.CODES
+    real_env, real_platform = dict(os.environ), sys.platform
+    try:
+        sys.platform = "linux"
+        os.environ.update(LANGUAGE="", LC_ALL="", LC_MESSAGES="", LANG="uk_UA.UTF-8")
+        assert languages.system_language() == "uk"
+    finally:
+        sys.platform = real_platform
+        os.environ.clear()
+        os.environ.update(real_env)
+    S.update(ui_language="uk")
+    assert i18n.command_language() == "uk"                  # по умолчанию — как язык программы
+    S.update(language="en")
+    assert i18n.command_language() == "en"
+    S.update(language="auto")
+    assert i18n.command_language() is None
+    S.reset("language", "ui_language")
+
+
+@test
+def test_commands():
+    """Голосовые команды на каждом языке; примеры из справки работают на том языке, на котором показаны."""
+    from app.commands import GROUPS, parse
+    from app.languages import LANGUAGES
+    from app.textfmt import split_wake
+    for code, d in LANGUAGES.items():
+        assert set(d["commands"]) == set(GROUPS) and all(d["commands"].values()), code
+    help_lines = {"«Клод, новая задача, …»": "new_chat", "«Клод, без экрана, …»": "no_screen", "«Клод, стоп»": "cancel",
+                  "«Клод, скопируй код» / «скопируй»": "copy_code", "«Клод, скрой» / «покажи»": "hide",
+                  "«Клод, вниз» / «вверх»": "down", "«Клод, возьми текст из буфера»": "paste",
+                  "«Клод, убери материалы»": "clear_materials", "«Клод, реши задачу на экране»": "ask"}
+    for code, d in LANGUAGES.items():
+        for src, action in help_lines.items():
+            said = d["texts"].get(src, src).split(" / ")[0].strip("«»“”")
+            assert parse(split_wake(said), code)[0] == action, (code, said, parse(split_wake(said), code))
+    # прежние слова по-прежнему понятны, остаток фразы — вопрос
+    assert parse("Новая задача, реши пример", "ru") == ("new_chat", "реши пример")
+    assert parse("Начнём сначала", "ru") == ("new_chat", "") and parse("забудь всё, что такое стек", "ru") == ("new_chat", "что такое стек")
+    assert parse("без экрана, что такое интеграл", "ru") == ("no_screen", "что такое интеграл")
+    assert parse("Запам’ятай текст із буфера", "uk")[0] == "paste" and parse("З'явись!", "uk")[0] == "show"
+    assert parse("", "uk") == ("listen", "") and parse("вверх", "ru") == ("up", "")
+    assert parse("покажи, как решать", "ru") == ("ask", "покажи, как решать")
+    # команды ждём на выбранном языке; None — на любом
+    assert parse("Newtask", "en")[0] == "new_chat"          # так Whisper слышит «new task»
+    assert parse("stop", "uk") == ("ask", "stop") and parse("stop")[0] == "cancel" and parse("досить")[0] == "cancel"
 
 
 # ---------------------------------------------------------------- окна (--ui)
@@ -987,7 +1062,14 @@ def _patch_devices():
     stt.ListenTranscriber = lambda ui_q, models: Dummy()
 
 
+def russian_left(texts):
+    """Что останется русским в английской программе."""
+    from app import i18n
+    return [t for t in (i18n.tr(x) for x in texts) if re.search("[А-Яа-яЁё]", t)]
+
+
 def make_app():
+    S.update(ui_language="ru")      # команды в тестах — на русском, какой бы ни была система
     from app import ui_main
     _patch_devices()
     app = ui_main.App(web=FakeWeb())
@@ -1203,6 +1285,8 @@ def test_ui_settings():
     from app.ui_settings import SettingsWindow, TABS
     from app.ui_welcome import WelcomeWindow
     from app.config import DEFAULTS
+    from app.languages import OPTIONS
+    OWN_NAMES = {name for _, name in OPTIONS}       # «Українська» — так и должно быть на любом языке
     app = make_app()
 
     def flat(items):
@@ -1219,6 +1303,25 @@ def test_ui_settings():
             json.dumps(page)                             # всё, что уходит странице, — простые значения
             assert page["tab"] == key and page["items"]
             seen |= {i.get("key") for i in flat(page["items"])}
+        # английская программа: ни на одной вкладке, в справке и строке состояния не остаётся русского текста
+        from app import i18n
+        from app.ui_dialogs import help_sections
+        i18n.load("en")
+        shown = []
+        for key, title in TABS:
+            win.open_tab(key)
+            shown.append(title)
+            for i in flat(win.last("page")["items"]):
+                shown += [i.get(k) for k in ("label", "hint", "note", "tag", "text", "fmt", "placeholder", "preview")]
+                shown += [b[1] for b in i["btns"]] if i["t"] == "card" else []
+                shown += [b[1] for b in i["items"]] if i["t"] == "btns" else []
+                shown += [i["title"]] if i["t"] == "card" and not i.get("raw") else []
+                shown += i.get("labels", []) + [t for _, t in i.get("opts", []) if t not in OWN_NAMES]
+        shown += [x for title, rows in help_sections() for x in [title] + [t for row in rows for t in row]]
+        shown += [app.state[1], app.guard.status_line()]
+        left = russian_left(x for x in shown if x and x != "Наушники")      # имя устройства из заглушки
+        i18n.load("ru")
+        assert len(shown) > 300 and not left, (len(shown), left[:10])
         # каждую настройку можно поменять в окне (кроме служебных)
         hidden = {"pos_x", "pos_y", "width", "height", "welcome_seen", "hide_hint_seen", "backend", "provider",
                   "listen_stt_engine", "listen_whisper_model", "history_max", "mic_threshold_mult", "api_model",
@@ -1321,6 +1424,14 @@ def test_web_window():
     def n(sel):
         return js(f"document.querySelectorAll({json.dumps(sel)}).length")
 
+    # видимые надписи страницы, оставшиеся русскими (вопросы, ответы и чужие имена не в счёт)
+    LEFT = """(() => { const out = [], w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        while (w.nextNode()) { const p = w.currentNode.parentElement, t = w.currentNode.nodeValue;
+            if (/[А-Яа-яЁё]/.test(t) && t.trim() !== "Русский" && t.trim() !== "Українська" && !p.closest(I18N_SKIP + ", script, style")) out.push(t); }
+        document.querySelectorAll("[data-tip], [placeholder], [aria-label]").forEach(e => { if (e.closest("input[type=text]") && e.value) return;
+            for (const a of I18N_ATTRS) if (/[А-Яа-яЁё]/.test(e.getAttribute(a) || "")) out.push(e.getAttribute(a)); });
+        return out; })()"""
+
     def unseen(h):
         """Окно проверки полностью прозрачное и не мешает мышке."""
         u = winsys.user32
@@ -1337,6 +1448,7 @@ def test_web_window():
             res["en_tip"] = js("document.getElementById('bGear').dataset.tip")
             res["native"] = n("select, [title]")             # их рисовал бы сам Edge — видно на показе экрана
             res["affinity"] = winsys.get_affinity(h)
+            res["left"] = js(LEFT)
             # ответ с формулой, кодом и таблицей
             fake_cli_ask.parts = ["Формула: $T = 2\\pi\\sqrt{\\frac{l}{g}}$ и отдельно:\n\n$$\\frac52 + \\sqrt2$$\n\n",
                                   "| a | b |\n|---|---|\n| 1 | 2 |\n\n", "```python\nprint('hi')\n```\n"]
@@ -1377,6 +1489,7 @@ def test_web_window():
             unseen(sw.hwnd)
             res["set_cards"] = wait(lambda: sw.win.evaluate_js("document.querySelectorAll('.card').length") >= 4)
             res["set_native"] = sw.win.evaluate_js("document.querySelectorAll('select, [title]').length")
+            res["set_left"] = sw.win.evaluate_js(LEFT)
             res["set_guard"] = (winsys.is_tool_window(sw.hwnd), winsys.get_affinity(sw.hwnd))
             app.ui_q.put(("call", sw.close))
             res["set_closed"] = wait(lambda: sw.hwnd is None) and n("#tabs") == 1
@@ -1425,6 +1538,7 @@ def test_web_window():
     assert res["island_h"] < 90 and res["full_h"] > 400, res
     assert res["ghost_away"] and res["ghost_over"], "призрачный режим: окно должно знать, над ним ли мышка"
     assert res["en_tip"] == "Settings", res
+    assert res["left"] == [] and res["set_left"] == [], (res["left"], res["set_left"])
     assert res["native"] == 0 and res["set_native"] == 0, "системные списки и подсказки видны на показе экрана"
     assert res["say_tab"] and res["set_ready"] and res["set_cards"] and res["set_closed"], res
     assert res["set_guard"] == (True, winsys.WDA_EXCLUDEFROMCAPTURE), res
@@ -1435,7 +1549,7 @@ def test_web_window():
 def test_ui_wizard():
     if not UI:
         return "пропущен (нужен --ui)"
-    from app import ui_wizard, audio
+    from app import i18n, ui_wizard, audio
     audio.Listener = Dummy
     audio.SystemAudio = DummyAudio
     import app.hotkeys as hk
@@ -1443,16 +1557,30 @@ def test_ui_wizard():
     ui_wizard.HotkeyManager = DummyHK
     _quiet_tk()
     ui_wizard.Wizard._close_running_overlay = lambda self: None   # не закрывать настоящий оверлей
+    i18n.load("en")
+    i18n.install_tk()
     w = ui_wizard.Wizard()
     try:
         w.root.attributes("-alpha", 0.0)
+
+        def texts(widget):
+            for x in widget.winfo_children():
+                yield from texts(x)
+            try:
+                yield str(widget.cget("text"))
+            except Exception:
+                pass
+        left = []
         for key in [k for k, _ in ui_wizard.STEPS] + ["finish"]:
             w.show(key)
             for _ in range(20):
                 w.root.update()
                 time.sleep(0.02)
+            left += [(key, t) for t in texts(w.root) if re.search("[А-Яа-яЁё]", t.replace("Наушники", ""))]
         assert w.marks["keys"] == "done"
+        assert not left, left[:10]
     finally:
+        i18n.load("ru")
         for fn in w.cleanups:
             fn()
         w.root.destroy()
@@ -1473,18 +1601,22 @@ def test_whisper_wake_phrases():
         return "пропущен (модель small не скачана)"
     phrases = ["Клод, реши задачу на экране.", "Клод, стоп.", "Клод, новая задача.", "Клод, скопируй код."]
     ok = 0
+    S.update(ui_language="ru")
     tr = REAL_TRANSCRIBER(queue.Queue(), queue.Queue(), stt.Models(), threading.Event())
     tr.models.mic, tr.where = stt.load_whisper("small", "cpu")
     tr.models.mic_name = "small"
     for i, ph in enumerate(phrases):
         path = os.path.join(TMP, f"w{i}.wav")
         ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+              "$s.SelectVoiceByHints('NotSet', 'NotSet', 0, 'ru-RU'); "        # английский голос по-русски молчит
               f"$s.SetOutputToWaveFile('{path}'); $s.Speak('{ph}'); $s.Dispose()")
         if subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True).returncode != 0:
             return "пропущен (нет синтеза речи Windows)"
         with wave.open(path, "rb") as w:
             sr = w.getframerate()
             a = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32) / 32768
+        if len(a) < sr // 2:
+            return "пропущен (нет русского голоса Windows)"
         text = tr.transcribe(to_16k(a, sr))
         ok += split_wake(text) is not None
     assert ok >= 3, f"«Клод» узнан только в {ok} из {len(phrases)}"

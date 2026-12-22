@@ -13,8 +13,8 @@ const CONFIRM = { model_delete: ["Удалить скачанную модель
 const fmtNum = v => { const n = Number(v); return (Math.abs(n) >= 10000 ? n.toLocaleString("ru") : String(+n.toFixed(3))).replace(".", ","); };
 const label = i => `<span class="l"><span>${esc(i.label)}</span>${i.hint ? `<small>${esc(i.hint)}</small>` : ""}</span>`;
 const button = ([act, text, kind, arg]) => `<button class="btn ${kind === "off" ? "" : kind || ""}" data-act="${esc(act)}" ${arg !== undefined ? `data-arg="${esc(arg)}"` : ""} ${kind === "off" ? "disabled" : ""}>${esc(text)}</button>`;
-const range = i => `<input type="range" data-key="${i.key}" data-fmt="${esc(i.fmt)}" ${i.live ? `data-live="${i.live}"` : ""} aria-label="${esc(i.label)}" min="${i.min}" max="${i.max}" step="${i.step}" value="${i.value}" style="--p:${(i.value - i.min) / (i.max - i.min) * 100}%">`;
-const out = i => `<output>${esc(i.fmt.replace("{}", fmtNum(i.value)))}</output>`;
+const range = i => `<input type="range" data-key="${i.key}" data-fmt="${esc(tr(i.fmt))}" ${i.live ? `data-live="${i.live}"` : ""} aria-label="${esc(i.label)}" min="${i.min}" max="${i.max}" step="${i.step}" value="${i.value}" style="--p:${(i.value - i.min) / (i.max - i.min) * 100}%">`;
+const out = i => `<output>${esc(tr(i.fmt).replace("{}", fmtNum(i.value)))}</output>`;
 
 const R = {
   h: i => `<div class="h"><h2>${esc(i.text)}</h2>${i.note ? `<span class="small">${esc(i.note)}</span>` : ""}</div>`,
@@ -34,7 +34,7 @@ const R = {
   meter: i => `<div class="r"><span class="l notr">${esc(tr(i.label))}</span><div class="bar meter"><i data-m="${i.id}"></i></div></div>`,
   card: i => `<div class="card ${i.on ? "on" : ""}"><div class="in"><div class="w"><div class="n"><span class="notr">${esc(i.raw ? i.title : tr(i.title))}</span>${i.tag ? `<span class="tag">${esc(i.tag)}</span>` : ""}</div>${i.note ? `<div class="m">${esc(i.note)}</div>` : ""}</div>${i.btns.map(button).join("")}</div>` +
     (i.pct !== undefined ? `<div class="bar" role="progressbar" aria-valuenow="${i.pct}"><i style="width:${i.pct}%"></i></div>` : "") + (i.quote ? `<div class="quote notr">${esc(i.quote)}</div>` : "") + (i.err ? `<div class="err">${esc(i.err)}</div>` : "") + `</div>`,
-  key: i => `<div class="keyr"><span class="l">${esc(i.label)}</span>${i.changed && !i.wait ? button(["key_reset", "Как было", "quiet", i.key]) : ""}<kbd class="${i.wait ? "wait" : ""}">${i.wait ? "Нажми клавишу…" : esc(i.value).replace("стрелки", tr("стрелки"))}</kbd>${button(["key_change", "Изменить", "", i.key])}</div>`,
+  key: i => `<div class="keyr"><span class="l">${esc(i.label)}</span>${i.changed && !i.wait ? button(["key_reset", "Как было", "quiet", i.key]) : ""}<kbd class="${i.wait ? "wait" : ""}">${i.wait ? "Нажми клавишу…" : esc(i.value)}</kbd>${button(["key_change", "Изменить", "", i.key])}</div>`,
   fold: i => { const on = st.opened.has(i.id); return `<div class="fold">${on ? i.items.map(draw).join("") : ""}<button class="link" data-act="more" data-arg="${i.id}" aria-expanded="${on}">${esc(i.labels[on ? 1 : 0])}</button></div>`; },
   more: i => { const on = st.opened.has(i.id); return `<div class="more"><button class="link" data-act="more" data-arg="${i.id}" aria-expanded="${on}"><span>${esc(i.label)}</span>${ic(on ? "up" : "down")}</button>${on ? `<div class="body">${i.items.map(draw).join("")}</div>` : ""}</div>`; },
 };

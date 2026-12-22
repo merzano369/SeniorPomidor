@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Собрать все показываемые тексты программы → app/locales/{uk,en}.json (новые — с пустым переводом).
+"""Собрать все показываемые тексты программы → раздел texts в app/locales/*.json (новые — с пустым переводом).
 Запуск: python tools/i18n_extract.py   (--check: только сказать, чего не хватает)
 
-Берутся русские строки из app/*.py и окна (app/web/*.js, *.html); f-строки — шаблоном с «{}».
-Не берутся: описания функций, сообщения в журнал (print), сравнения и разбор голосовых команд, инструкции Claude."""
+Берутся русские строки из app/*.py и окна (app/web/*.js, *.html). Не берутся: описания функций, сообщения в журнал
+(print), сравнения строк, инструкции Claude. Текст, склеенный со значением (f-строка, «+», ${…}), перевести нельзя —
+collect() останавливается и показывает место: нужно phrase("…{имя}…", имя=…) или tr("…{имя}…", { имя }) в JS."""
 
 import ast
 import io
@@ -14,17 +15,26 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCALES = os.path.join(ROOT, "app", "locales")
+SOURCE = "ru"
 CYR = re.compile("[А-Яа-яЁёІіЇїЄєҐґ]")
-SKIP_FILES = {"prompts.py", "textfmt.py", "i18n.py", "__init__.py"}
-SKIP_FUNCS = {"command", "is_login_error", "split_wake", "is_junk", "_options"}
-SKIP_CALLS = {"print", "compile", "search", "match", "sub", "findall", "split", "startswith", "endswith", "replace",
+SKIP_FILES = {"prompts.py", "textfmt.py", "commands.py", "__init__.py"}
+SKIP_FUNCS = {"is_login_error",
+              "_pptx_text", "_pdf_text", "full_text", "summary"}     # текст материалов — для ИИ и журнала
+SKIP_CALLS = {"print", "KeyError", "compile", "search", "match", "sub", "findall", "split", "startswith", "endswith", "replace",
               "strip", "lstrip", "rstrip", "lower", "upper", "encode", "get", "setdefault", "getattr", "hasattr"}
-LANGS = ("uk", "en")
 
 
 def clean(s):
-    s = re.sub(r"\{[^{}\s]*\}", "{}", s.strip())     # «{:.0f} пикс.», «{name}» → «{} пикс.»: так текст выглядит после подстановки
+    s = s.strip()
     return s if CYR.search(s) else ""
+
+
+class GluedText(Exception):
+    """Текст склеен со значением мимо phrase()/tr() — в словарь он не попадёт и останется русским."""
+
+
+def glued(path, line, text):
+    raise GluedText(f"{os.path.relpath(path, ROOT)}:{line}: {text!r} — нужно phrase()/tr() с именем значения")
 
 
 def py_strings(path):
@@ -51,24 +61,17 @@ def py_strings(path):
                     visit(a, True)
                 for k in node.keywords:
                     visit(k.value, True)
-                visit(f, skip)
+                visit(f, True)
                 return
-        if isinstance(node, ast.JoinedStr):
-            if not skip:
-                parts = []
-                for v in node.values:
-                    parts.append(v.value if isinstance(v, ast.Constant) else "{}")
-                t = "".join(parts)
-                if CYR.search(t):
-                    for line in t.split("\n"):
-                        if clean(line):
-                            out.add(clean(line))
-            return
+        if not skip and isinstance(node, ast.JoinedStr) or \
+                not skip and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            parts = node.values if isinstance(node, ast.JoinedStr) else (node.left, node.right)
+            for v in parts:
+                if isinstance(v, ast.Constant) and isinstance(v.value, str) and CYR.search(v.value):
+                    glued(path, node.lineno, v.value)
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if not skip and id(node) not in docs and CYR.search(node.value):
-                for line in node.value.split("\n"):
-                    if clean(line):
-                        out.add(clean(line))
+            if not skip and id(node) not in docs and clean(node.value):
+                out.add(clean(node.value))
             return
         for child in ast.iter_child_nodes(node):
             visit(child, skip)
@@ -146,14 +149,16 @@ def web_strings(path):
     for t in texts:
         if not CYR.search(t):
             continue
-        t = re.sub(r"\$\{[^{}]*(\{[^{}]*\}[^{}]*)*\}", "{}", t)      # ${...} → {}
+        t = re.sub(r"\$\{[^{}]*(\{[^{}]*\}[^{}]*)*\}", "${}", t)
         for attr in re.findall(r'(?:data-tip|placeholder|title|aria-label)="([^"]*)"', t):
             if clean(attr):
                 out.add(clean(attr))
         for frag in re.split(r"<[^>]*>", t):
             frag = frag.replace("&nbsp;", " ")
             for piece in frag.split("\n"):
-                if clean(piece) and "{}" != clean(piece):
+                if clean(piece):
+                    if "${}" in piece:
+                        glued(path, src[:src.index(piece.split("${}")[0])].count("\n") + 1, piece)
                     out.add(clean(piece))
     return out
 
@@ -166,24 +171,22 @@ def collect():
     found |= py_strings(os.path.join(ROOT, "overlay.py"))
     for name in ("base.js", "app.js", "index.html", "settings.js", "settings.html", "welcome.js", "welcome.html"):
         found |= web_strings(os.path.join(ROOT, "app", "web", name))
-    # шаблоны, состоящие только из «{}» и знаков, переводить нечего
-    return sorted(s for s in found if CYR.search(s.replace("{}", "")))
+    return sorted(found)
 
 
 def main():
     strings = collect()
-    os.makedirs(LOCALES, exist_ok=True)
     missing = {}
-    for code in LANGS:
-        path = os.path.join(LOCALES, code + ".json")
-        try:
-            cur = json.load(io.open(path, encoding="utf-8"))
-        except (OSError, ValueError):
-            cur = {}
+    for name in sorted(os.listdir(LOCALES)):
+        code, path = name[:-5], os.path.join(LOCALES, name)
+        if code == SOURCE:
+            continue
+        data = json.load(io.open(path, encoding="utf-8"))
+        cur = data.get("texts", {})
         missing[code] = [s for s in strings if not cur.get(s)]
         if "--check" not in sys.argv:
-            merged = {s: cur.get(s, "") for s in strings}
-            json.dump(merged, io.open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1, sort_keys=True)
+            data["texts"] = {s: cur.get(s, "") for s in strings}
+            json.dump(data, io.open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print(f"текстов: {len(strings)}; без перевода: " + ", ".join(f"{c} — {len(m)}" for c, m in missing.items()))
     return 1 if any(missing.values()) else 0
 

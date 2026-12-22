@@ -7,7 +7,7 @@ const LANGS = { cs: "C#", csharp: "C#", "c#": "C#", cpp: "C++", "c++": "C++", c:
 const st = { cards: new Map(), tab: "ask", hotkeys: {}, mathRender: true, mats: [], cut: false, shot: null, busy: false, panel: null, recLevels: [], rec: false, tail: false,
              listen: { paused: false, source: "system", error: "" }, state: "loading", text: "", compact: false, feeds: {} };
 const plural = (n, one, few, many) => { const a = n % 100, b = n % 10; return a > 10 && a < 20 ? many : b === 1 ? one : b > 1 && b < 5 ? few : many; };
-const moreText = n => plural(n, `Показать ещё ${n} строку`, `Показать ещё ${n} строки`, `Показать ещё ${n} строк`);
+const moreText = n => tr(plural(n, "Показать ещё {n} строку", "Показать ещё {n} строки", "Показать ещё {n} строк"), { n });
 
 // ======================================================================= Markdown + формулы + код
 if (window.marked) marked.setOptions({ gfm: true, breaks: true });
@@ -30,7 +30,7 @@ function codeHtml(c, i) {
   const lines = c.body.split("\n").length, long = lines > 12;      // длинный код — первые 10 строк, остальное по кнопке
   return `<div class="codeb${long ? " long" : ""}"><div class="ch"><span>${esc(LANGS[(c.lang || "").toLowerCase()] || c.lang || tr("код"))}</span>` +
          `<button class="cp" data-code="${i}">${tr("Копировать")}</button></div><pre class="code"><code>${body}</code></pre>` +
-         (long ? `<button class="more" data-n="${lines - 10}">${tr(moreText(lines - 10))}</button>` : "") + `</div>`;
+         (long ? `<button class="more" data-n="${lines - 10}">${moreText(lines - 10)}</button>` : "") + `</div>`;
 }
 
 // → {html, codes}
@@ -107,7 +107,7 @@ function begin(p) {
   const tab = p.tab === "listen" ? "listen" : "ask", f = st.feeds[tab];
   const c = document.createElement("div");
   c.className = "card cur";
-  const meta = [p.src ? SRC_NAME[p.src] : "", p.t, p.meta].filter(Boolean).join(" · ");
+  const meta = [p.src ? tr(SRC_NAME[p.src]) : "", p.t, p.meta ? tr(p.meta) : ""].filter(Boolean).join(" · ");
   const thumb = p.thumb ? `<img class="thumb" src="${p.thumb}" alt="" data-shot="${p.id}">` : "";
   const wait = '<div class="wait"><i></i><i></i><i></i></div>';
   if (tab === "listen") {
@@ -168,7 +168,7 @@ function toggleCode(box, on) {
   const b = box.querySelector(".more");
   if (!b) return;
   const open = box.classList.toggle("open", on);
-  b.textContent = tr(open ? "Свернуть код" : moreText(+b.dataset.n));
+  b.textContent = open ? tr("Свернуть код") : moreText(+b.dataset.n);
 }
 const cardOf = el => [...st.cards.values()].find(c => c.el.contains(el));
 $("body").addEventListener("click", e => {
@@ -231,12 +231,12 @@ function drawState() {
   $("lstateTxt").textContent = st.rec ? "Записываю вопрос" : st.tail ? "Дослушиваю секунду…" : L.error ? L.error : L.paused ? "Приостановлено" : mic ? "Слушаю микрофон" : "Слушаю звук компьютера";
   setDot(document.querySelector("#lstate .dot"), recNow ? "rec pulse" : L.error ? "err" : L.paused ? "" : "on");
   $("bPause").textContent = st.rec ? "Отмена" : L.paused ? "Продолжить" : "Пауза";
-  $("bListen").textContent = st.rec ? `Подсказать сейчас, ${key}` : `Записать вопрос, ${key}`;
+  $("bListen").textContent = tr(st.rec ? "Подсказать сейчас, {key}" : "Записать вопрос, {key}", { key });
   $("bListen").disabled = st.tail;
   // свёрнутое окно
   $("pillTxt").textContent = !quiet ? st.text : listenTab ? (L.paused ? "Прослушивание на паузе" : "Слушаю") : "Спросить";
   setDot(document.querySelector("#pill .dot"), recNow ? "rec pulse" : !quiet ? cls : listenTab && !L.paused ? "on" : "");
-  $("pillKey").textContent = `${key} подсказка`; $("pillKey").hidden = !(quiet && listenTab && !L.paused);
+  $("pillKey").textContent = tr("{key} подсказка", { key }); $("pillKey").hidden = !(quiet && listenTab && !L.paused);
   $("send").innerHTML = ic(st.busy ? "stop" : "send");
   $("send").setAttribute("aria-label", tr(st.busy ? "Остановить" : "Отправить"));
   $("send").dataset.tip = st.busy ? "Остановить" : "Отправить (Enter)";
@@ -377,9 +377,9 @@ const H = {
   font(p) { document.documentElement.style.setProperty("--fs", p.fs + "px"); fit(); },
   hotkeys(p) {
     st.hotkeys = p || {};
-    $("bShot").dataset.tip = `Снимок части экрана (${p.region})`;
-    $("bMic").dataset.tip = `Сказать голосом (${p.talk})`;
-    $("bHide").dataset.tip = `Спрятать окно (${p.toggle})`;
+    $("bShot").dataset.tip = tr("Снимок части экрана ({key})", { key: p.region });
+    $("bMic").dataset.tip = tr("Сказать голосом ({key})", { key: p.talk });
+    $("bHide").dataset.tip = tr("Спрятать окно ({key})", { key: p.toggle });
     drawState();
   },
   mode(p) { $("modelTxt").textContent = p.name || "не настроено"; $("model").classList.toggle("bad", !p.ok); },
@@ -426,14 +426,14 @@ const H = {
     if (p.on) { closePanel(); closeChats(); closeMenu(); }
     else setTimeout(() => { fit(); if (cur().follow) toLast(); }, 60);
   },
-  click(p) { const b = $("clickBadge"); b.hidden = !p.on; b.textContent = `Клики проходят сквозь окно. Вернуть: ${p.key}`; },
-  hidehint(p) { $("hhKey").textContent = p.key; $("hhTxt").textContent = `Чтобы вернуть его, нажми ${p.key} или запусти программу ещё раз.`; $("hideHint").classList.add("on"); $("hhOk").focus(); },
+  click(p) { const b = $("clickBadge"); b.hidden = !p.on; b.textContent = tr("Клики проходят сквозь окно. Вернуть: {key}", { key: p.key }); },
+  hidehint(p) { $("hhKey").textContent = p.key; $("hhTxt").textContent = tr("Чтобы вернуть его, нажми {key} или запусти программу ещё раз.", { key: p.key }); $("hideHint").classList.add("on"); $("hhOk").focus(); },
   textinput(p) { $("ask").classList.toggle("off", !p.on); },
   focus() { closePanel(); closeChats(); setTab("ask"); inp.focus(); },
   scroll(p) { const f = cur(); f.follow = false; f.el.scrollBy({ top: (p.dir === "up" ? -1 : 1) * f.el.clientHeight * .6, behavior: "smooth" }); },
   toast(p) { toast(p.icon, p.text); },
   help(p) {
-    openPanel("help", "Справка", (p.mode ? `<div class="pnote">${esc(`Отвечает: ${p.mode}`)}</div>` : "") + p.sections.map(([t, rows]) =>
+    openPanel("help", "Справка", (p.mode ? `<div class="pnote">${esc(tr("Отвечает: {name}", { name: p.mode }))}</div>` : "") + p.sections.map(([t, rows]) =>
       `<div class="hsec">${esc(t)}</div>` + rows.map(([k, v]) => `<div class="hrow"><b>${esc(k)}</b><span>${esc(v)}</span></div>`).join("")).join(""));
   },
   check: showCheck,

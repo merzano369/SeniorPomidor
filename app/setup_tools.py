@@ -15,6 +15,7 @@ import time
 from . import winsys
 from .config import HERE, ICON_PATH, WORKDIR
 from .winsys import IS_WIN, NO_WINDOW
+from .phrase import phrase
 
 APP_NAME = "Senior Pomidor"
 CONFLICT_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL")
@@ -112,14 +113,14 @@ def remove_npm_claude(report=print):
                                encoding="utf-8", errors="replace", timeout=300, **NO_WINDOW)
             report((r.stdout or r.stderr or "").strip()[-300:] or "готово")
         except Exception as e:
-            report(f"npm не сработал: {e}")
+            report(phrase("npm не сработал: {err}", err=e))
     stamp = time.strftime("%Y%m%d-%H%M%S")
     for p in npm_claude_files():
         try:
             os.replace(p, p + f".bak-{stamp}")
-            report(f"Переименовал в резервную копию: {p}.bak-{stamp}")
+            report(phrase("Переименовал в резервную копию: {path}.bak-{stamp}", path=p, stamp=stamp))
         except OSError as e:
-            report(f"Не получилось убрать {p}: {e}")
+            report(phrase("Не получилось убрать {path}: {err}", path=p, err=e))
     return not npm_claude_files()
 
 
@@ -175,7 +176,8 @@ def _stream(cmd, report, progress=None, timeout=1800, heartbeat=None):
                     mult = {"kb": 1 / 1024, "mb": 1, "gb": 1024}
                     done = float(m.group(1).replace(",", ".")) * mult[m.group(2).lower()]
                     total = float(m.group(3).replace(",", ".")) * mult[m.group(4).lower()]
-                    progress(done / total if total else 0, f"{done:.0f} из {total:.0f} МБ")
+                    progress(done / total if total else 0, phrase("{done} из {total} МБ",
+                                                                  done=f"{done:.0f}", total=f"{total:.0f}"))
                     continue
                 m = _PCT_RE.search(line)
                 if m and progress and len(line) < 80 and not re.search(r"[a-zа-я]{4}", line, re.I):
@@ -189,7 +191,7 @@ def _stream(cmd, report, progress=None, timeout=1800, heartbeat=None):
     finally:
         stop.set()
     if timed_out:
-        report(f"Установка шла дольше {timeout // 60} мин — остановил. Попробуй ещё раз.")
+        report(phrase("Установка шла дольше {n} мин — остановил. Попробуй ещё раз.", n=timeout // 60))
     return proc.wait()
 
 
@@ -204,7 +206,8 @@ def install_claude(report, progress=None, heartbeat=None):
         from .claude import find_claude
         if find_claude():
             return True
-        report(f"winget закончил с кодом {code}, но Claude Code не нашёлся — пробую официальный установщик.")
+        report(phrase("winget закончил с кодом {code}, но Claude Code не нашёлся — пробую официальный установщик.",
+                      code=code))
     report("Устанавливаю Claude Code официальным установщиком с claude.ai (несколько минут без вывода — это нормально)…")
     _stream(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
              "irm https://claude.ai/install.ps1 | iex"], report, progress, heartbeat=heartbeat)
@@ -256,7 +259,7 @@ def find_conflicts(settings_path=None, registry=True):
         for k in CONFLICT_KEYS:
             if k in env:
                 out.append({"where": "settings", "name": k, "kind": _kind(k), "path": path,
-                            "text": _explain(k, env.get(k), "в настройках Claude Code (settings.json)")})
+                            "text": _explain(k, env.get(k), phrase("в настройках Claude Code (settings.json)"))})
         if data.get("apiKeyHelper"):
             out.append({"where": "settings", "name": "apiKeyHelper", "kind": "key", "path": path,
                         "text": "В настройках Claude Code задана программа, выдающая API-ключ (apiKeyHelper): "
@@ -268,9 +271,9 @@ def find_conflicts(settings_path=None, registry=True):
             v = _reg_env(scope, k)
             if v is not None:
                 out.append({"where": scope, "name": k, "kind": _kind(k),
-                            "text": _explain(k, v, "в переменных среды Windows" +
-                                             (" (для всех пользователей — нужны права администратора)"
-                                              if scope == "machine" else ""))})
+                            "text": _explain(k, v, phrase(
+                                "в переменных среды Windows (для всех пользователей — нужны права администратора)"
+                                if scope == "machine" else "в переменных среды Windows"))})
     return out
 
 
@@ -282,13 +285,18 @@ def _explain(k, value, where):
     if k == "ANTHROPIC_BASE_URL":
         host = re.sub(r"^\w+://", "", str(value or "")).split("/")[0]
         if "api.anthropic.com" in (value or ""):
-            return f"Адрес сервера Claude задан {where} ({host}) — это официальный адрес, но с ним Claude Code " \
-                   "может требовать ключ вместо подписки."
-        return f"Claude Code отправляет запросы на чужой сервер ({host or 'неизвестный'}) — {where}. " \
-               "Из-за этого вход по подписке не работает (ошибка «401 User not found»)."
+            return phrase("Адрес сервера Claude задан {where} ({host}) — это официальный адрес, но с ним Claude Code "
+                          "может требовать ключ вместо подписки.",
+                          where=where, host=host)
+        return phrase("Claude Code отправляет запросы на чужой сервер ({host}) — {where}. Из-за этого вход по "
+                      "подписке не работает (ошибка «401 User not found»).",
+                      host=host or phrase("неизвестный"), where=where)
     if k == "ANTHROPIC_MODEL":
-        return f"Модель Claude Code жёстко задана {where} — оверлей сам выбирает модель, эта строка может мешать."
-    return f"Ключ {k} задан {where} (значение скрыто) — с ним Claude Code платит по ключу, а не по подписке."
+        return phrase("Модель Claude Code жёстко задана {where} — оверлей сам выбирает модель, эта строка может "
+                      "мешать.",
+                      where=where)
+    return phrase("Ключ {key} задан {where} (значение скрыто) — с ним Claude Code платит по ключу, а не по подписке.",
+                  key=k, where=where)
 
 
 def _reg_env(scope, name):
@@ -325,14 +333,14 @@ def fix_conflicts(items, report=print):
         if not isinstance(data, dict):
             continue
         bak = backup_file(path)
-        report(f"Резервная копия настроек Claude Code: {bak}")
+        report(phrase("Резервная копия настроек Claude Code: {path}", path=bak))
         env = data.get("env") if isinstance(data.get("env"), dict) else {}
         for n in names:
             if n == "apiKeyHelper":
                 data.pop("apiKeyHelper", None)
             else:
                 env.pop(n, None)
-            report(f"Убрал из settings.json: {n}")
+            report(phrase("Убрал из settings.json: {name}", name=n))
         if "env" in data and not env:
             data.pop("env")
         tmp = path + ".tmp"
@@ -347,24 +355,24 @@ def fix_conflicts(items, report=print):
         bpath = os.path.join(bdir, f"env_backup_{time.strftime('%Y%m%d-%H%M%S')}.json")
         with open(bpath, "w", encoding="utf-8") as f:
             json.dump(backup, f, ensure_ascii=False, indent=1)
-        report(f"Резервная копия переменных среды: {bpath}")
+        report(phrase("Резервная копия переменных среды: {path}", path=bpath))
         try:
             import winreg
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as key:
                 for n in user:
                     winreg.DeleteValue(key, n)
                     os.environ.pop(n, None)
-                    report(f"Убрал переменную среды: {n}")
+                    report(phrase("Убрал переменную среды: {name}", name=n))
             _broadcast_env_change()
         except OSError as e:
             ok = False
-            report(f"Не получилось убрать переменные: {e}")
+            report(phrase("Не получилось убрать переменные: {err}", err=e))
     machine = [it["name"] for it in items if it["where"] == "machine"]
     if machine:
         ok = False
-        report("Переменные " + ", ".join(machine) + " заданы для всех пользователей компьютера — их может убрать "
-               "только администратор: Пуск → «Изменение системных переменных среды» → «Переменные среды» → "
-               "нижний список → выделить → «Удалить». Оверлей и так их не передаёт Claude Code.")
+        report(phrase("Переменные {names} заданы для всех пользователей компьютера — их может убрать только администратор: "
+                      "Пуск → «Изменение системных переменных среды» → «Переменные среды» → нижний список → выделить → "
+                      "«Удалить». Оверлей и так их не передаёт Claude Code.", names=", ".join(machine)))
     return ok
 
 

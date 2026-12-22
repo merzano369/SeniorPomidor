@@ -25,10 +25,12 @@ from .prompts import system_prompt, listen_prompt, analyze_prompt, MATERIALS_INT
 from .screen import grab_screen, encode_image
 from . import stt
 from . import providers
+from . import commands
 from . import history
-from .textfmt import last_code_block, split_wake, is_junk
-from .i18n import tr as i18n_tr
+from . import i18n
+from .textfmt import last_code_block, split_wake, is_junk, thousands
 from .ui_theme import T, init_fonts, apply_theme
+from .phrase import join, phrase
 
 BRAND = "Senior Pomidor"
 CSS_KEYS = {"BG": "bg", "BG2": "bg2", "BG3": "bg3", "BG4": "bg4", "FG": "fg", "MUTED": "muted", "FAINT": "faint",
@@ -188,7 +190,7 @@ class App:
         """Всё, что раньше было в __init__: служебный корень Tk, невидимость, звук, распознавание, клавиши."""
         r = self.root = tk.Tk()
         r.withdraw()          # корень Tk не показывается: он нужен только для окон настроек и выделения куска экрана
-        r.title(BRAND + " · служебное")
+        r.title(BRAND)
         init_fonts(r)
         r.report_callback_exception = self._tk_error
         # Невидимость на демонстрации экрана: хук защищает каждое новое окно программы в момент создания —
@@ -202,9 +204,9 @@ class App:
         self._write_prompts()
         print("[запуск] режим:", self._mode_name() if backend_ok else "не настроен")
         if not backend_ok:
-            self._write([(problem + "\n", ("err",))])
+            self._write([(problem, ("err",))])
         if S.load_error:
-            self._write([("⚠ " + S.load_error + "\n", ("err",))])
+            self._write([(join(" ", ["⚠", S.load_error]), ("err",))])
         if self.materials.items:
             print("[материалы] с прошлого раза:", self.materials.summary())
 
@@ -245,8 +247,7 @@ class App:
             self.open_welcome()
 
     def _init_payload(self):
-        from . import i18n
-        return {"brand": BRAND, "i18n": {"lang": i18n.lang(), "dict": i18n.catalog(i18n.lang())},
+        return {"brand": BRAND, "i18n": i18n.page_payload(),
                 "theme": self._theme_payload(), "fs": int(S.text_px), "hotkeys": self._hotkey_labels(),
                 "mode": self._mode_payload(), "protect": bool(S.protect), "math": bool(S.math_render),
                 "alpha": float(S.alpha), "ghost": bool(S.ghost), "ghost_fade": float(S.ghost_fade), "text_input": bool(S.text_input),
@@ -278,8 +279,9 @@ class App:
         import traceback
         print("[ошибка окна]\n" + "".join(traceback.format_exception(exc, val, tb)))
         try:
-            self._write([(f"Внутренняя ошибка: {val}. Подробности — в журнале (настройки → «Система» → "
-                          "«Открыть журнал»).\n", ("err",))])
+            self._write([(phrase("Внутренняя ошибка: {err}. Подробности — в журнале (настройки → «Система» → "
+                                 "«Открыть журнал»).",
+                                 err=val), ("err",))])
         except Exception:
             pass
 
@@ -406,7 +408,7 @@ class App:
                 import anthropic
                 self.client = anthropic.Anthropic(api_key=key)
             except Exception as e:
-                return False, f"Не удалось подключиться через API-ключ: {e}"
+                return False, phrase("Не удалось подключиться через API-ключ: {err}", err=e)
             return True, ""
         self.cli = find_claude()
         if not self.cli:
@@ -448,7 +450,7 @@ class App:
         except tk.TclError as e:
             print("[буфер] не удалось скопировать:", e)
             return
-        self.toast(f"Скопировано: {what}", "copy")
+        self.toast(phrase("Скопировано: {what}", what=phrase(what)), "copy")
 
     def _begin_exchange(self, question, img=None, region=False, src="voice", listen=False):
         self.ans_no += 1
@@ -484,8 +486,8 @@ class App:
         elif "tail" in stages:
             step, msg = "hear", "Дослушиваю секунду…"
         elif "stt" in stages:
-            step, msg = "stt", "Распознаю вопрос…" + (" (точная модель ещё загружается)"
-                                                      if self.listen_model_state[0] != "ready" else "")
+            step, msg = "stt", ("Распознаю вопрос…" if self.listen_model_state[0] == "ready" else
+                                "Распознаю вопрос… (точная модель ещё загружается)")
         elif self.busy:
             step = "answer" if state == "answer" else "think"
         elif self.mic_on:
@@ -522,15 +524,16 @@ class App:
             return
         now = time.time()
         if now < self.forced_until:
-            self.set_state("await", f"Слушаю вопрос… ({int(self.forced_until - now) + 1} с)")
+            self.set_state("await", phrase("Слушаю вопрос… ({n} с)", n=int(self.forced_until - now) + 1))
         elif now < self.followup_until:
-            self.set_state("followup", f"Можно дополнить без «Клод» ({int(self.followup_until - now) + 1} с)")
+            self.set_state("followup", phrase("Можно дополнить без «Клод» ({n} с)",
+                                              n=int(self.followup_until - now) + 1))
         elif self.download_info:
-            self.set_state("download", f"Качаю модель распознавания: {self.download_info}")
+            self.set_state("download", phrase("Качаю модель распознавания: {info}", info=self.download_info))
         elif self.error_hint:
             self.set_state("error", self.error_hint)
         else:
-            self.set_state("idle", f"Жду «Клод, …» или {key_display(S.hotkey_listen)}")
+            self.set_state("idle", phrase("Жду «Клод, …» или {key}", key=key_display(S.hotkey_listen)))
 
     # ------------------------------------------------------------ главный цикл
     def _poll(self):
@@ -542,7 +545,7 @@ class App:
         except Exception as e:
             import traceback
             print("[ошибка] обработка события:\n" + traceback.format_exc())
-            self._write([(f"Внутренняя ошибка: {e}\n", ("err",))])
+            self._write([(phrase("Внутренняя ошибка: {err}", err=e), ("err",))])
         if self.dirty and time.time() - self.last_render > 0.06:
             self._render_answer()
         if self.rec and time.time() - self.rec["press"] > S.listen_max_seconds:
@@ -584,10 +587,10 @@ class App:
         elif kind == "fatal":
             self.fatal = True
             self.set_state("error", "Ошибка — подробности в окне")
-            self._write([(msg[1] + "\n", ("err",))])
+            self._write([(msg[1], ("err",))])
         elif kind == "mic_error":
             self.error_hint = "Микрофон не работает — настройки → «Распознавание речи»"
-            self._write([("Микрофон: " + msg[1] + " Вопросы со звука компьютера работают и без микрофона.\n", ("err",))])
+            self._write([(phrase("Микрофон: {err} Вопросы со звука компьютера работают и без микрофона.", err=msg[1]), ("err",))])
         elif kind == "mic":
             self.mic_on = msg[1]
             self._refresh_status()
@@ -637,7 +640,7 @@ class App:
         elif kind == "listen_model":
             self.on_listen_model(msg[1], msg[2])
         elif kind == "stt_notice":     # Groq не ответил — распознаёт компьютер
-            self._write([(msg[1] + "\n", ("meta",))])
+            self._write([(msg[1], ("meta",))])
         elif kind == "mic_model":
             self.on_mic_model(msg[1], msg[2])
         elif kind == "sys_audio":
@@ -646,9 +649,10 @@ class App:
             self.heard(msg[1], sticky=True)
         elif kind == "mat_add":
             self.materials.add(msg[1], msg[2], msg[3])
-            self._write([(f"Материал добавлен: {msg[1]} ({msg[3]}, {len(msg[2]):,} знаков)\n".replace(",", " "), ("meta",))])
+            self._write([(phrase("Материал добавлен: {title} ({kind}, {n} знаков)",
+                                 title=msg[1], kind=msg[3], n=thousands(len(msg[2]))), ("meta",))])
         elif kind == "mat_err":
-            self._write([(f"{msg[1]}: {msg[2]}\n", ("err",))])
+            self._write([(phrase("{name}: {err}", name=msg[1], err=msg[2]), ("err",))])
         elif kind == "mat_done":
             self.attach_busy = max(0, self.attach_busy - 1)
             self.heard("")
@@ -679,76 +683,35 @@ class App:
             if now < self.forced_until or now < self.followup_until:
                 body = text
             else:
-                self.heard(f"Не мне: {text}", "notme")
+                self.heard(phrase("Не мне: {text}", text=text), "notme")
                 print(f"[микрофон] фраза без «Клод» ({len(text.split())} слов) — не мне")  # чужую речь не пишем
                 return
         print(f"[микрофон] команда: {text}")
-        self.heard(f"Услышал: {text}")
+        self.heard(phrase("Услышал: {text}", text=text))
         self.forced_until = 0.0
         self.followup_until = 0.0
         self.command(body.strip(" ,.:;!?-—…"))
 
     def command(self, body):
-        low = body.lower().strip(" ,.:;!?-—…")
-        words = low.split()
-
-        if not low:  # просто «Клод» — ждём вопрос следующей фразой
+        """Выполнить команду (слова команд — app/commands.py) или задать вопрос."""
+        action, rest = commands.parse(body, i18n.command_language())
+        if action == "listen":              # просто «Клод» — ждём вопрос следующей фразой
             self.forced_until = time.time() + 8
             self._idle()
-            return
-
-        if "из буфера" in low and any(w in low for w in ("возьми", "добавь", "запомни", "прикрепи", "вставь", "текст")):
-            self.paste_material()
-            return
-        if any(p in low for p in ("убери материалы", "удали материалы", "забудь материалы", "очисти материалы")):
-            self.clear_materials()
-            return
-
-        if words[0] in ("стоп", "хватит", "отмена", "отбой", "замолчи", "остановись", "стой",
-                        "досить", "зупинись", "скасуй", "stop", "cancel"):
-            self.cancel(note="Остановлено.")
-            return
-
-        if low in ("скрой", "скройся", "спрячь", "спрячься", "скрой окно", "убери окно", "свернись",
-                   "сховай", "сховайся", "сховай вікно", "hide", "hide window"):
-            self.hide()
-            return
-        if low in ("покажи", "покажись", "появись", "покажи окно", "вернись", "покажи ответ",
-                   "покажи вікно", "покажи відповідь", "show", "show window"):
-            self.show()
-            return
-
-        if len(words) <= 3 and any(w in words for w in ("вниз", "ниже", "листай", "нижче", "гортай", "down")):
-            self.web.send("scroll", {"dir": "down"})
-            return
-        if len(words) <= 3 and any(w in words for w in ("вверх", "выше", "наверх", "вгору", "вище", "up")):
-            self.web.send("scroll", {"dir": "up"})
-            return
-
-        if words[0] in ("скопируй", "копируй", "скопировать", "скопіюй", "копіюй", "copy") and len(words) <= 4:
-            self.copy(code_only=any(w.startswith(("код", "code")) for w in words))
-            return
-
-        for phrase in ("новая задача", "новый вопрос", "новый диалог", "начни сначала", "начнём сначала",
-                       "начнем сначала", "сбрось", "сброс", "забудь всё", "забудь все", "забудь",
-                       "нова задача", "нове питання", "новий діалог", "почни спочатку", "забудь усе",
-                       "new task", "new question", "new chat", "start over"):
-            if low.startswith(phrase):
-                self.reset()
-                rest = body[len(phrase):].strip(" ,.:;!?-—…")
-                if rest:
-                    self.ask(rest)
-                return
-
-        for phrase in ("без экрана", "без скриншота", "без скрина", "без екрана", "без скріншота",
-                       "no screen", "without screen", "without screenshot"):
-            if low.startswith(phrase):
-                rest = body[len(phrase):].strip(" ,.:;!?-—…")
-                if rest:
-                    self.ask(rest, screen=False)
-                return
-
-        self.ask(body, screen=S.screen_question)
+        elif action == "ask":
+            self.ask(rest, screen=S.screen_question)
+        elif action == "new_chat":
+            self.reset()
+            if rest:
+                self.ask(rest)
+        elif action == "no_screen":
+            if rest:
+                self.ask(rest, screen=False)
+        else:
+            {"paste": self.paste_material, "clear_materials": self.clear_materials, "cancel": self.cancel,
+             "hide": self.hide, "show": self.show, "copy": self.copy, "copy_code": lambda: self.copy(code_only=True),
+             "down": lambda: self.web.send("scroll", {"dir": "down"}),
+             "up": lambda: self.web.send("scroll", {"dir": "up"})}[action]()
 
     def quick(self, kind):
         """Кнопки под ответом: «Короче», «Подробнее», «Объясни проще», «Пример» — уточнение в том же диалоге."""
@@ -790,7 +753,7 @@ class App:
             try:
                 img = grab_screen(xy, S.listen_image_side if listen else S.max_image_side)
             except Exception as e:
-                self._write([(f"Не удалось сделать скриншот: {e}\n", ("err",))])
+                self._write([(phrase("Не удалось сделать скриншот: {err}", err=e), ("err",))])
             finally:
                 self._restore_after_capture(hidden)
 
@@ -958,7 +921,7 @@ class App:
             self.listen_toggle()    # нажал F7 на паузе — значит, снова слушаем
         if S.listen_source != "mic":
             if sa.state == "error":
-                self._write([("Звук компьютера: " + sa.error + "\n", ("err",))])
+                self._write([(phrase("Звук компьютера: {err}", err=sa.error), ("err",))])
                 sa.refresh_if_stale()
                 return
             sa.refresh_if_stale()  # переключили наушники/колонки — откроем устройства заново
@@ -1046,7 +1009,7 @@ class App:
         if job is None:
             return
         if err:
-            self._write([(f"Звук компьютера: {err}\n", ("err",))])
+            self._write([(phrase("Звук компьютера: {err}", err=err), ("err",))])
             self._idle()
             return
         text = (text or "").strip()
@@ -1069,7 +1032,8 @@ class App:
         if state == "progress":
             self.download_info = info.get("text", "") if isinstance(info, dict) else str(info)
             if not self.ready:
-                self.set_state("download", f"Скачиваю модель распознавания команд: {self.download_info}")
+                self.set_state("download", phrase("Скачиваю модель распознавания команд: {info}",
+                                                  info=self.download_info))
             return
         if state == "loading":
             print(f"[whisper] команды: загружаю {info}")
@@ -1077,11 +1041,11 @@ class App:
             self.download_info = ""
             self.mic_model_info = info
             if self.ready and getattr(self, "_mic_model_switch_shown", False):
-                self._write([(f"Команды: теперь распознаёт {info}.\n", ("meta",))])
+                self._write([(phrase("Команды: теперь распознаёт {info}.", info=info), ("meta",))])
             self._mic_model_switch_shown = True
         elif state == "error":
             self.download_info = ""
-            self._write([(f"Модель для команд не загрузилась ({info}) — осталась прежняя.\n", ("err",))])
+            self._write([(phrase("Модель для команд не загрузилась ({info}) — осталась прежняя.", info=info), ("err",))])
 
     def on_listen_model(self, state, info):
         if state == "progress":
@@ -1092,27 +1056,29 @@ class App:
         if state == "download":
             now = self.listen_model_state[1] if self.listen_model_state[0] == "ready" else ""
             size = stt.fmt_size(stt.model_size_bytes(info))
-            self._write([(f"В фоне качаю модель распознавания {info} (~{size}, один раз)"
-                          + (f". {key_display(S.hotkey_listen)} пока работает на {now.split(' ·')[0]}" if now else "")
-                          + ".\n", ("meta",))])
+            said = [phrase("В фоне качаю модель распознавания {name} (~{size}, один раз).", name=info, size=size)]
+            if now:
+                said.append(phrase("{key} пока работает на {name}.", key=key_display(S.hotkey_listen), name=now.split(" ·")[0]))
+            self._write([(join(" ", said), ("meta",))])
             return
         if state == "upgraded":
             self.download_info = ""
             self.listen_model_state = ("ready", info)
-            self._write([(f"{key_display(S.hotkey_listen)}: теперь распознаёт {info}.\n", ("meta",))])
+            self._write([(phrase("{key}: теперь распознаёт {info}.", key=key_display(S.hotkey_listen), info=info), ("meta",))])
             return
         if state == "upgrade_fail":
             self.download_info = ""
-            self._write([(f"Модель не загрузилась ({info}) — {key_display(S.hotkey_listen)} работает на прежней.\n",
+            self._write([(phrase("Модель не загрузилась ({info}) — {key} работает на прежней.",
+                                 info=info, key=key_display(S.hotkey_listen)),
                           ("meta",))])
             return
         self.listen_model_state = (state, info)
         if state == "ready":
             print(f"[whisper] звук компьютера готов: {info}")
         elif state == "fallback":
-            self._write([(f"Точная модель не загрузилась ({info}) — будет модель микрофона.\n", ("err",))])
+            self._write([(phrase("Точная модель не загрузилась ({info}) — будет модель микрофона.", info=info), ("err",))])
         elif state == "error":
-            self._write([(f"Вопросы со звука компьютера не будут работать: {info}\n", ("err",))])
+            self._write([(phrase("Вопросы со звука компьютера не будут работать: {info}", info=info), ("err",))])
 
     def on_sys_audio(self):
         sa = self.sysaudio
@@ -1120,12 +1086,11 @@ class App:
             return
         if sa.state == "ok" and not self._sys_announced:
             self._sys_announced = True
-            main = f" (основное: {sa.default_name.replace(' [Loopback]', '')})" if sa.default_name else ""
-            print(f"[звук] слушаю устройств: {len(sa.devices)}{main}")
+            print(f"[звук] слушаю устройств: {len(sa.devices)} (основное: {sa.default_name or '—'})")
         self._send_listen_state()
         if sa.state == "error" and not self._sys_err_shown:
             self._sys_err_shown = True
-            self._write([("Звук компьютера: " + sa.error + "\n", ("err",))])
+            self._write([(phrase("Звук компьютера: {err}", err=sa.error), ("err",))])
 
     def _ensure_listen_session(self):
         if self.listen_session is None:
@@ -1149,7 +1114,7 @@ class App:
         if lines and all(os.path.isfile(x) for x in lines):  # в буфере пути к файлам
             self.attach_files(lines)
         elif text.strip():
-            self.attach_text(text, "Текст из буфера")
+            self.attach_text(text, i18n.tr("Текст из буфера"))
         else:
             self.toast("В буфере обмена нет текста — скопируй текст (Ctrl+C) и попробуй ещё раз", "paste")
 
@@ -1163,11 +1128,11 @@ class App:
             added = 0
             for path in paths:
                 name = os.path.basename(path)
-                self.ui_q.put(("mat_status", f"Читаю «{name}»…"))
+                self.ui_q.put(("mat_status", phrase("Читаю «{name}»…", name=name)))
                 try:
                     text, kind = extract_material(path, cli)
                     if not text.strip():
-                        raise ValueError("в файле не нашлось текста")
+                        raise ValueError(phrase("в файле не нашлось текста"))
                     self.ui_q.put(("mat_add", name, text, kind))
                     added += 1
                 except Exception as e:
@@ -1180,7 +1145,8 @@ class App:
         self.show()
         self._expand_for_answer()
         self.materials.add(title, text.strip(), "текст")
-        self._write([(f"Материал добавлен: {title} ({len(text.strip()):,} знаков)\n".replace(",", " "), ("meta",))])
+        self._write([(phrase("Материал добавлен: {title} ({n} знаков)", title=title, n=thousands(len(text.strip()))),
+                      ("meta",))])
         self._apply_materials(analyze=True)
 
     def clear_materials(self):
@@ -1194,7 +1160,7 @@ class App:
         it = next((x for x in self.materials.items if x["id"] == mid), None)
         if it and self.materials.remove(mid):
             self._apply_materials(analyze=False)
-            self.toast(f"Убрано: {it['title']}", "trash")
+            self.toast(phrase("Убрано: {title}", title=it['title']), "trash")
 
     def _hotwords(self):
         terms = []
@@ -1206,7 +1172,7 @@ class App:
 
     def _update_mat_bar(self):
         items = [{"id": it["id"], "title": it["title"], "icon": mat_icon(it["title"]),
-                  "size": f"{it['chars']:,} знаков".replace(",", " ")} for it in self.materials.items]
+                  "size": phrase("{n} знаков", n=thousands(it["chars"]))} for it in self.materials.items]
         cut = self.materials.full_text()[1] if items else False
         self.web.send("mats", {"items": items, "cut": bool(cut)}, key="mats")
 
@@ -1225,7 +1191,7 @@ class App:
         self._update_mat_bar()
         if analyze and self.materials.items and (self.cli or self.client or self.provider) and not self.busy:
             titles = ", ".join(it["title"] for it in self.materials.items[-3:])
-            self.ask(i18n_tr("Материалы") + ": " + titles, screen=False, prompt=analyze_prompt(), listen=True, icon="📎")
+            self.ask(i18n.tr(phrase("Материалы: {titles}", titles=titles)), screen=False, prompt=analyze_prompt(), listen=True, icon="📎")
 
     def cancel(self, note="Остановлено."):
         if self.busy:
@@ -1343,7 +1309,7 @@ class App:
         if self.tray is None:
             self.tray = Tray(lambda ev: self.ui_q.put(("tray", ev)))
         if not self.tray.start():
-            self._write([(f"Значок в трее не запустился: {self.tray.error}\n", ("err",))])
+            self._write([(phrase("Значок в трее не запустился: {err}", err=self.tray.error), ("err",))])
 
     # ------------------------------------------------------------ невидимость на демонстрации экрана
     def _refresh_shield(self, again=True):
@@ -1352,8 +1318,8 @@ class App:
             level, text = self.guard.status()
             if (level, text) != getattr(self, "_shield_last", None):
                 self._shield_last = (level, text)
-                self.web.send("shield", {"level": level, "text": text.replace("🛡 ", "").replace("⚠ ", "")}, key="shield")
-                print("[невидимость]", text, "| окна:", [(hex(h), a) for h, a in self.guard.window_states()])
+                self.web.send("shield", {"level": level, "text": phrase(text)}, key="shield")
+                print("[невидимость]", self.guard.status_line(), "| окна:", [(hex(h), a) for h, a in self.guard.window_states()])
         if again:
             self.root.after(3000, self._refresh_shield)
 
@@ -1371,13 +1337,13 @@ class App:
             msg = ("Окна оверлея на снимке нет. Так тебя видят в Zoom, Teams, Discord, Google Meet, OBS и на "
                    "скриншотах. Оранжевая рамка — где окно стоит на самом деле (на демонстрации её нет).")
         else:
-            msg = status.replace("⚠ ", "") + " Оранжевая рамка — где стоит окно."
+            msg = join(" ", [status, "Оранжевая рамка — где стоит окно."])
         return shot, rect, ok, msg
 
     def capture_check_web(self):
         shot, rect, ok, msg = self.capture_check()
         return {"img": data_url(shot, 1100, 80), "rect": [int(v) for v in rect], "w": shot.width, "h": shot.height,
-                "ok": ok, "msg": msg}
+                "ok": ok, "msg": i18n.tr(msg)}
 
     def show_capture_check(self):
         self.show()
@@ -1464,7 +1430,7 @@ class App:
             self._picker = RegionPicker(self, done)
         except Exception as e:
             self._picker = None
-            self._write([(f"Не удалось выделить кусок экрана: {e}\n", ("err",))])
+            self._write([(phrase("Не удалось выделить кусок экрана: {err}", err=e), ("err",))])
 
     def set_pending_shot(self, img):
         self.pending_shot = img
@@ -1473,8 +1439,8 @@ class App:
             self.heard("")
         else:
             self.web.send("shot", {"w": img.width, "h": img.height}, key="shot")
-            self.heard("Кусок экрана выбран — задай вопрос голосом, текстом или "
-                       f"{key_display(S.hotkey_listen)}", sticky=True)
+            self.heard(phrase("Кусок экрана выбран — задай вопрос голосом, текстом или {key}",
+                              key=key_display(S.hotkey_listen)), sticky=True)
             print(f"[кусок экрана] {img.width}×{img.height}")
 
     def export_history(self, query=""):
@@ -1497,14 +1463,14 @@ class App:
                 path = path[0] if path else None
             if path:
                 history.export_markdown(recs, path)
-                self.ui_q.put(("call", lambda: self.toast(f"Сохранено записей: {len(recs)}", "check")))
+                self.ui_q.put(("call", lambda: self.toast(phrase("Сохранено записей: {n}", n=len(recs)), "check")))
         threading.Thread(target=work, daemon=True).start()
 
     def open_help(self):
         from .ui_dialogs import help_sections
         self.show()
         self._expand_for_answer()
-        self.web.send("help", {"sections": help_sections(), "mode": self._mode_name()
+        self.web.send("help", {"sections": help_sections(), "mode": phrase(self._mode_name())
                                if (self.cli or self.client or self.provider) else ""})
 
     def open_wizard(self):
@@ -1543,8 +1509,8 @@ class App:
                 self.listen_session.stop()
                 self.listen_session = None
             w.send("mode", self._mode_payload(), key="mode")
-            self._write([(("Подключение к ИИ: " + self._mode_name() + "\n")
-                          if ok else (problem + "\n"), ("meta",) if ok else ("err",))])
+            self._write([(phrase("Подключение к ИИ: {name}", name=phrase(self._mode_name())) if ok else problem,
+                          ("meta",) if ok else ("err",))])
         if changed & ({k for _, k in HK_ACTIONS} | {"hotkey_move"}):
             self.hk.set_binds(self._hotkey_actions())
             w.send("hotkeys", self._hotkey_labels(), key="hotkeys")
