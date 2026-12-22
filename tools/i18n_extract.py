@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCALES = os.path.join(ROOT, "app", "locales")
 CYR = re.compile("[А-Яа-яЁёІіЇїЄєҐґ]")
 SKIP_FILES = {"prompts.py", "textfmt.py", "i18n.py", "__init__.py"}
-SKIP_FUNCS = {"command", "is_login_error", "split_wake", "is_junk", "_options", "answer_language_rule"}
+SKIP_FUNCS = {"command", "is_login_error", "split_wake", "is_junk", "_options"}
 SKIP_CALLS = {"print", "compile", "search", "match", "sub", "findall", "split", "startswith", "endswith", "replace",
               "strip", "lstrip", "rstrip", "lower", "upper", "encode", "get", "setdefault", "getattr", "hasattr"}
 LANGS = ("uk", "en")

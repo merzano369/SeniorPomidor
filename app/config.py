@@ -37,7 +37,7 @@ DEFAULTS = {
     "provider_vision": "auto",        # видит ли модель картинки: auto / yes / no
     "claude_cmd": "",                 # путь к claude.exe; "" — найти самому
     "cli_model": "sonnet",            # модель для «Клод, …»: sonnet / opus / haiku
-    "cli_effort": "medium",           # сколько думать: low / medium / high ("" — как в настройках Claude Code)
+    "cli_effort": "medium",           # сколько думать: low / medium / high ("" — по умолчанию для модели)
     "cli_image_mode": "inline",       # "inline" — картинка в сообщении; "file" — Claude открывает файл сам
     "api_model": "claude-sonnet-5-5",  # для режима API-ключа
     "max_tokens": 4096,
@@ -48,7 +48,7 @@ DEFAULTS = {
     # --- тон ответа (вкладка «Тон ответа»): добавляется к инструкциям, стандартным и своим ---
     "answer_length": "normal",        # short / normal / long — длина ответа на «Клод, …» и вопрос текстом
     "answer_tone": "neutral",         # friendly / neutral / formal
-    "answer_language": "program",     # program — как язык программы; question — как в вопросе; uk / en / ru
+    "answer_language": "question",    # question — как в вопросе; program — как язык программы; uk / en / ru
     "answer_wishes": "",              # свои пожелания словами
     "prompt_system": "",              # свои инструкции для «Клод, …» ("" — стандартные)
     "prompt_listen": "",              # свои инструкции для F7 ("" — стандартные)

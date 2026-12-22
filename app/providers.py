@@ -199,7 +199,7 @@ def to_openai(system, messages, vision):
                 else:
                     dropped = True
         if dropped:
-            parts.append({"type": "text", "text": "[скриншот экрана не передан: эта модель не видит картинки]"})
+            parts.append({"type": "text", "text": "[the screenshot was not sent: this model cannot see images]"})
         if all(p["type"] == "text" for p in parts):  # некоторые сервисы принимают только строку
             out.append({"role": m["role"], "content": "\n\n".join(p["text"] for p in parts)})
         else:

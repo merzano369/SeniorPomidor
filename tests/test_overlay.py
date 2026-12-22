@@ -299,6 +299,7 @@ def test_claude_env_and_errors():
     os.environ.update({"ANTHROPIC_API_KEY": "x", "ANTHROPIC_BASE_URL": "https://openrouter.ai", "CLAUDECODE": "1",
                        "CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_GIT_BASH_PATH": "C:\\git\\bash.exe"})
     env = clean_env()
+    assert env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
     for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID"):
         assert k not in env, k
     assert env["CLAUDE_CODE_GIT_BASH_PATH"] == "C:\\git\\bash.exe"
@@ -437,7 +438,7 @@ def test_providers():
     assert sent["messages"][1]["content"][0]["image_url"]["url"] == "data:image/png;base64,QUJD"
     S.update(provider_vision="no")                                    # модель без «зрения» — картинку не шлём
     pv.provider_ask(q, pv.current(), 8, "m1", "", msgs, cancel)
-    assert isinstance(fake.bodies[-1]["messages"][0]["content"], str) and "не передан" in fake.bodies[-1]["messages"][0]["content"]
+    assert isinstance(fake.bodies[-1]["messages"][0]["content"], str) and "was not sent" in fake.bodies[-1]["messages"][0]["content"]
     pv.provider_ask(q, pv.current(), 9, "bad", "", msgs, cancel)       # ошибки — понятным текстом
     err = [m for m in list(q.queue) if m[0] == "error"][-1][2]
     assert "404" in err and "Загрузить список" in pv.explain(err)
@@ -676,13 +677,24 @@ def test_prompts():
     from app import prompts
     base = prompts.listen_prompt()
     S.update(listen_style="detailed")
-    assert prompts.listen_prompt() != base and "до 60 слов" in prompts.listen_prompt()
+    assert prompts.listen_prompt() != base and "up to 60 words" in prompts.listen_prompt() and "up to 15 simple words" in prompts.listen_prompt()
     S.update(listen_style="short", prompt_listen="Свои правила")
     assert prompts.listen_prompt() == "Свои правила"
     S.update(prompt_listen="", student_style=False)
     assert "Дано" not in prompts.system_prompt()
     S.update(student_style=True)
     assert "Дано" in prompts.system_prompt() and prompts.listen_prompt() == base
+    # язык ответа: по умолчанию — как в вопросе; выбранный в настройках важнее; у материалов вопроса нет — язык программы
+    assert "language of the user's question" in prompts.system_prompt() and "Always reply in" not in prompts.system_prompt()
+    assert "language of the transcribed question" in base and "Always reply in" not in base
+    S.update(ui_language="uk")
+    assert prompts.analyze_prompt().endswith("Reply in Ukrainian.")
+    S.update(answer_language="program")
+    assert "Always reply in Ukrainian" in prompts.system_prompt() and "Always reply in Ukrainian" in prompts.listen_prompt()
+    S.update(answer_language="en")
+    assert "Always reply in English" in prompts.system_prompt() and prompts.analyze_prompt().endswith("Reply in English.")
+    S.reset("ui_language")
+    S.reset("answer_language")
 
 
 @test
@@ -746,12 +758,6 @@ def test_i18n():
             r.destroy()
     finally:
         i18n.load("ru")
-    from app.prompts import default_system_prompt
-    S.update(ui_language="en")
-    try:
-        assert "in English" in default_system_prompt()
-    finally:
-        S.reset("ui_language")
 
 
 # ---------------------------------------------------------------- окна (--ui)
@@ -1026,7 +1032,7 @@ def test_ui_main_window():
         pump(app, 0.8)
         assert web.last("begin")["src"] == "quick" and web.last("begin")["question"] == "Короче"
         assert not any(b["type"] == "image" for b in fake_cli_ask.calls[-1][0])
-        assert "короче" in fake_cli_ask.calls[-1][0][-1]["text"]
+        assert "shorter" in fake_cli_ask.calls[-1][0][-1]["text"]
         # голосовые команды
         app.command("скопируй код")
         assert app.root.clipboard_get() == "print(1)"
