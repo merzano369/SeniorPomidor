@@ -464,11 +464,12 @@ _FOLDERS = {
     "Desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
     "Programs": "{A77F5D77-2E2B-44C3-A6A2-ABA601054A51}",
     "Startup": "{B97D20BB-F46A-4C97-BA10-5E3608430854}",
+    "Downloads": "{374DE290-123F-4565-9164-39C4925E467B}",
 }
 
 
 def known_folder(name):
-    """Настоящая папка «Рабочий стол» / «Пуск → Программы» / «Автозагрузка» (с учётом OneDrive и т. п.)."""
+    """Настоящая папка «Рабочий стол» / «Пуск → Программы» / «Автозагрузка» / «Загрузки» (с учётом OneDrive и т. п.)."""
     if not IS_WIN:
         return os.path.expanduser("~")
 
@@ -482,7 +483,7 @@ def known_folder(name):
     shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wt.DWORD, wt.HANDLE,
                                              ctypes.POINTER(ctypes.c_wchar_p)]
     if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) != 0:
-        fallback = {"Desktop": r"~\Desktop", "Programs": r"~\AppData\Roaming\Microsoft\Windows\Start Menu\Programs",
+        fallback = {"Desktop": r"~\Desktop", "Downloads": r"~\Downloads", "Programs": r"~\AppData\Roaming\Microsoft\Windows\Start Menu\Programs",
                     "Startup": r"~\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"}[name]
         return os.path.expanduser(fallback)
     value = path.value
@@ -624,3 +625,11 @@ def open_path(path):
         os.startfile(path)
     else:
         subprocess.Popen(["xdg-open", path])
+
+
+def show_in_folder(path):
+    """Открыть папку файла, файл в ней выделен."""
+    if IS_WIN:
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+    else:
+        open_path(os.path.dirname(path))

@@ -205,6 +205,7 @@ Saved in `workspace\settings.json` and applied immediately.
   Light, Paper), program language; in “Ghost mode” the window fades when the mouse is not over it.
 - **Keyboard shortcuts**: reassign by pressing a key, conflict check.
 - **Materials**: list, text preview, removal.
+- **Notes**: the folder where class notes will be saved (Downloads by default), properties at the top of the file.
 - **System**: invisibility and its check, start with Windows, tray icon, chats, log, diagnostics, “Check & repair”, introduction.
 
 Six color themes, applied immediately without a restart:

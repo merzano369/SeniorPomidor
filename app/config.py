@@ -104,6 +104,10 @@ DEFAULTS = {
     "materials_max_chars": 150_000,
     "materials_hotwords": 30,
 
+    # --- конспект пары (app/notes.py) ---
+    "notes_folder": "",               # куда сохранять; "" — «Загрузки»
+    "notes_properties": False,        # предмет, дата и тема в формате YAML в начале файла
+
     # --- клавиши ---
     "hotkey_talk": "<f8>",            # следующая фраза — команда без «Клод»
     "hotkey_toggle": "<f9>",          # спрятать / показать окно

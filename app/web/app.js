@@ -427,7 +427,7 @@ const H = {
     if (start) toLast();
   },
   listen(p) { st.listen = p; drawState(); },
-  pair(p) { Object.assign(PAIR, p); drawState(); },
+  pair(p) { setPair(p); },
   mats(p) { st.mats = p.items || []; st.cut = !!p.cut; $("bMat").classList.toggle("on", st.mats.length > 0); drawChips(); },
   shot(p) { st.shot = p && p.w ? p : null; drawChips(); },
   shield(p) {

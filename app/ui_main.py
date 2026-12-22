@@ -28,6 +28,7 @@ from . import providers
 from . import commands
 from . import history
 from . import i18n
+from . import notes
 from .textfmt import last_code_block, split_wake, is_junk, thousands
 from .ui_theme import T, init_fonts, apply_theme
 from .phrase import join, phrase
@@ -137,6 +138,9 @@ class App:
         self.download_info = ""
         self.via_listen = False
         self.cur_is_listen = False
+        self.note = None                        # готовый конспект на экране «Конспект готов» (app/notes.py)
+        self.note_path = ""                     # куда он сохранён
+        self.note_saving = False
         self.hints = {}                         # номер подсказки → [услышанный вопрос, подсказка] — для уточнений к ней
         self._sys_announced = False
         self._sys_err_shown = False
@@ -443,15 +447,19 @@ class App:
         self.dirty = False
         self.last_render = time.time()
 
-    def _copy_text(self, text, what):
+    def _to_clipboard(self, text):
         try:
             self.root.clipboard_clear()
             self.root.clipboard_append(text)
             self.root.update()   # чтобы буфер сразу видели другие программы
         except tk.TclError as e:
             print("[буфер] не удалось скопировать:", e)
-            return
-        self.toast(phrase("Скопировано: {what}", what=phrase(what)), "copy")
+            return False
+        return True
+
+    def _copy_text(self, text, what):
+        if self._to_clipboard(text):
+            self.toast(phrase("Скопировано: {what}", what=phrase(what)), "copy")
 
     def _begin_exchange(self, question, img=None, region=False, src="voice", listen=False):
         self.ans_no += 1
@@ -989,8 +997,88 @@ class App:
 
     def listen_ui(self, action, value=None):
         """Сюда подключается логика новых кнопок вкладки «Слушать» (запись пар, конспект, вопрос к подсказке):
-        action и value присылает web/pair.js, показать состояние — self.web.send("pair", {…}). Пока есть только вид."""
-        self.toast("Эта кнопка пока не работает: готов только внешний вид", "info")
+        action и value присылает web/pair.js, показать состояние — self.web.send("pair", {…}). Работают кнопки готового
+        конспекта (note_…), но сам конспект пока никто не делает; остальное — только вид."""
+        fn = {"copy": self.note_copy, "save": self.note_save, "folder": self.pick_notes_folder,
+              "reveal": self.note_reveal}.get(action)
+        if fn and self.note:
+            fn()
+        else:
+            self.toast("Эта кнопка пока не работает: готов только внешний вид", "info")
+
+    # --- готовый конспект
+    def show_note(self, note):
+        """Показать «Конспект готов». Сюда отдаст конспект (словарь — в начале app/notes.py) тот, кто будет его писать."""
+        self.note = note
+        self.web.send("pair", {"stage": "ready", "subject": note.get("subject", ""), "secs": note.get("secs", 0),
+                               "doc": {"title": note.get("title", ""), "sections": note["sections"]}})
+        self._note_where()
+
+    def _note_where(self):
+        """Строка «Куда сохранить»: папка из настроек и название, под которым файл появится."""
+        self.note_path = ""
+        self.web.send("pair", {"path": notes.shown(notes.free_path(notes.folder(), notes.file_name(self.note))),
+                               "saved": False, "error": ""})
+
+    def note_copy(self):
+        if self._to_clipboard(notes.markdown(self.note)):
+            self.web.send("pair", {"copied": True})
+        else:
+            self.toast("Не получилось скопировать, попробуй ещё раз", "warn")
+
+    def note_save(self):
+        if self.note_saving:
+            return
+        self.note_saving, note, where = True, self.note, notes.folder()
+
+        def work():         # папка может быть на медленном или отключённом диске
+            path = err = ""
+            try:
+                path = notes.save(note, where)
+            except notes.SaveError as e:
+                err = e.args[0]
+                print("[конспект] не сохранился:", err)
+            except Exception as e:
+                err = phrase("Файл не записался: {err}", err=e)
+                print("[конспект] ошибка при сохранении:", repr(e))
+            self.ui_q.put(("call", lambda: done(path, err)))
+
+        def done(path, err):
+            self.note_saving = False
+            if note is self.note:
+                self.note_path = path
+                self.web.send("pair", {"saved": True, "error": "", "path": notes.shown(path)} if path else
+                              {"saved": False, "error": err})
+        threading.Thread(target=work, daemon=True, name="note-save").start()
+
+    def note_reveal(self):
+        if os.path.isfile(self.note_path):
+            winsys.show_in_folder(self.note_path)
+        else:
+            self.toast("Этого файла уже нет: его перенесли или удалили", "info")
+
+    def pick_notes_folder(self, win=None):
+        """Окно выбора папки для конспектов; win — окно, над которым его показать (настройки)."""
+        win = win or self.web.win
+
+        def work():
+            import webview
+            try:
+                kind = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+                path = win.create_file_dialog(kind, directory=notes.folder())
+            except Exception as e:
+                print("[конспект] окно выбора папки:", e)
+                return
+            if isinstance(path, (list, tuple)):
+                path = path[0] if path else None
+            if path:
+                self.ui_q.put(("call", lambda: self.set_notes_folder(str(path))))
+        threading.Thread(target=work, daemon=True).start()
+
+    def set_notes_folder(self, path):
+        S.update(notes_folder="" if notes.same_folder(path, notes.default_folder()) else path)
+        if self.note:
+            self._note_where()
 
     def listen_cancel(self):
         if not self.rec:
@@ -1544,6 +1632,8 @@ class App:
             w.send("mode", self._mode_payload(), key="mode")
             self._write([(phrase("Подключение к ИИ: {name}", name=phrase(self._mode_name())) if ok else problem,
                           ("meta",) if ok else ("err",))])
+        if "notes_folder" in changed and self.note:
+            self._note_where()
         if changed & ({k for _, k in HK_ACTIONS} | {"hotkey_move"}):
             self.hk.set_binds(self._hotkey_actions())
             w.send("hotkeys", self._hotkey_labels(), key="hotkeys")
