@@ -1,20 +1,27 @@
 # -*- coding: utf-8 -*-
 """Готовый конспект пары → обычный файл .md: текст, название и сохранение.
 
-Конспект — словарь {"date": "ГГГГ-ММ-ДД", "subject", "title", "secs", "sections": [{"title", "md", "check"}]};
-check — это место стоит перепроверить. Папка и свойства в начале файла — S.notes_folder и S.notes_properties."""
+Конспект — словарь {"id", "date": "ГГГГ-ММ-ДД", "subject", "title", "secs", "sections": [{"title", "md"}]}, из памяти лекций его
+собирает from_memory. Знак CHECK в тексте — это место стоит перепроверить: в файле «(проверь)», в окне — жёлтая метка.
+Папка и свойства в начале файла — S.notes_folder и S.notes_properties."""
 
 import errno
 import json
 import os
 import re
+from itertools import groupby
 
+from .db import memory
 from .system import winsys
 from .config import S
 from .i18n import tr
 from .phrase import phrase
 
 BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]+')       # Windows не разрешает их в названиях файлов
+CHECK = "\ue000"                                            # в обычном тексте такого знака не бывает; тот же — в web/pair.js
+# разделы конспекта называются в базе по-украински (memory_schema.sql), показываются — на языке программы
+SECTIONS = dict(zip("Терміни|Формули|Питання для повторення".split("|"),
+                    (phrase("Термины"), phrase("Формулы"), phrase("Вопросы для повторения"))))
 MAX_NAME = 120                                              # длинная тема обрезается: у пути в Windows есть предел
 
 CODE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]+`)", re.S)
@@ -51,6 +58,26 @@ def _line(text):
     return " ".join((text or "").split())
 
 
+def _item(head, body, check=False):
+    """Пункт списка: «- **Термин** (проверь): пояснение». Формула жирной не делается — это уже не формула."""
+    head, body = _line(head), (body or "").strip().replace("\r\n", "\n")
+    end = " " if head[-1:] in "?!.:…" else ": "
+    text = (head if re.search(r"[$*`\\]", head) else f"**{head}**") + f" {CHECK}" * bool(check) + (end + body if body else "")
+    return "- " + re.sub(r"\n(?=[^\n])", "\n  ", text)       # продолжение пункта — с отступом, иначе список оборвётся
+
+
+def from_memory(lecture_id):
+    """Последний конспект пары из памяти лекций; его ещё нет — None. Пустые разделы пропускаются."""
+    lecture, last = memory.lecture(lecture_id), memory.last_note(lecture_id)
+    if not lecture or not last:
+        return None
+    parts = [(phrase("Темы"), [_item(t["title"], t["summary"]) for t in memory.topics(lecture_id)])]
+    for name, items in groupby(last["items"], key=lambda i: i["section"]):
+        parts.append((SECTIONS.get(name, name), [_item(i["heading"], i["body"], i["needs_check"]) for i in items]))
+    return {"id": last["id"], "date": lecture["started_at"][:10], "subject": lecture["subject"], "title": lecture["title"],
+            "secs": lecture["duration_ms"] // 1000, "sections": [{"title": t, "md": "\n".join(x)} for t, x in parts if x]}
+
+
 def _properties(note):
     """Свойства в формате YAML. Названия — английские на любом языке программы: иначе смена языка сломала бы базу."""
     q = lambda v: json.dumps(v, ensure_ascii=False)     # строка JSON — правильная строка YAML с любыми знаками внутри
@@ -65,8 +92,7 @@ def markdown(note):
     if _line(note.get("title")):
         blocks.append("# " + _line(plain_markdown(note["title"])))
     for s in note["sections"]:
-        mark = f" ({tr('проверь')})" if s.get("check") else ""
-        blocks += [f"## {_line(plain_markdown(s['title']))}{mark}", plain_markdown(s["md"])]
+        blocks += [f"## {_line(plain_markdown(tr(s['title'])))}", plain_markdown(s["md"]).replace(CHECK, f"({tr('проверь')})")]
     return "\n\n".join(b for b in blocks if b) + "\n"
 
 

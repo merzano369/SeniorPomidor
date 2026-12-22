@@ -32,7 +32,7 @@ READY = {"stage": "ready", "subject": "Бази даних", "secs": 5692, "badg
          "doc": {"title": "Нормалізація: 2НФ і 3НФ", "sections": [
              {"title": "Теми", "md": "Функціональні залежності, 2НФ, 3НФ"},
              {"title": "Терміни", "md": "**Часткова залежність**: стовпець залежить від частини складеного ключа"},
-             {"title": "Формули", "md": "`A → B, B → C ⇒ A → C`", "check": True},
+             {"title": "Формули", "md": "`A → B, B → C ⇒ A → C` \ue000"},
              {"title": "Питання для повторення", "md": "Чим 3НФ відрізняється від 2НФ?\nКоли таблиця вже у 2НФ?"}]}}
 SCREENS = {
     "before": BEFORE,
@@ -49,7 +49,7 @@ HINTS = [("Що таке зовнішній ключ і навіщо він по
           "**Скажи:** Ні. Вона з’являється лише тоді, коли ключ складений.\n\nЧасткова залежність означає, що стовпець залежить від частини ключа. "
           "В одного стовпця частин немає.")]
 HINT_MORE = "**Скажи:** Наприклад, в оцінці є номер студента, а його ім’я лежить в іншій таблиці."
-NEXT = {"start": "live", "finish": "writing", "transcript": "ready", "save": "saved", "folder": "ready", "note": "writing", "silence_ok": "live"}
+NEXT = {"start": "live", "finish": "writing", "transcript": "ready", "save": "saved", "folder": "ready", "note": "ready", "back": "before", "silence_ok": "live"}
 
 
 def main():
