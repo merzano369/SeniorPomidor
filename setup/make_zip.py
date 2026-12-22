@@ -15,7 +15,7 @@ with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
     z.write(os.path.join(ROOT, "setup", "install.ps1"), "senior_pomidor/setup/install.ps1")
     for name in sorted(os.listdir(os.path.join(ROOT, "app"))):
         p = os.path.join(ROOT, "app", name)
-        if os.path.isfile(p) and name.endswith((".py", ".ico", ".png")):
+        if os.path.isfile(p) and name.endswith((".py", ".sql", ".ico", ".png")):
             z.write(p, "senior_pomidor/app/" + name)
     for name in sorted(os.listdir(os.path.join(ROOT, "app", "locales"))):   # переводы (украинский, английский)
         z.write(os.path.join(ROOT, "app", "locales", name), "senior_pomidor/app/locales/" + name)

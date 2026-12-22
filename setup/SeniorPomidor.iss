@@ -52,6 +52,7 @@ Name: "autostart"; Description: "Запускать вместе с Windows"; Gr
 Source: "..\overlay.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\app\*.py"; DestDir: "{app}\app"; Flags: ignoreversion
+Source: "..\app\*.sql"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "..\app\icon.ico"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "..\app\icon.png"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "..\app\web\*"; DestDir: "{app}\app\web"; Flags: ignoreversion recursesubdirs createallsubdirs
