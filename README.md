@@ -253,6 +253,19 @@ turned on separately: then every phrase from the microphone goes to the cloud, a
 `Удалить.bat` (“Uninstall”) removes the shortcuts and the `.venv` environment and, if you choose so, the downloaded models and
 the `workspace` folder (materials, settings, log).
 
+## Lecture database
+
+The program has a local SQLite database for classes: subjects, classes, recorded pieces, transcripts, topics, notes, F7 hints and
+the list of saved files, plus full-text search across all of it. It is the file `workspace\lectures\memory.db` on your computer;
+the database itself sends nothing anywhere.
+
+For now the “Class” section only shows classes and notes that are already in the database: recording a class and making notes from
+it are still in development.
+
+- Diagram of the tables: [`senior-pomidor-er.mmd`](app/db/senior-pomidor-er.mmd) (GitHub shows it as a picture).
+- Tables: [`memory_schema.sql`](app/db/memory_schema.sql), functions: [`memory.py`](app/db/memory.py), search:
+  [`memory_search.py`](app/db/memory_search.py).
+
 ## Privacy
 
 Your voice and computer sound are recognized locally and go nowhere, unless you turn on recognition through Groq yourself: then
