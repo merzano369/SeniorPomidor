@@ -808,7 +808,6 @@
   "материалы: файлы PDF, Word, PowerPoint, текст, картинки; файл можно и перетащить в окно": "materials: PDF, Word, PowerPoint, text, images; you can also drag a file into the window",
   "мгновенно": "instantly",
   "микрофон «{name}» не открылся: {err}": "the microphone “{name}” did not open: {err}",
-  "модель вписывается так: gpt://ID-каталога/yandexgpt/latest": "enter the model like this: gpt://folder-ID/yandexgpt/latest",
   "модель не скачана": "model not downloaded",
   "модель распознавания не загрузилась": "recognition model did not load",
   "на вкладке «Слушать»: звук компьютера не хранится даже в памяти": "on the “Listen” tab: computer sound is not kept even in memory",

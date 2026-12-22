@@ -64,9 +64,6 @@ PROVIDERS = [
     Provider("cerebras", "Cerebras — самые быстрые ответы", "https://api.cerebras.ai/v1", "llama-3.3-70b",
              "llama-3.3-70b", "https://cloud.cerebras.ai", False, True, "CEREBRAS_API_KEY",
              "есть бесплатный уровень; картинки не видит"),
-    Provider("yandex", "YandexGPT (Yandex Cloud)", "https://llm.api.cloud.yandex.net/v1", "", "",
-             "https://yandex.cloud/ru/docs/foundation-models/quickstart", False, True, "YANDEX_API_KEY",
-             "модель вписывается так: gpt://ID-каталога/yandexgpt/latest"),
     # --- на своём компьютере
     Provider("ollama", "Ollama — модель на этом компьютере (без интернета)", "http://localhost:11434/v1",
              "llama3.2-vision", "llama3.2-vision", "https://ollama.com/download", True, False, "",
