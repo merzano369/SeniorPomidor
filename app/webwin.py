@@ -188,6 +188,10 @@ class Bridge(PageBridge):
     def listen_toggle(self):
         self._post(self._app.listen_toggle)
 
+    def listen_ui(self, action, value=None):
+        """Остальные кнопки вкладки «Слушать»; действия и данные раздела «Пара» описаны в начале web/pair.js."""
+        self._post(self._app.listen_ui, str(action), value)
+
     # --- чаты
     def chats(self, query=""):
         from . import history

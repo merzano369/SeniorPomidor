@@ -29,6 +29,7 @@ const ICONS = {
   image: '<rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.500" cy="8.500" r="1.200"/><path d="M4 14l4-3 2.500 2 2.500-2.500 4 3.500"/>',
   slides: '<rect x="3" y="4" width="14" height="9" rx="1.500"/><path d="M10 13v3M7 17h6"/>',
   paste: '<rect x="5" y="4.500" width="10" height="12.500" rx="2"/><path d="M8 4.500V3h4v1.500M8 9h4M8 12h4"/>',
+  pencil: '<path d="M12.500 4.500l3 3L7 16H4v-3z"/>', warn: '<path d="M10 3.500L17.500 16.500h-15zM10 8.500v3.500M10 14.300v.1"/>', rec: '<circle cx="10" cy="10" r="8"/><circle cx="10" cy="10" r="3.500" fill="currentColor"/>',
   trash: '<path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.600L14 6"/>', download: '<path d="M10 3v9M6 8.500l4 4 4-4M4 16h12"/>',
   login: '<path d="M11 4h4a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-4M3 10h8M8 7l3 3-3 3"/>',
   power: '<path d="M10 3v6M6 5.500a6 6 0 1 0 8 0"/>', book: '<path d="M10 5.500C8.500 4.300 6 4 3.500 4.300v10.500C6 14.500 8.500 14.800 10 16c1.500-1.200 4-1.500 6.500-1.200V4.300C14 4 11.500 4.300 10 5.500zM10 5.500V16"/>',
@@ -142,7 +143,7 @@ document.addEventListener("keydown", e => {
 
 // ======================================================================= подсказки, сообщения, вопрос «да / нет»
 document.body.insertAdjacentHTML("beforeend", '<div id="toast" role="status"></div><div id="tip"></div>' +
-  '<div id="modal"><div class="box" role="dialog"><div id="modalTxt"></div><div class="btns"><button id="modalNo" class="btn">Отмена</button><button id="modalYes" class="btn pri">Да</button></div></div></div>');
+  '<div id="modal"><div class="box" role="dialog"><h2 id="modalTitle" hidden></h2><div id="modalTxt"></div><div class="btns"><button id="modalNo" class="btn">Отмена</button><button id="modalYes" class="btn pri">Да</button></div></div></div>');
 let tipT;
 document.addEventListener("pointerover", e => {
   const t = e.target.closest("[data-tip]"), tip = $("tip");
@@ -164,9 +165,15 @@ function toast(icon, text) {
   clearTimeout(toastT);
   toastT = setTimeout(() => $("toast").classList.remove("on"), 2200);
 }
-function ask(text, yes, yesText) {      // yes нет — просто сообщение с кнопкой «Понятно»
+// yes нет — просто сообщение с кнопкой «Понятно»; stay = {title, no} — вопрос с заголовком, где главная кнопка — «остаться»
+function ask(text, yes, yesText, stay) {
   $("modalTxt").textContent = text;
+  $("modalTitle").hidden = !stay;
+  $("modalTitle").textContent = stay ? stay.title : "";
+  $("modal").classList.toggle("stay", !!stay);
   $("modalNo").hidden = !yes;
+  $("modalNo").textContent = stay ? stay.no : "Отмена";
+  $("modalNo").classList.toggle("pri", !!stay); $("modalYes").classList.toggle("pri", !stay);
   $("modalYes").textContent = yes ? yesText || "Да" : "Понятно";
   $("modal").classList.add("on");
   $("modalYes").onclick = () => { $("modal").classList.remove("on"); if (yes) yes(); };

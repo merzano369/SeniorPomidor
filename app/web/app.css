@@ -6,7 +6,8 @@ html.ghostpreview #win { opacity: var(--ghost) !important; }
 .dot { width: 10px; height: 10px; border-radius: 5px; flex: none; background: var(--faint); }
 .dot.on { background: var(--accent); } .dot.rec { background: var(--rec); } .dot.err { background: var(--err); } .dot.warn { background: var(--warn); }
 .dot.pulse { animation: pulse 1.2s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: .35; } }
+.dot.rec.pulse { animation: rec 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } } @keyframes rec { 50% { opacity: .6; } }
 
 /* шапка */
 #head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px; height: 64px; flex: none; }
@@ -17,6 +18,7 @@ html.ghostpreview #win { opacity: var(--ghost) !important; }
 #tabs button { font-size: 15px; }
 #pill { display: none; height: 44px; max-width: 100%; min-width: 0; padding: 0 14px; border-radius: 17px; background: var(--well); font-size: 14px; font-weight: 500; align-items: center; gap: 8px; white-space: nowrap; }
 #pillTxt { overflow: hidden; text-overflow: ellipsis; }
+#pillTime { font-family: var(--mono); }
 #pillKey { padding: 2px 7px; border-radius: 7px; background: var(--fill); font-size: 12px; color: var(--ic); }
 html.island #head { padding: 10px 12px; }
 html.island #tabs, html.island #body { display: none; }
@@ -76,15 +78,44 @@ html.island .rz { display: none; }
 .card:not(.cur):not(:hover) .acts:not(.need) { visibility: hidden; }
 .sys { display: flex; gap: 8px; font-size: 13px; line-height: 20px; color: var(--muted); } .sys svg { margin-top: 2px; } .sys.err { color: var(--err); }
 
-/* слушать */
-#lstate { display: flex; align-items: center; gap: 10px; padding: 12px 20px 6px; min-height: 42px; font-size: 14px; color: var(--ic); }
-#wave { display: none; flex: 1; min-width: 40px; height: 18px; } #recT { font-family: var(--mono); font-size: 13px; }
-html.recording #wave { display: block; }
-.heardq { font-size: var(--fs); line-height: 1.53; color: var(--muted); display: flex; flex-direction: column; gap: 10px; }
-.heardq .qtext { padding: 0; background: none; border-radius: 0; font-size: inherit; line-height: inherit; } .heardq .qtext:last-of-type { color: var(--fg); font-weight: 500; }
-.tipc { padding: 16px; border-radius: 20px; background: var(--well); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.tipc > small { font-size: 13px; color: var(--muted); } .say { font-weight: 500; margin-bottom: 10px; } .a .more-t { color: var(--muted); font-size: .93em; margin-bottom: 4px; }
-#lbar { display: none; gap: 10px; } #lbar .btn { height: 52px; border-radius: 20px; font-size: 15px; } #bPause { padding: 0 22px; } #bListen { flex: 1; }
+/* слушать — по макетам design/mockups/06-listen-tab: разделы «Подсказки» и «Пара» */
+#sect { display: flex; margin: 12px 20px 0; border-radius: 18px; background: var(--well2); }
+#sect button { flex: 1 1 0; min-width: 0; height: 44px; padding: 0; border-radius: 15px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; display: grid; place-items: center; }
+#tabs button { display: flex; align-items: center; gap: 8px; }
+#lnote { display: flex; align-items: center; gap: 10px; margin: 16px 20px 0; font-size: 14px; color: var(--ic); } #lnoteTxt { flex: 1; min-width: 0; }
+#hintsEmpty { flex: 1; min-height: 0; padding: 12px 20px 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; text-align: center; }
+#hintsEmpty > div { max-width: 330px; } #hintsEmpty h1 { font-size: 18px; line-height: 26px; font-weight: 600; } #hintsEmpty p { margin-top: 6px; line-height: 23px; color: var(--muted); }
+#feedListen { padding-top: 16px; } #feedListen .card { gap: 12px; } #feedListen .card + .card { margin-top: 26px; } #feedListen .card:not(.cur) .acts { margin-bottom: -22px; }
+#recb { padding: 4px 6px 4px 16px; min-height: 52px; border-radius: 20px; background: color-mix(in srgb, var(--accent) 16%, transparent); display: flex; align-items: center; gap: 12px; }
+#recTxt { font-weight: 500; white-space: nowrap; } #recT { font-family: var(--mono); font-size: 14px; } .wave { flex: 1; min-width: 0; width: 0; height: 20px; }
+.heardq { display: flex; align-items: flex-start; gap: 8px; } .heardq > div { flex: 1; min-width: 0; } .heardq .ib { margin-right: -8px; }
+.heardq small, .tipc > small { display: block; font-size: 13px; line-height: 18px; color: var(--muted); }
+.heardq .qtext { margin-top: 4px; padding: 0; background: none; border-radius: 0; font-size: .93em; line-height: 1.5; color: var(--muted); } .heardq .thumb { margin-top: 8px; }
+.tipc { padding: 16px; border-radius: 20px; background: var(--well); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.tipc .say { font-size: 1.2em; line-height: 1.5; font-weight: 600; margin-bottom: 8px; } .tipc .say ~ p, .a .more-t { color: var(--muted); }
+#follow { height: 56px; padding: 6px 6px 6px 16px; border-radius: 20px; background: var(--well); display: flex; align-items: center; gap: 8px; }
+#fInp { flex: 1; min-width: 0; height: 44px; padding: 0; border: 0; background: transparent; font-size: 15px; outline: none !important; } #fSend { background: var(--fill); }
+#lbar { display: none; flex-wrap: wrap; gap: 10px; } #lbar .btn { height: 52px; padding: 0 16px; border-radius: 20px; font-size: 15px; gap: 10px; flex: 1 0 auto; } #lbar .grow { flex-grow: 1000; }   /* узкое окно: кнопки встают в два ряда во всю ширину */
+#lbar kbd { padding: 2px 8px; border-radius: 7px; background: var(--well); font-size: 13px; font-weight: 400; } #lbar .pri kbd { background: color-mix(in srgb, var(--on-accent) 14%, transparent); }
+
+/* раздел «Пара»: до записи → запись → конспект готовится → конспект готов */
+#pair { flex: 1; min-height: 0; padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; font-size: 15px; line-height: 23px; } #pair > * { flex: none; }
+#pair small { display: block; font-size: 13px; line-height: 20px; color: var(--muted); } #pair h1 { font-size: 18px; line-height: 26px; font-weight: 600; } #pair h2 { font-size: 13px; line-height: 18px; font-weight: 500; color: var(--muted); }
+#pair b { font-weight: 500; } #pair .list { display: flex; flex-direction: column; gap: 8px; } #pair .g { flex: 1; min-width: 0; overflow-wrap: anywhere; } #pair .a { font-size: inherit; line-height: inherit; user-select: text; }
+.pbox { padding: 16px; border-radius: 20px; background: var(--well); display: flex; flex-direction: column; gap: 6px; }
+.pbox.head { padding: 12px 12px 14px 16px; gap: 8px; } .prow { display: flex; align-items: center; gap: 10px; } #pair .btn { padding: 0 14px; }
+#pTime { font: 500 18px var(--mono); } #pTime.off { color: var(--muted); } #pSubj { flex: 1; min-width: 0; } #pSubj span { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; } #pSubj svg { width: 18px; height: 18px; }
+.psub { flex: 1; min-width: 0; font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pok { display: flex; align-items: center; gap: 8px; min-width: 0; } .pok svg { color: var(--ok); } #pair .pok.warn small { color: var(--warn); } .pok .wave { height: 14px; margin-left: 4px; } #pair .btn.quiet { height: 20px; margin-left: auto; padding: 0 6px; font-size: 13px; }
+.past { min-height: 64px; padding: 10px 10px 10px 16px; border-radius: 17px; background: color-mix(in srgb, var(--fill-low) 70%, transparent); display: flex; align-items: center; gap: 12px; } .past b, .psteps b { display: block; line-height: 22px; } .past .done { padding-right: 6px; font-size: 13px; color: var(--ok); white-space: nowrap; }
+.pabout .a + .a, .pline .a { color: var(--muted); } .pline { display: flex; gap: 14px; } .pline time { width: 44px; flex: none; font-family: var(--mono); font-size: 13px; color: var(--muted); } .pline:last-child .a.now { color: var(--fg); }
+.pwarn { gap: 14px; background: color-mix(in srgb, var(--warn) 15%, transparent); } .pwarn h1 { font-size: 17px !important; line-height: 24px !important; } .pwarn .msg { display: flex; gap: 12px; } .pwarn .msg > svg { width: 22px; height: 22px; color: var(--warn); } .pwarn p { margin-top: 4px; }
+.pwarn .pkv { padding-top: 14px; border-top: 1px solid var(--line); } .pkv { display: flex; align-items: center; gap: 12px; } #pair .pkv small { line-height: 18px; } .pkv .v { font-size: 14px; line-height: 21px; }
+.psteps { gap: 18px; } .psteps > .s { display: flex; align-items: center; gap: 14px; } .psteps i { width: 28px; height: 28px; flex: none; border-radius: 14px; display: grid; place-items: center; background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); } .psteps i svg { width: 18px; height: 18px; }
+.psteps i.now { background: none; border: 8px solid var(--accent); animation: pulse 1.6s ease-in-out infinite; } .pbar { height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; } .pbar div { height: 100%; border-radius: 3px; background: var(--accent); }
+.pdoc { gap: 14px; } .pdoc > b { font-size: 17px; line-height: 24px; font-weight: 600 !important; } #pair .pdoc h2 { margin-bottom: 3px; color: var(--accent); } .pdoc .a p { margin-bottom: 6px; } .pdoc .a :not(pre) > code { padding: 0; background: none; font-size: 14px; }
+.tag.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); padding: 2px 8px; }
 
 /* низ окна */
 #foot { flex: none; padding: 8px 14px 14px; display: flex; flex-direction: column; gap: 8px; }
@@ -102,7 +133,7 @@ html.recording #wave { display: block; }
 #modelTxt { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #ask .bar #send { border-radius: 20px; background: var(--accent); color: var(--on-accent); } #send:hover { filter: brightness(1.06); }
 #ask .bar #bMic.on { background: var(--accent); color: var(--on-accent); }
-html.t-listen #ask { display: none; } html.t-listen #lbar { display: flex; } html.t-listen #down { bottom: 90px; }
+html.t-listen #ask, html:not(.t-listen) #follow, html.t-pair #follow, html.t-pair #chips, html.t-pair #down { display: none; } html.t-listen #lbar { display: flex; } html.t-listen #down { bottom: 156px; }
 #clickBadge { margin: 0 20px 4px; padding: 8px 14px; border-radius: 14px; background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent2); font-size: 13px; }
 
 /* меню чатов */
@@ -132,5 +163,6 @@ html.chats #chats { display: flex; }
 #hideHint { position: absolute; inset: 0; z-index: 60; display: none; place-items: center; padding: 14px; background: var(--scrim); } #hideHint.on { display: grid; }
 #hideHint .box { width: 100%; max-width: 480px; padding: 24px; border-radius: 28px; background: color-mix(in srgb, var(--bg) 96%, transparent); box-shadow: 0 18px 44px rgba(20,24,32,.35); display: flex; flex-direction: column; gap: 18px; }
 #hideHint .row { display: flex; align-items: center; gap: 18px; } #hideHint h1 { font-size: 18px; line-height: 26px; font-weight: 600; } #hideHint p { margin-top: 4px; font-size: 15px; line-height: 23px; color: var(--ic); }
-#hhKey { min-width: 68px; height: 60px; padding: 0 12px; flex: none; border-radius: 17px; background: #e3e6ea; color: #14202f; box-shadow: 0 4px 0 #9ea5af; font-size: 19px; display: grid; place-items: center; } #hhOk { align-self: flex-end; height: 46px; padding: 0 24px; border-radius: 17px; font-size: 15px; }
+.bigkey { min-width: 68px; height: 60px; padding: 0 12px; flex: none; border-radius: 17px; background: #e3e6ea; color: #14202f; box-shadow: 0 4px 0 #9ea5af; font-size: 19px; display: grid; place-items: center; } #heKey { min-width: 76px; height: 64px; font-size: 21px; font-weight: 500; }
+#hhOk { align-self: flex-end; height: 46px; padding: 0 24px; border-radius: 17px; font-size: 15px; }
 #zoom { position: absolute; inset: 0; z-index: 72; display: none; place-items: center; background: rgba(15,17,20,.85); padding: 10px; } #zoom.on { display: grid; } #zoom img { max-width: 100%; max-height: 100%; border-radius: 12px; }

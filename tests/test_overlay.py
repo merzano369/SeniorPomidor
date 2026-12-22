@@ -1219,6 +1219,8 @@ def test_ui_main_window():
         assert web.last("listen")["paused"]
         app.listen_toggle()
         assert not web.last("listen")["paused"]
+        app.listen_ui("start")          # у «Пары» готов только вид: кнопка честно говорит, что пока не работает
+        assert "не работает" in web.last("toast")["text"] and not web.last("pair") and not app.rec
         app.set_click_through(True)
         assert web.through and web.last("click")["on"] and web.last("click")["key"] == "Ctrl+Alt+X"
         app.set_click_through(False)
@@ -1400,6 +1402,8 @@ def test_web_window():
     if not webwin.available():
         return "пропущен (нет pywebview)"
     from app import ui_main
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import listen_demo
     _patch_devices()
     S.update(pos_x=60, pos_y=60, width=520, height=700, ui_language="en")
     app = ui_main.App()
@@ -1482,6 +1486,31 @@ def test_web_window():
             app.ui_q.put(("call", lambda: app.ask("чем процесс отличается от потока", screen=False, listen=True)))
             res["say"] = wait(lambda: n(".card .say") >= 1)
             res["say_tab"] = js("document.documentElement.classList.contains('t-listen')")
+            res["say_sect"] = js("[$('hints').hidden, $('feedListen').hidden, $('hintsEmpty').hidden, $('follow').hidden].join()")
+            # раздел «Пара»: все экраны рисуются, переведены, нажатие доходит до программы
+            clicked = []
+            app.listen_ui = lambda action, value=None: clicked.append((action, value))
+            js("document.querySelector('#sect [data-sect=pair]').click()")
+            res["pair"] = {}
+            for name, data in listen_demo.SCREENS.items():
+                app.web.send("pair", data)
+                wait(lambda: js("PAIR.stage + (PAIR.silent ? '!' : '')") == data["stage"] + ("!" if data.get("silent") else ""))
+                res["pair"][name] = (n("#pair > *"), js("[...document.querySelectorAll('#lbar button')].map(b => b.dataset.do || 'F7').join()"),
+                                     js(LEFT), n("select, [title]"), js("$('pair').scrollWidth <= $('pair').clientWidth"))
+                js("(document.querySelector('#lbar [data-do]') || document.body).click()")
+            app.web.send("pair", listen_demo.SCREENS["live"])
+            wait(lambda: js("pairLive()"))
+            # новое время не пересоздаёт кнопки (иначе кнопка исчезла бы под мышкой)
+            js("document.querySelector('#pair [data-do=pause]').mark = 1")
+            app.web.send("pair", {"secs": 3661})
+            res["pair_time"] = wait(lambda: js("$('pTime').textContent") == "1:01:01") and js("document.querySelector('#pair [data-do=pause]').mark") == 1
+            js("$('bQuit').click()")
+            res["pair_quit"] = js("$('modal').classList.contains('stay') && $('modalTxt').textContent.startsWith('61 min recorded')")
+            js("$('modalNo').click(); setTab('ask')")
+            res["pair_dot"] = js("!$('tabDot').hidden && !$('modal').classList.contains('on')")
+            wait(lambda: len(clicked) >= 5)
+            res["pair_clicked"] = [a for a, _ in clicked]
+            app.web.send("pair", listen_demo.SCREENS["before"])
             # второе окно (настройки): тоже невидимо для захвата и не на панели задач, закрывается без последствий
             app.ui_q.put(("call", lambda: app.open_settings("models")))
             res["set_ready"] = wait(lambda: app.settings_win is not None and app.settings_win.ready, 15)
@@ -1535,6 +1564,12 @@ def test_web_window():
     assert 0 <= res["top"] <= 30, f"новый вопрос должен вставать в верх окна: {res['top']}"
     assert res["kept"] == 0 and res["down"], f"пролистанное окно не должно уезжать: {res}"
     assert res["say"], "«Скажи:» должно быть отдельным блоком"
+    assert res["say_sect"] == "false,false,true,false", res["say_sect"]
+    bars = {"before": "start,F7", "live": "about,F7", "silence": "pause,silence_ok", "writing": "transcript", "ready": "transcript,save"}
+    for name, (blocks, bar, left, native, fits) in res["pair"].items():
+        assert blocks >= 3 and bar == bars[name] and left == [] and native == 0 and fits, (name, res["pair"][name])
+    assert res["pair_clicked"] == ["start", "about", "pause", "transcript", "transcript"], res["pair_clicked"]
+    assert res["pair_time"] and res["pair_quit"] and res["pair_dot"], res
     assert res["island_h"] < 90 and res["full_h"] > 400, res
     assert res["ghost_away"] and res["ghost_over"], "призрачный режим: окно должно знать, над ним ли мышка"
     assert res["en_tip"] == "Settings", res

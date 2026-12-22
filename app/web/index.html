@@ -16,8 +16,8 @@
     <button class="ib" id="bMenu" data-ic="menu" aria-label="Все чаты" data-tip="Все чаты"></button>
     <button id="shield" class="ok" data-ic="eyeoff" aria-label="Невидимо для показа и записи экрана" data-tip="Невидимо для показа и записи экрана"></button>
     <div id="mid">
-      <div class="seg" id="tabs"><button data-tab="ask" aria-pressed="true">Спросить</button><button data-tab="listen" aria-pressed="false">Слушать</button></div>
-      <button id="pill"><span class="dot"></span><span id="pillTxt"></span><kbd id="pillKey"></kbd></button>
+      <div class="seg" id="tabs"><button data-tab="ask" aria-pressed="true">Спросить</button><button data-tab="listen" aria-pressed="false"><span class="dot rec pulse" id="tabDot" hidden></span><span>Слушать</span></button></div>
+      <button id="pill"><span class="dot"></span><span id="pillTxt"></span><span id="pillTime" hidden></span><kbd id="pillKey"></kbd></button>
     </div>
     <button class="ib" id="bGear" data-ic="sliders" aria-label="Настройки" data-tip="Настройки"></button>
     <button class="ib" id="bCompact" aria-label="Свернуть до шапки" data-tip="Свернуть до шапки"></button>
@@ -30,8 +30,15 @@
       <div class="feed scroll" id="feedAsk" tabindex="-1"></div>
     </section>
     <section id="viewListen" class="view" hidden>
-      <div id="lstate"><span class="dot"></span><span id="lstateTxt"></span><canvas id="wave" width="240" height="36"></canvas><span id="recT"></span></div>
-      <div class="feed scroll" id="feedListen" tabindex="-1"></div>
+      <div class="seg" id="sect"><button data-sect="hints" aria-pressed="true"><span>Подсказки</span><span class="badge" id="nHints" hidden></span></button><button data-sect="pair" aria-pressed="false"><span class="dot rec pulse" id="pairDot" hidden></span><span>Пара</span><span class="badge" id="nPair" hidden></span></button></div>
+      <div id="hints" class="view">
+        <div id="lnote" hidden><span class="dot"></span><span id="lnoteTxt"></span><button class="btn" id="bResume">Продолжить</button></div>
+        <div id="hintsEmpty"><kbd class="bigkey" id="heKey"></kbd><div><h1>Преподаватель что-то спрашивает?</h1><p id="heTxt"></p></div></div>
+        <div class="feed scroll" id="feedListen" tabindex="-1">
+          <div id="recb" hidden><span class="dot on pulse"></span><span id="recTxt"></span><canvas class="wave" id="wave"></canvas><span id="recT"></span><button class="ib" id="bRecX" data-ic="close" aria-label="Отменить запись" data-tip="Отменить запись"></button></div>
+        </div>
+      </div>
+      <div id="pair" class="scroll" tabindex="-1" hidden></div>
     </section>
     <button id="down" class="ib" data-ic="arrowdown" aria-label="К последнему ответу" data-tip="К последнему ответу"></button>
 
@@ -48,7 +55,8 @@
           <button class="ib" id="send" aria-label="Отправить"></button>
         </div>
       </div>
-      <div id="lbar"><button id="bPause" class="btn"></button><button id="bListen" class="btn pri"></button></div>
+      <div id="follow" hidden><input id="fInp" type="text" autocomplete="off" spellcheck="false" aria-label="Спроси ещё про эту подсказку" placeholder="Спроси ещё про эту подсказку"><button class="ib" id="fSend" data-ic="send" aria-label="Отправить"></button></div>
+      <div id="lbar"></div>
     </footer>
   </main>
 
@@ -61,12 +69,13 @@
   </nav>
 
   <div id="panel"><div id="panelBody" class="scroll"></div></div>
-  <div id="hideHint"><div class="box"><div class="row"><kbd id="hhKey"></kbd><div><h1>Окно сейчас спрячется</h1><p id="hhTxt"></p></div></div>
+  <div id="hideHint"><div class="box"><div class="row"><kbd class="bigkey" id="hhKey"></kbd><div><h1>Окно сейчас спрячется</h1><p id="hhTxt"></p></div></div>
     <button class="btn pri" id="hhOk">Понятно</button></div></div>
   <div id="zoom"><img id="zoomImg" alt=""></div>
   <div class="rz" data-e="l"></div><div class="rz" data-e="r"></div><div class="rz" data-e="b"></div><div class="rz" data-e="bl"></div><div class="rz" data-e="br"></div>
 </div>
 <script src="base.js"></script>
+<script src="pair.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
