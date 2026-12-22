@@ -58,6 +58,8 @@ Source: "..\app\web\*"; DestDir: "{app}\app\web"; Flags: ignoreversion recursesu
 Source: "..\app\locales\*.json"; DestDir: "{app}\app\locales"; Flags: ignoreversion
 Source: "install.ps1"; DestDir: "{app}\setup"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.ru.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.uk.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\КАК ЗАПУСТИТЬ.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\Промпт для конспекта.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\Установить.bat"; DestDir: "{app}"; Flags: ignoreversion

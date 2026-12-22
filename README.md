@@ -1,250 +1,265 @@
 # Senior Pomidor
 
-Голосовой помощник поверх всех окон для Windows. Версия 3.0.
+**English** · [Русский](README.ru.md) · [Українська](README.uk.md)
 
-Окно поверх всех программ. Говоришь «Клод, …» — он делает скриншот экрана и отвечает текстом.
-Нажимаешь **F7**, когда на компьютере звучит вопрос (лекция, созвон, видео), — он распознаёт вопрос и подсказывает,
-что ответить. **Окно не видно на демонстрации экрана** (Zoom, Teams, Discord, Google Meet, OBS, скриншоты) —
-у тебя на мониторе оно видно как обычно.
+A voice assistant for Windows that stays on top of all windows. Version 3.0.
 
-<p align="center"><img src="docs/screenshots/main.png" alt="Главное окно: решение задачи по куску экрана и ответ с кодом" width="820"></p>
+One window, two modes. **Ask**: you ask the question yourself, by voice or by typing, and the assistant sees your screen.
+**Listen**: the assistant listens to computer sound and answers the question it heard.
+**The window is not visible when you share your screen** (Zoom, Teams, Discord, Google Meet, OBS, screenshots), while on
+your own monitor you see it as usual.
 
-Работает по твоей подписке claude.ai (Pro/Max) через Claude Code — API-ключ не нужен. Запросы тратят те же лимиты
-подписки, что и обычный чат. Можно отвечать и через **других провайдеров по ключу**: ChatGPT (OpenAI), Google Gemini,
-OpenRouter, DeepSeek, Groq, Mistral, xAI (Grok), модель на своём компьютере (Ollama, LM Studio) или любой сервис,
-совместимый с OpenAI.
+<p align="center"><img src="docs/screenshots/en/main.png" alt="Main window: a problem solved from a part of the screen, and an answer with code" width="820"></p>
 
-## Установка (Windows 10/11)
+It works with your claude.ai subscription (Pro/Max) through Claude Code, so no API key is needed. Questions count towards
+the same subscription limits as the regular chat. You can also use **other providers with a key**: ChatGPT (OpenAI), Google
+Gemini, OpenRouter, DeepSeek, Groq, Mistral, xAI (Grok), a model on your own computer (Ollama, LM Studio) or any
+OpenAI-compatible service.
 
-Нужны Windows 10 (версия 2004 или новее) или Windows 11, интернет и подписка Claude Pro/Max — или ключ другого
-сервиса.
+## Two modes
 
-1. На [странице проекта](https://github.com/merzano369/SeniorPomidor) нажми зелёную кнопку **Code → Download ZIP**
-   ([прямая ссылка](https://github.com/merzano369/SeniorPomidor/archive/refs/heads/main.zip)).
-2. Распакуй архив целиком (правой кнопкой → «Извлечь всё») туда, где программа будет жить.
-3. Дважды кликни **`Установить.bat`**. Он сам найдёт Python 3.10–3.14 (или поставит отдельный, только для программы),
-   создаст окружение и скачает библиотеки. Первый раз это несколько минут, права администратора не нужны.
+Switch between them at the top of the window.
 
-Windows может показать «Система Windows защитила ваш компьютер» — файл не подписан платной подписью:
-нажми «Подробнее» → «Выполнить в любом случае».
+| | **Ask** | **Listen** |
+|---|---|---|
+| Where the question comes from | you: by voice (“Claude, …” or F8) or by typing | computer sound: a lecture, a video, a call |
+| How to ask | just say it or type it | **F7** at the start of the question and again at the end |
+| What the assistant sees | a screenshot, or the part you selected (F10) | the recognized question and a screenshot |
+| What the answer is like | detailed, like in a regular chat: solution, formulas, code | short, in plain words, plus a few points with details |
+| What it is for | working through a problem, code, a chart or text on the screen | understanding what a lecture or video is talking about |
 
-Мастер настройки (откроется после установки):
+In both modes the answer takes your [materials](#materials-paperclip) into account, and has the buttons “Shorter”,
+“More detail”, “Simpler” and “Example” below it.
 
-1. **Claude Code** — найдёт или установит его, уберёт старую сломанную копию из npm, поможет войти
-   (`/login` аккаунтом claude.ai) и проверит вход пробным вопросом;
-2. **Конфликты настроек** — найдёт чужой адрес сервера или ключ в настройках Claude Code и в переменных среды
-   Windows (из-за них бывает ошибка «401 User not found»), уберёт их с резервной копией;
-3. **Видеокарта** — если есть NVIDIA, докачает библиотеки CUDA (0,7–1,2 ГБ) и проверит работу;
-4. **Модели распознавания** — рекомендованные для твоего компьютера отмечены, скачивание с прогрессом;
-5. **Микрофон и звук компьютера** — индикаторы громкости, «скажи „Клод, привет“», «включи любое видео»;
-6. **Клавиши** — F7/F8/F9/F10, можно переназначить нажатием;
-7. **Ярлыки** — «Senior Pomidor» на рабочем столе и в «Пуске» (по желанию — запуск вместе с Windows).
+## Installation (Windows 10/11)
 
-Дальше запускай ярлыком **«Senior Pomidor»** — без чёрного окна консоли.
+You need Windows 10 (version 2004 or later) or Windows 11, an internet connection and a Claude Pro/Max subscription, or a
+key from another service.
 
-Повторный запуск `Установить.bat` ничего не ломает — только доделывает, чего не хватает. Мастер можно открыть и потом:
-настройки → «Система» → «Проверить и починить».
+1. On the [project page](https://github.com/merzano369/SeniorPomidor) click the green **Code → Download ZIP** button
+   ([direct link](https://github.com/merzano369/SeniorPomidor/archive/refs/heads/main.zip)).
+2. Extract the whole archive (right-click → “Extract All”) to the place where the program will live.
+3. Double-click **`Установить.bat`** (“Install”). It finds Python 3.10–3.14 (or installs a separate copy just for this
+   program), creates an environment and downloads the libraries. The first time takes a few minutes; administrator rights
+   are not needed.
 
-При первом запуске откроется короткое знакомство: два режима и главные клавиши, которые можно тут же попробовать.
-Показать его снова — настройки → «Система» → «Показать знакомство».
+Windows may show “Windows protected your PC”, because the file is not signed with a paid certificate: click “More info” →
+“Run anyway”.
 
-<p align="center"><img src="docs/screenshots/welcome.png" alt="Знакомство при первом запуске" width="720"></p>
+The setup wizard opens after installation:
 
-## Как пользоваться
+1. **Claude Code**: finds or installs it, removes an old broken npm copy, helps you sign in (`/login` with your claude.ai
+   account) and checks the sign-in with a test question.
+2. **Settings conflicts**: finds a foreign server address or key in Claude Code settings and in Windows environment
+   variables (they cause the “401 User not found” error) and removes them, keeping a backup.
+3. **Graphics card**: if you have an NVIDIA card, downloads the CUDA libraries (0.7–1.2 GB) and checks that they work.
+4. **Recognition models**: the ones recommended for your computer are marked; downloads show progress.
+5. **Microphone and computer sound**: volume meters and a quick test of both.
+6. **Keys**: F7/F8/F9/F10; you can reassign them by pressing a key.
+7. **Shortcuts**: “Senior Pomidor” on the desktop and in the Start menu (and, if you like, start with Windows).
 
-| Говоришь / нажимаешь | Что происходит |
+After that, start the program with the **“Senior Pomidor”** shortcut. There is no black console window.
+
+Running `Установить.bat` again does no harm: it only adds what is missing. You can also open the wizard later:
+Settings → “System” → “Check & repair”.
+
+On the first start a short introduction opens: the two modes and the main keys, which you can try right there.
+To see it again: Settings → “System” → “Show the introduction”.
+
+<p align="center"><img src="docs/screenshots/en/welcome.png" alt="Introduction on the first start" width="720"></p>
+
+## How to use it
+
+| You say / press | What happens |
 |---|---|
-| «Клод, реши задачу на экране» | скриншот + ответ |
-| «Клод, добавь, что без циклов» | дополнение к той же задаче (диалог продолжается) |
-| сразу после ответа, 15 с | можно дополнять без слова «Клод» |
-| «Клод» … пауза … вопрос | тоже работает |
-| «Клод, следующее задание» | новый скриншот, прошлые условия помнит |
-| «Клод, новая задача, …» | очистить диалог и начать заново |
-| «Клод, без экрана, …» | вопрос без скриншота |
-| «Клод, стоп» | прервать ответ |
-| «Клод, вниз» / «вверх» | прокрутка |
-| «Клод, скопируй код» / «скопируй» | в буфер обмена |
-| «Клод, скрой» / «покажи» | спрятать / показать окно |
-| «Клод, возьми текст из буфера» | добавить текст из буфера в материалы |
-| «Клод, убери материалы» | убрать все материалы |
-| **F7** | **вопрос со звука компьютера: нажать в начале вопроса и ещё раз в конце** |
-| Esc (во время записи) | отменить запись |
-| F8 или микрофон | сказать вопрос голосом без слова «Клод» |
-| F9 | спрятать / показать окно |
-| **F10** или значок камеры | **выделить мышкой кусок экрана** — он приложится к следующему вопросу вместо всего экрана |
-| Ctrl+Alt+стрелки | подвинуть окно |
-| Ctrl+Alt+X | клики сквозь окно: включить / выключить |
-| **Ctrl+Alt+Пробел** | **написать вопрос текстом**: курсор встанет в поле внизу окна, Enter — отправить |
+| “Claude, solve the problem on the screen” | screenshot + answer |
+| “Claude, do it without loops” | a follow-up to the same problem (the conversation continues) |
+| right after an answer, 15 s | you can follow up without saying “Claude” |
+| “Claude” … pause … question | works too |
+| “Claude, the next problem” | a new screenshot; earlier conditions are remembered |
+| “Claude, new task, …” | clear the conversation and start over |
+| “Claude, no screen, …” | a question without a screenshot |
+| “Claude, stop” | interrupt the answer |
+| “Claude, down” / “up” | scroll |
+| “Claude, copy code” / “copy” | copy to the clipboard |
+| “Claude, hide” / “show” | hide / show the window |
+| **F7** | **Listen mode, a question from computer sound: press at the start of the question and again at the end** |
+| Esc (while recording) | cancel the recording |
+| F8 or the microphone | ask by voice without saying “Claude” |
+| F9 | hide / show the window |
+| **F10** or the camera icon | **select a part of the screen with the mouse**; it goes with your next question instead of the whole screen |
+| Ctrl+Alt+arrows | move the window |
+| Ctrl+Alt+X | clicks pass through the window: on / off |
+| **Ctrl+Alt+Space** | **type a question**: the cursor goes to the field at the bottom of the window, Enter sends it |
 
-### Окно
+### The window
 
-Вверху два режима:
+At the top there is a switch between the [modes](#two-modes):
 
-- **Спросить** — вопросы голосом и текстом. Твой вопрос справа, ответ под ним. Формулы — как в учебнике, код — с
-  подсветкой и кнопкой «Копировать», длинный код свёрнут («Показать ещё…»).
-- **Слушать** — вопросы со звука компьютера (F7): что прозвучало и карточка «Подсказка». Внизу «Пауза» и «Записать вопрос».
+- **Ask**: your question is on the right, the answer below it. Formulas look like in a textbook, code is highlighted and has
+  a “Copy” button, and long code is folded (“Show … more lines”).
+- **Listen**: what was heard and a card with the answer. “Pause” and “Record a question” are at the bottom.
 
-Под ответом: копировать и уточнения одной кнопкой — **Короче · Подробнее · Объясни проще · Пример** (в том же чате).
+Below an answer: copy, and one-click follow-ups in the same chat: **Shorter · More detail · Simpler · Example**.
 
-Кнопки вверху: **три полоски** — все чаты, новый чат, справка, выход · **перечёркнутый глаз** — окно не видно на
-показе экрана · **ползунки** — настройки · **стрелка** — свернуть до шапки (при ответе окно развернётся само) ·
-**минус** — спрятать (вернуть — F9). В поле вопроса: **модель** (щёлкни — сменить), **скрепка** — материалы,
-**камера** — кусок экрана, **микрофон** — сказать голосом.
+Buttons at the top: **three lines** — all chats, new chat, help, quit · **crossed-out eye** — the window is not visible when
+sharing the screen · **sliders** — settings · **arrow** — collapse to the header (the window expands by itself when an answer
+comes) · **minus** — hide (F9 brings it back). In the question field: **model** (click to change), **paperclip** — materials,
+**camera** — a part of the screen, **microphone** — ask by voice.
 
-Новый вопрос встаёт в верх окна, ответ дописывается ниже; если пролистал выше — окно остаётся там, где читаешь, а
-внизу появляется стрелка «к последнему ответу». Окно таскается за шапку, размер — за края; положение и размер
-запоминаются. Ctrl + колёсико — крупнее/мельче текст. Фон полупрозрачный (настройки → «Вид» → «Непрозрачность фона»),
-текст всегда чёткий. **Клики сквозь окно** — мышка действует на программу под ним.
+A new question moves to the top of the window and the answer is written below it. If you have scrolled up, the window stays
+where you are reading and an arrow to the latest answer appears at the bottom. Drag the window by its header and resize it by
+its edges; position and size are remembered. Ctrl + mouse wheel changes the text size. The background is translucent
+(Settings → “Appearance” → “Background opacity”), and the text is always crisp. With **clicks passing through the window**,
+the mouse acts on the program underneath.
 
-Свёрнутое до шапки окно:
+## Languages
 
-<p align="center"><img src="docs/screenshots/compact.png" alt="Свёрнутое окно" width="430"></p>
+The program speaks English, Ukrainian and Russian: windows, tooltips, messages and Claude's answers. By default it follows
+the Windows language; to change it, go to Settings → “Appearance” → “Program language” (applies after a restart). The main
+voice commands work in all three languages.
 
-## Языки
+## Typed questions, a part of the screen, chats
 
-Программа говорит по-русски, по-украински и по-английски: окна, подсказки, сообщения и ответы Claude. По умолчанию —
-как язык Windows; сменить — настройки → «Вид» → «Язык программы» (после перезапуска). Голосовые команды
-понимают и украинские, и английские слова («Клод, стоп» / «Claude, stop», «нова задача», «new task»…).
+- **Typing**: use the “Ask anything” field at the bottom of the window when speaking aloud is inconvenient (in a library, for
+  example). Commands work there too (“new task”, “no screen, …”). Ctrl+Alt+Space puts the cursor there from any program.
+- **A part of the screen**: click the camera icon in the question field or press F10. The screen dims; select what you need (one
+  problem, a chart, a piece of code). It goes with your next question (voice, typed or F7) instead of the whole screen, so
+  the answer is more accurate and uses less of your limit. Esc cancels; the cross on the label above the field removes it.
+- **Chats** (three lines at the top): all questions and answers are kept between starts. You can search for an old chat, open
+  it and continue. To save everything to a file (.md): Settings → “System”. Only text is kept, only on your computer
+  (`workspace\history`); you can turn this off in Settings → “System”.
 
-## Вопрос текстом, кусок экрана, чаты
+<p align="center"><img src="docs/screenshots/en/chats.png" alt="Chat menu" width="380"></p>
 
-- **Текстом**: внизу окна поле «Спроси что угодно» — когда говорить нельзя (пара, библиотека). Работают и команды
-  («новая задача», «без экрана, …»). Ctrl+Alt+Пробел из любой программы ставит туда курсор.
-- **Кусок экрана**: значок камеры в поле вопроса или F10 — экран затемнится, выдели мышкой нужное (одну задачу, график, кусок кода).
-  Этот кусок уйдёт со следующим вопросом (голосом, текстом или F7) вместо всего экрана — ответ точнее, лимит
-  тратится меньше. Esc — отмена; крестик на метке над полем вопроса — убрать.
-- **Чаты** (три полоски вверху): все вопросы и ответы сохраняются между запусками. Старый чат можно найти поиском,
-  открыть и продолжить. Сохранить всё в файл (.md) — настройки → «Система». Только текст, только на твоём компьютере (`workspace\history`); выключается
-  в настройках → «Система».
+## Invisible when sharing the screen
 
-<p align="center"><img src="docs/screenshots/chats.png" alt="Меню чатов" width="380"></p>
+All windows of the program (main window, settings, wizard, standard file dialogs, pop-up messages) are hidden from screen
+capture. People in Zoom/Teams/Discord/Meet, OBS recordings, Snipping Tool and PrintScreen see what is under the window, while
+for you the window stays in place. Click the crossed-out eye at the top of the window (or Settings → “System” → “Check
+invisibility”) to see your screen the way others see it.
 
-## Невидимость на демонстрации экрана
+- There is no taskbar button and no entry in Alt+Tab. The tray icon is off by default (the taskbar is visible when sharing);
+  you can turn it on in the settings.
+- The cursor over the window is a regular arrow: a “hand” over an empty spot would give the window away.
+- The window does not hide for its own screenshots for Claude, so nothing flickers.
+- Windows 10 version 2004 or later is required. On older versions others see a black rectangle instead of the window, and the
+  program tells you so.
 
-Все окна программы (главное, настройки, мастер, стандартные окна выбора файлов, всплывающие сообщения)
-спрятаны от захвата экрана. Собеседник в Zoom/Teams/Discord/Meet, запись OBS, «Ножницы», PrintScreen видят то, что
-под окном, — а у тебя окно на месте. Вверху окна — перечёркнутый глаз; щёлкни по нему (или настройки → «Система» →
-«Проверить невидимость») — покажу снимок экрана таким, каким его видят на демонстрации.
+**To be honest:** this does not protect you from a phone camera pointed at the monitor, from some remote access programs
+(AnyDesk, TeamViewer and so on) or from very old screen capture drivers.
 
-- Кнопки окна на панели задач и в Alt+Tab нет. Значок в трее по умолчанию выключен (панель задач видна на
-  демонстрации); включается в настройках.
-- Курсор над окном — обычная стрелка: «рука» над пустым местом выдала бы окно.
-- Свой скриншот для Claude окно больше не прячет — ничего не мигает.
-- Нужна Windows 10 версии 2004 или новее. На более старой вместо окна на демонстрации будет чёрный прямоугольник —
-  программа честно об этом пишет.
+## Listen mode: a question from computer sound (F7)
 
-**Честно:** защита не спасает от камеры телефона, направленной на монитор, от некоторых программ удалённого
-доступа (AnyDesk, TeamViewer и т. п.) и от очень старых драйверов захвата экрана.
+1. When a question comes up in a lecture, video or call, press **F7**. The recording also includes the **2 seconds before you
+   pressed it**: the program always keeps about the last 2 minutes of sound in memory (and sends it nowhere).
+2. When the question ends, press **F7** again. Recording goes on for **1 more second** and stops.
+3. The whole piece is recognized by an accurate model and sent to Claude together with a screenshot. The answer is one or two
+   simple sentences and, if needed, 2–3 short points with details.
 
-## Вопрос со звука компьютера (F7)
+- While recording, the window switches to the “Listen” tab by itself: it shows the time and a live sound wave, so you can see
+  that sound is coming through. You can use the button at the bottom instead of F7. With “Pause” on, computer sound is not
+  even kept in memory.
+- It can listen to the microphone too (a live lecture): Settings → “Speech recognition” → “What to listen to”.
+- All output devices are listened to at once (speakers, headphones, HDMI), and the loudest one is used. If you switch
+  headphones, the devices are reopened automatically. To choose a specific one: Settings → “Speech recognition” →
+  “Recording a question”.
+- Model: `large-v3` (the most accurate) with a graphics card, `large-v3-turbo` without one. While the right one is downloading,
+  F7 uses a model you already have and then switches by itself. To choose another: Settings → “Speech recognition”.
+- F7, F8 and F9 are captured completely and do not reach other programs.
 
-<p align="center"><img src="docs/screenshots/listen.png" alt="Вкладка «Слушать»: запись вопроса и готовая подсказка" width="820"></p>
+## Materials (paperclip)
 
-1. Слышишь вопрос (лектор, собеседник в Zoom/Teams/Discord, видео) — жми **F7**. В запись попадают и **2 секунды
-   до нажатия**: оверлей всё время держит в памяти последние ~2 минуты звука (никуда его не отправляя).
-2. Вопрос закончился — **F7** ещё раз. Запись идёт ещё **1 секунду** и останавливается.
-3. Весь кусок распознаётся точной моделью и уходит Claude вместе со скриншотом. Ответ:
-   **Скажи:** одна-две простые фразы, и ниже, если нужно, «Если спросят подробнее» — 2–3 коротких пункта.
+Attach what the assistant should rely on in its answers: lectures, notes, a study guide, a list of questions.
+**Paperclip → “Attach files…”**, or **drag** files into the window; **paperclip → “Text from the clipboard”** / Ctrl+V for text.
+Attached items are shown above the question field (the cross removes them). PDF, Word (.docx), PowerPoint (.pptx), text and
+images are supported (scans and images are read by Claude itself). Save old .doc/.ppt files as .docx/.pptx or PDF. Claude
+briefly tells you what it understood and then answers based on them; their terms also help speech recognition. Materials are
+kept between starts; the list, text preview and removal are in Settings → “Materials”.
 
-- Во время записи окно само переходит на вкладку «Слушать»: там время и живая звуковая волна, видно, что звук слышен.
-  Вместо F7 можно нажимать кнопку внизу. «Пауза» — звук компьютера не хранится даже в памяти.
-- Слушать можно и микрофон (лекция вживую): настройки → «Распознавание речи» → «Что слушать».
-- Слушаются все устройства вывода сразу (колонки, наушники, HDMI), берётся самое громкое. Переключил наушники —
-  устройства переоткроются сами. Можно выбрать конкретное: настройки → «Распознавание речи» → «Запись вопроса».
-- Модель: с видеокартой — `large-v3` (самая точная), без неё — `large-v3-turbo`. Пока нужная качается, F7 работает
-  на уже скачанной и сама переключается. Выбрать другую — настройки → «Распознавание речи».
-- F7, F8, F9 перехватываются целиком и не доходят до других программ.
+### Notes from a chat with Claude
 
-## Материалы (скрепка)
+1. Open **`Промпт для конспекта.txt`** (“Prompt for notes”, in Russian), copy the version you need and send it to Claude in a
+   chat (version 1 is for the end of a chat, 2 gathers past chats, 3 is for the start of a new chat).
+2. Click “Copy” under Claude's answer, then press **Ctrl+V** in the program (or paperclip → “Text from the clipboard”). Done.
 
-Перед занятием прикрепи то, по чему будут спрашивать: лекции, конспект, методичку, вопросы или билеты.
-**Скрепка → «Прикрепить файлы…»**, или **перетащи** файлы в окно; **скрепка → «Текст из буфера»** / Ctrl+V — текст
-из буфера. Прикреплённое видно над полем вопроса (крестик — убрать). Подходят PDF, Word (.docx),
-PowerPoint (.pptx), текст и картинки (сканы и картинки читает сам Claude). Старые .doc/.ppt — сохрани как
-.docx/.pptx или PDF. Claude коротко расскажет, что понял, и дальше отвечает по ним; термины подсказываются
-распознаванию речи. Материалы сохраняются между запусками; список, просмотр текста и удаление по одному —
-настройки → «Материалы».
+## Settings
 
-### Конспект из чата с Claude
+Saved in `workspace\settings.json` and applied immediately.
 
-1. Открой **«Промпт для конспекта.txt»**, скопируй нужный вариант и отправь Claude в чате
-   (вариант 1 — в конце чата; 2 — собрать по прошлым чатам; 3 — в начале нового чата).
-2. Под ответом Claude нажми «Копировать», потом в оверлее — **Ctrl+V** (или скрепка → «Текст из буфера»). Готово.
+<p align="center"><img src="docs/screenshots/en/settings.png" alt="Settings window: answer tone and speech recognition" width="820"></p>
 
-## Настройки
+- **Answer tone**: length, tone, language, your own wishes; under “More”: notebook-style solutions, formulas, your own
+  instructions.
+- **Speech recognition**: what to listen to (computer sound or microphone), language, the model on your computer (download,
+  select, delete) or Groq online; microphone, wake words, seconds before and after F7, “Compare models”.
+- **AI models**: who answers — Claude by subscription, Claude by key or another service; the model, how much it thinks,
+  a screenshot with each question.
+- **Appearance**: background opacity, text size, clicks passing through the window, **colors** (Graphite, Midnight, Black, Warm,
+  Light, Paper), program language; in “Ghost mode” the window fades when the mouse is not over it.
+- **Keyboard shortcuts**: reassign by pressing a key, conflict check.
+- **Materials**: list, text preview, removal.
+- **System**: invisibility and its check, start with Windows, tray icon, chats, log, diagnostics, “Check & repair”, introduction.
 
-Сохраняются в `workspace\settings.json` и применяются сразу.
+Six color themes, applied immediately without a restart:
 
-<p align="center"><img src="docs/screenshots/settings.png" alt="Окно настроек: тон ответа, распознавание речи, модели ИИ, комбинации клавиш" width="820"></p>
+<p align="center"><img src="docs/screenshots/en/themes.png" alt="Six themes: Graphite, Midnight, Black, Warm, Light, Paper" width="820"></p>
 
-- **Тон ответа** — длина, тон, язык, свои пожелания; в «Дополнительно» — «как в тетради», формулы, свои инструкции.
-- **Распознавание речи** — что слушать (звук компьютера или микрофон), язык, модель на компьютере (скачать, выбрать,
-  удалить) или Groq через интернет; микрофон, слова-обращения, секунды до и после F7, «Сравнить модели».
-- **Модели ИИ** — кто отвечает: Claude по подписке, Claude по ключу или другой сервис; модель, «сколько думать», снимок
-  экрана к вопросу.
-- **Вид** — прозрачность фона, размер текста, клики сквозь окно, **цвета** (Графит, Полночь, Чёрная, Тёплая, Светлая,
-  Бумага), язык программы; «Призрачный режим» — окно бледнеет, когда мышка не над ним.
-- **Комбинации клавиш** — переназначение нажатием, проверка конфликтов.
-- **Материалы** — список, просмотр текста, удаление.
-- **Система** — невидимость и её проверка, автозапуск, значок возле часов, чаты, журнал, диагностика, «Проверить и
-  починить», знакомство.
-- **Премиум** — пока в разработке («Скоро»).
+## Other AI providers
 
-Шесть цветов — меняются сразу, без перезапуска:
+Settings → “AI models” → choose a service (the rest are under “Show all”), paste the key (there is a “Where to get a key” link
+next to it), click “Save”, then “Load the model list” and choose a model (F7 can have a separate, faster one), then “Check”.
+Keys are stored in `workspace\api_keys.json` on your computer and are never shown.
 
-<p align="center"><img src="docs/screenshots/themes.png" alt="Шесть тем: Графит, Полночь, Чёрная, Тёплая, Светлая, Бумага" width="820"></p>
+- You pay the provider at its prices (Gemini and Groq have a free tier). The screenshot goes to the same place as the question.
+- If a model cannot see images (DeepSeek, for example), the screenshot is not sent and it answers from the question text.
+- **Ollama / LM Studio**: the model runs right on your computer, without internet or a key. Download a model in that program and
+  start its server (screenshots need a model with vision, such as `llama3.2-vision`).
+- Scans and images in materials are still read by Claude Code (if it is installed).
 
-## Другие провайдеры ИИ
+## Speech recognition through Groq
 
-настройки → «Модели ИИ» → выбери сервис (остальные — под «Показать все»), вставь ключ («Где взять ключ» — ссылка
-рядом), нажми «Сохранить», потом «Загрузить список моделей» и выбери модель (для F7 можно отдельную, побыстрее),
-«Проверить». Ключи хранятся в `workspace\api_keys.json` на твоём компьютере и нигде не показываются.
+Without an NVIDIA graphics card, F7 questions are recognized faster by the Groq cloud (the same Whisper large-v3 models). Off by
+default.
 
-- Оплата — у провайдера, по его ценам (у Gemini и Groq есть бесплатный уровень). Скриншот уходит туда же, куда вопрос.
-- Если модель не видит картинки (например, DeepSeek), скриншот не передаётся — отвечает по тексту вопроса.
-- **Ollama / LM Studio** — модель работает прямо на компьютере, без интернета и ключа: скачай модель в программе
-  и запусти её сервер (для скриншотов нужна модель с «зрением», например `llama3.2-vision`).
-- Сканы и картинки в материалах по-прежнему читает Claude Code (если он установлен).
+1. Settings → “Speech recognition” → “Groq” → “Add a key” → paste the key, “Save”.
+2. Click “Select” in the same place.
+3. “Check Groq” shows the response time; “Compare models” (section “Model comparison and graphics card”) puts Groq next to local
+   models on your latest recording.
 
-## Распознавание речи через Groq
+If Groq does not respond or the limit runs out, the same piece is recognized on your computer. For “Claude, …” commands Groq is
+turned on separately: then every phrase from the microphone goes to the cloud, and the request limit runs out faster.
 
-Без видеокарты NVIDIA вопросы F7 быстрее распознаёт облако Groq (те же модели Whisper large-v3). По умолчанию выключено.
+## If something is wrong
 
-1. настройки → «Распознавание речи» → «Groq» → «Добавить ключ» → вставь ключ, «Сохранить».
-2. Там же нажми «Выбрать».
-3. «Проверить Groq» — покажет время ответа; «Сравнить модели» (раздел «Сравнение моделей и видеокарта») — Groq рядом с локальными на твоей последней записи.
+- **Error “401” / “User not found” / about signing in**: wizard, steps 1–2 (“Open sign-in window”, “Settings conflicts”).
+- **Another provider returns an error**: what to do is written below the error; Settings → “AI models” → “Check”.
+- **It does not hear “Claude”**: Settings → “Speech recognition” → “Voice commands and microphone”: check the microphone with the
+  meter, add what it hears instead to “Wake words”, move “Sensitivity”.
+- **F7: “The computer played no sound”**: Settings → “Speech recognition” → “Recording a question”: play a video and see which
+  device's meter moves.
+- **Recognition is slow**: wizard, step “Graphics card”; without NVIDIA, choose a lighter model (Settings → “Speech recognition”).
+- **Anything else**: Settings → “System” → “Open log” (`workspace\overlay.log`) and “Diagnostic details”.
 
-Если Groq не ответил или кончился лимит, тот же кусок распознает компьютер. Для команд «Клод, …» Groq включается отдельно:
-тогда в облако уходит каждая фраза с микрофона, и лимит запросов кончается быстрее.
+## Uninstalling
 
-## Если что-то не так
+`Удалить.bat` (“Uninstall”) removes the shortcuts and the `.venv` environment and, if you choose so, the downloaded models and
+the `workspace` folder (materials, settings, log).
 
-- **Ошибка «401» / «User not found» / про вход** — мастер, шаги 1–2 («Открыть окно входа», «Конфликты настроек»).
-- **Другой провайдер отвечает ошибкой** — под ошибкой написано, что делать; настройки → «Модели ИИ» → «Проверить».
-- **Не слышит «Клод»** — настройки → «Распознавание речи» → «Голосовые команды и микрофон»: проверь микрофон по индикатору, добавь в «Слова-обращения», как он тебя слышит
-  (серая строка «(не мне) …» в окне), подвинь «Чувствительность».
-- **F7: «компьютер не играл звук»** — настройки → «Распознавание речи» → «Запись вопроса»: включи видео и посмотри, у какого устройства
-  двигается полоска.
-- **Медленно распознаёт** — мастер, шаг «Видеокарта»; без NVIDIA — модель полегче (настройки → «Распознавание речи»).
-- **Всё остальное** — настройки → «Система» → «Открыть журнал» (`workspace\overlay.log`) и «Сведения для диагностики».
+## Privacy
 
-## Удаление
+Your voice and computer sound are recognized locally and go nowhere, unless you turn on recognition through Groq yourself: then
+recordings are sent to its server (the recorded question for F7, every phrase from the microphone for commands). Claude, or the
+provider you chose, gets only the recognized text of the question, the screenshot and your materials, and only when you address
+“Claude”, type a question or press F7. The log (`workspace\overlay.log`, only on your computer) contains service messages, the
+text of “Claude, …” commands and recognized F7 questions, without the answers and without other speech from the microphone. Keys
+and tokens are never shown.
 
-`Удалить.bat` — уберёт ярлыки и окружение `.venv`; по твоему выбору — скачанные модели и папку `workspace`
-(материалы, настройки, журнал).
+## For developers
 
-## Приватность
-
-Голос и звук компьютера распознаются локально и никуда не уходят — если ты сам не включил распознавание через Groq:
-тогда записи отправляются на его сервер (для F7 — записанный вопрос, для команд — каждая фраза с микрофона). Claude получает только распознанный текст вопроса,
-скриншот и твои материалы — когда ты обращаешься к «Клоду» или нажимаешь F7. В журнал (`workspace\overlay.log`, только
-на твоём компьютере) пишутся служебные сообщения, текст команд «Клод, …» и распознанных вопросов F7 — без ответов
-Claude и без остальной речи с микрофона. Ключи и токены нигде не показываются.
-
-## Для разработчиков
-
-- `start.bat` — запуск с консолью (видно журнал); `python overlay.py --wizard` — мастер, `--settings` — сразу настройки.
-- Код — в папке `app/` (устройство описано в `CLAUDE.md`), значения настроек по умолчанию — `app/config.py`.
-- Установщик EXE: `setup\build.bat` (нужен Inno Setup 6) → `Zip\SeniorPomidor-Setup-<версия>.exe`.
-- Скриншоты для этого файла — `docs/screenshots` (все вопросы и чаты на них вымышленные).
-- Тесты: `.venv\Scripts\python.exe tests\test_overlay.py [--ui] [--whisper]`.
+- `start.bat` starts the program with a console (the log is visible); `python overlay.py --wizard` opens the wizard,
+  `--settings` opens the settings right away.
+- The code is in `app/` (its structure is described in `CLAUDE.md`, in Russian); default settings are in `app/config.py`.
+- EXE installer: `setup\build.bat` (needs Inno Setup 6) → `Zip\SeniorPomidor-Setup-<version>.exe`.
+- Screenshots for this file are in `docs/screenshots` (all questions and chats in them are made up).
+- Tests: `.venv\Scripts\python.exe tests\test_overlay.py [--ui] [--whisper]`.

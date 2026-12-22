@@ -5,7 +5,7 @@ import zipfile
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "Zip", "senior_pomidor.zip")
-FILES = ["overlay.py", "requirements.txt", "Установить.bat", "Удалить.bat", "start.bat", "README.md",
+FILES = ["overlay.py", "requirements.txt", "Установить.bat", "Удалить.bat", "start.bat", "README.md", "README.ru.md", "README.uk.md",
          "КАК ЗАПУСТИТЬ.txt", "Промпт для конспекта.txt"]
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 tmp = OUT + ".tmp"

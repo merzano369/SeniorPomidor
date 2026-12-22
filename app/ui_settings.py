@@ -22,7 +22,7 @@ from .ui_theme import THEME_NAMES
 from .webwin import PageBridge, PageWindow, SETTINGS_TITLE
 
 TABS = [("tone", "Тон ответа"), ("speech", "Распознавание речи"), ("models", "Модели ИИ"), ("look", "Вид"),
-        ("keys", "Комбинации клавиш"), ("materials", "Материалы"), ("system", "Система"), ("premium", "Премиум")]
+        ("keys", "Комбинации клавиш"), ("materials", "Материалы"), ("system", "Система")]
 
 LANG_OPTS = [("auto", "Определять автоматически"), ("uk", "Украинский"), ("en", "Английский"), ("ru", "Русский")]
 STT_ENGINES = [("local", "На компьютере"), ("groq", "Groq (через интернет)")]
@@ -819,47 +819,6 @@ class SettingsWindow(PageWindow):
             txt = "\n".join(lines)
             self.later(lambda: (setattr(self, "diag_text", txt), self.refresh()))
         threading.Thread(target=work, daemon=True, name="diag").start()
-
-    # ------------------------------------------------------------ 8. премиум
-    def page_premium(self):
-        from . import license as lic
-        if not lic.available():          # бота ещё нет — просто «Скоро», без поля для ключа
-            return [{"t": "card", "title": "Скоро", "btns": [],
-                     "note": "Ответы сразу после установки: без своей подписки Claude и без ключей от ИИ."},
-                    note("Сейчас программа полностью бесплатная, все функции открыты.")]
-        out = [{"t": "p", "text": "Премиум работает сразу: без своей подписки Claude и без ключей от ИИ. Ключ продаётся в "
-                                  "нашем Телеграм-боте."},
-               row("text", "_license", "Ключ из бота", "Вида CO-XXXXX-XXXXX-XXXXX-XXXXX. Работает на двух компьютерах",
-                   value="", btn="Активировать"),
-               self.said("lic", lic.describe(), "ok" if lic.is_premium() else ""),
-               btns(("lic_check", "Проверить ещё раз"), ("lic_forget", "Убрать ключ"),
-                    *([("open", "Открыть бота", "pri", S.license_bot)] if S.license_bot else []))]
-        if lic.dev_mode():
-            out.append(more("dev", "Для разработчика", text("license_server", "Сервер ключей"),
-                            text("license_bot", "Ссылка на бота")))
-        return out
-
-    def _license_run(self, fn, *args):
-        self.say("lic", "Проверяю ключ на сервере…")
-
-        def work():
-            ok, msg = fn(*args)
-            self.later(lambda: (self.say("lic", msg, "ok" if ok else "err"), self.app.on_license()))
-        threading.Thread(target=work, daemon=True).start()
-
-    def _set_license(self, v):
-        from . import license as lic
-        self._license_run(lic.activate, str(v).strip())
-
-    def do_lic_check(self):
-        from . import license as lic
-        self._license_run(lic.check)
-
-    def do_lic_forget(self):
-        from . import license as lic
-        lic.forget()
-        self.msg.pop("lic", None)
-        self.app.on_license()
 
 
 assert all(k in DEFAULTS for k in RANGES)

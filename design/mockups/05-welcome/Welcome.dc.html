@@ -29,8 +29,8 @@ a{color:#f3f4f6}a:hover{color:#ffffff}
 <div style="flex: 1; min-height: 0; margin: 22px 0; border-radius: 22px; background: rgba(15,17,20,0.4); display: flex; align-items: center; justify-content: center; padding: 20px">
 <sc-if value="{{s1}}" hint-placeholder-val="{{ true }}">
 <div style="width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px">
-<div style="padding: 20px; border-radius: 20px; background: rgba(255,255,255,0.1); display: flex; flex-direction: column; gap: 10px"><div style="font-size: 17px; font-weight: 600">Запитати</div><div style="font-size: 15px; line-height: 23px; color: #e3e6ea">Пишеш запитання або додаєш знімок екрана, як у звичайному чаті.</div></div>
-<div style="padding: 20px; border-radius: 20px; background: rgba(255,255,255,0.1); display: flex; flex-direction: column; gap: 10px"><div style="font-size: 17px; font-weight: 600">Слухати</div><div style="font-size: 15px; line-height: 23px; color: #e3e6ea">Помічник слухає лекцію чи відео та пояснює незрозуміле.</div></div>
+<div style="padding: 20px; border-radius: 20px; background: rgba(255,255,255,0.1); display: flex; flex-direction: column; gap: 10px"><div style="font-size: 17px; font-weight: 600">Запитати</div><div style="font-size: 15px; line-height: 23px; color: #e3e6ea">Пишеш запитання або кажеш «Клод, …». Помічник бачить екран і відповідає, як у звичайному чаті.</div><div style="margin-top: -2px; font-size: 15px; line-height: 23px; color: #e3e6ea">Можна обвести частину екрана або додати файл.</div></div>
+<div style="padding: 20px; border-radius: 20px; background: rgba(255,255,255,0.1); display: flex; flex-direction: column; gap: 10px"><div style="font-size: 17px; font-weight: 600">Слухати</div><div style="font-size: 15px; line-height: 23px; color: #e3e6ea">Помічник слухає звук комп’ютера: лекцію, відео чи дзвінок.</div><div style="margin-top: -2px; font-size: 15px; line-height: 23px; color: #e3e6ea">Познач початок і кінець запитання, і він відповість коротко й простими словами.</div></div>
 </div>
 </sc-if>
 <sc-if value="{{s2}}" hint-placeholder-val="{{ false }}">
@@ -69,7 +69,7 @@ const copy = {
 2: ['Спробуй головні клавіші', 'Натисни клавішу й подивись, що вона робить.'],
 3: ['Сховай вікно й поверни його', 'Одна клавіша робить і те, і те. Спробуй двічі.']
 };
-const actions = { F7: 'Помічник підказує за тим, що щойно почув.', F8: 'Кажеш запитання голосом замість набирати.', F10: 'Обводиш частину екрана й питаєш про неї.' };
+const actions = { F7: 'Натисни на початку запитання і ще раз у кінці. Помічник відповість на те, що почув.', F8: 'Кажеш запитання голосом замість набирати.', F10: 'Обводиш частину екрана й питаєш про неї.' };
 return {
 num: s.step, title: copy[s.step][0], text: copy[s.step][1],
 s1: s.step === 1, s2: s.step === 2, s3: s.step === 3,

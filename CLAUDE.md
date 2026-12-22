@@ -100,7 +100,7 @@
   → `Zip\SeniorPomidor-Setup-<версия>.exe`), `make_art.py` (все картинки из `design/icon`),
   `make_zip.py`, `make_bats.py`. Версия — `app/__init__.py: VERSION`.
 - `Установить.bat` (обёртка над `setup\install.ps1` → мастер),
-  `Удалить.bat`, `start.bat` (запуск с консолью для отладки), `requirements.txt`, `README.md`,
+  `Удалить.bat`, `start.bat` (запуск с консолью для отладки), `requirements.txt`, `README.md` (английский, главный) + `README.ru.md` + `README.uk.md` (менять все три вместе),
   `КАК ЗАПУСТИТЬ.txt`, `Промпт для конспекта.txt`, `tests/test_overlay.py`.
 - `app/i18n.py` + `app/locales/{uk,en}.json` — языки программы (`S.ui_language`: auto по Windows / ru / uk / en).
   Тексты в коде русские, переводятся НА ВЫХОДЕ: Tk — перехват `Misc._options` (text/title/message) и `wm_title`
@@ -109,11 +109,6 @@
   `python tools/i18n_extract.py` (добавит пустые строки в словари) → перевести → тест `test_i18n` проверяет
   полноту. Ответы Claude — на языке программы (`answer_language_rule` в prompts). Голосовые команды понимают
   и укр./англ. слова (`command`). Логику (`command`, сравнения строк) переводом не трогать.
-- `app/license.py` — премиум-ключ: `activate`/`check` на сервере ключей (`S.license_server`), `device_id` (хэш
-  MachineGuid + имя пользователя), `workspace/license.json`, 3 дня без интернета; вкладка настроек «Премиум».
-- `server/` — бот и сервер ключей: только на компьютере владельца, в git не попадает (`.gitignore`), описание —
-  `server/CLAUDE.md`. Есть эта папка (`license.dev_mode`) — вкладка «Премиум» полная; нет и `S.license_bot` пуст —
-  заглушка «Скоро» (`license.available`). Репозиторий публичный: тарифы, план и бота туда не выкладывать.
 - `workspace/` — рабочая папка (настройки, материалы, журнал, инструкции Claude, `gpu_ok.txt`/`gpu_fail.txt`).
 - `Zip/senior_pomidor.zip` — архив для друзей (без `.venv`, `workspace`, `tests`).
 

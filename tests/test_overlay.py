@@ -713,154 +713,6 @@ def test_models_catalog():
 
 
 @test
-def test_license_server_and_bot():
-    """Ключи: бот выдаёт (заглушка и звёзды), сервер проверяет и привязывает компьютеры, программа принимает."""
-    if not os.path.isdir(os.path.join(ROOT, "server")):
-        return "пропущен (папка server есть только у владельца)"
-    import re
-    import sqlite3
-    sys.path.insert(0, os.path.join(ROOT, "server"))
-    import license_server as ls
-    import bot as tgbot
-    from app import license as lic
-
-    db = os.path.join(TMP, "licenses.db")
-    store = ls.Store(db, "секрет-для-тестов-1234567890")
-    admin = "admin-token-for-tests-123456"
-    srv = ls.make_server("127.0.0.1", 0, store, admin)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{srv.server_address[1]}"
-    try:
-        sent = []
-
-        class FakeBot(tgbot.Bot):
-            def tg(self, method, **params):
-                sent.append((method, params))
-                return {"message_id": 1}
-
-            def upload(self, method, fields, file_field, path):
-                assert os.path.isfile(path), path
-                sent.append((method, dict(fields, **{file_field: path})))
-                return {"message_id": 2, "photo": [{"file_id": "banner-1"}]}
-
-        b = FakeBot("t", url, admin, mode="stub")
-        b.handle({"update_id": 1, "message": {"chat": {"id": 7}, "from": {"id": 42}, "text": "/start"}})
-        assert sent[-1][0] == "sendPhoto" and "inline_keyboard" in sent[-1][1]["reply_markup"]
-        b.handle({"update_id": 1, "message": {"chat": {"id": 7}, "from": {"id": 42}, "text": "/start"}})
-        assert sent[-1][1]["photo"] == "banner-1", "баннер второй раз — по file_id, без загрузки"
-        # экраны меняются в том же сообщении: тарифы → карточка Pro (с баннером — подпись к картинке)
-        photo_msg = {"chat": {"id": 7}, "message_id": 2, "photo": [{}]}
-        b.handle({"update_id": 1, "callback_query": {"id": "p", "from": {"id": 42}, "data": "plans", "message": photo_msg}})
-        assert sent[-1][0] == "editMessageCaption" and "Pro" in sent[-1][1]["caption"], sent[-1]
-        b.handle({"update_id": 1, "callback_query": {"id": "p", "from": {"id": 42}, "data": "plan:pro", "message": photo_msg}})
-        codes = [b_["callback_data"] for row in sent[-1][1]["reply_markup"]["inline_keyboard"] for b_ in row]
-        assert {"pay:pro7", "pay:pro30", "pay:pro120"} <= set(codes), codes
-        b.handle({"update_id": 2, "callback_query": {"id": "c1", "from": {"id": 42}, "data": "pay:pro30",
-                                                     "message": {"chat": {"id": 7}}}})
-        text = sent[-1][1]["text"]
-        m = re.search(r"CO(?:-[A-Z0-9]{5}){4}", text)
-        assert m, text
-        key = m.group(0)
-        assert key not in open(db, "rb").read().decode("latin-1"), "в базе не должно быть самого ключа"
-        # программа: активация, проверка, премиум
-        S.update(license_server=url)
-        ok, msg = lic.activate(key.lower().replace("-", " "))           # ввели как попало — тоже принимается
-        assert ok and lic.is_premium() and "Премиум включён" in msg, msg
-        assert [m["id"] for m in lic.models()] == ["sonnet"] and "200 Sonnet" in msg, msg
-        assert lic.check()[0]
-        # подделки: ключ правильного вида, но выдуманный; мусор
-        fake = ls.new_key()
-        assert lic.activate(fake) == (False, lic.ERRORS["not_found"])
-        assert not lic.activate("CO-12345")[0]
-        assert lic.is_premium(), "неудачная попытка с чужим ключом не должна выключать свой"
-        assert ls.new_key() != ls.new_key()
-        # не больше двух компьютеров
-        assert lic._post("/api/activate", {"key": key, "device": "second-computer-01"})["ok"]
-        r = lic._post("/api/activate", {"key": key, "device": "third-computer-001"})
-        assert not r["ok"] and r["error"] == "too_many_devices"
-        # без пароля администратора ключ не выдать
-        r = lic._post("/api/admin/keys", {"plan": "pro", "days": 30})
-        assert r.get("error") == "forbidden"
-        # «Мои ключи», пробный — только один раз
-        b.handle({"update_id": 3, "callback_query": {"id": "c2", "from": {"id": 42}, "data": "mykeys",
-                                                     "message": {"chat": {"id": 7}}}})
-        assert key[-5:] in sent[-1][1]["text"]
-        b.handle({"update_id": 4, "callback_query": {"id": "c3", "from": {"id": 42}, "data": "trial",
-                                                     "message": {"chat": {"id": 7}}}})
-        assert "CO-" in sent[-1][1]["text"]
-        b.handle({"update_id": 5, "callback_query": {"id": "c4", "from": {"id": 42}, "data": "trial",
-                                                     "message": {"chat": {"id": 7}}}})
-        assert "уже выдавался" in sent[-1][1]["text"]
-        b.handle({"update_id": 10, "callback_query": {"id": "c10", "from": {"id": 51, "language_code": "uk"},
-                                                      "data": "pay:pro7", "message": {"chat": {"id": 10}}}})
-        assert "твій ключ" in sent[-1][1]["text"] and "Налаштування" in sent[-1][1]["text"], sent[-1][1]["text"]
-        # Lite — только DeepSeek, Pro+ — все три модели
-        for code, want in (("lite30", ["deepseek"]), ("pro_plus30", ["deepseek", "sonnet", "opus"])):
-            b.handle({"update_id": 9, "callback_query": {"id": "c9", "from": {"id": 50}, "data": "pay:" + code,
-                                                         "message": {"chat": {"id": 9}}}})
-            k2 = re.search(r"CO(?:-[A-Z0-9]{5}){4}", sent[-1][1]["text"]).group(0)
-            r2 = lic._post("/api/activate", {"key": k2, "device": "plan-check-dev1"})
-            assert r2["ok"] and [m["id"] for m in r2["models"]] == want, r2
-        # звёзды Telegram: счёт → подтверждение → оплачено → ключ
-        b.mode = "stars"
-        b.handle({"update_id": 6, "callback_query": {"id": "c5", "from": {"id": 43}, "data": "pay:pro30",
-                                                     "message": {"chat": {"id": 8}}}})
-        meth, inv = sent[-1]
-        assert meth == "sendInvoice" and inv["currency"] == "XTR" and inv["provider_token"] == ""
-        b.handle({"update_id": 7, "pre_checkout_query": {"id": "q1", "invoice_payload": inv["payload"]}})
-        assert sent[-1] == ("answerPreCheckoutQuery", {"pre_checkout_query_id": "q1", "ok": True})
-        b.handle({"update_id": 8, "message": {"chat": {"id": 8}, "from": {"id": 43}, "successful_payment": {
-            "invoice_payload": inv["payload"], "telegram_payment_charge_id": "ch_1", "currency": "XTR",
-            "total_amount": 150}}})
-        assert "CO-" in sent[-1][1]["text"]
-        note = sqlite3.connect(db).execute("SELECT note FROM keys WHERE tg_user='43'").fetchone()[0]
-        assert note == "stars:ch_1"
-        # отозванный ключ перестаёт работать и в программе
-        assert lic._post("/api/admin/revoke", {"key": key}).get("error") == "forbidden"
-        assert store.revoke(key)
-        ok, msg = lic.check()
-        assert not ok and not lic.is_premium() and msg == lic.ERRORS["revoked"]
-        return f"ключ вида {key[:8]}…, подделки отклонены, лимит компьютеров работает"
-    finally:
-        srv.shutdown()
-        S.reset("license_server")
-        lic.forget()
-
-
-@test
-def test_premium_stub():
-    """Пока бота нет, у пользователей вкладка «Премиум» — заглушка «Скоро»."""
-    from app import license as lic
-    real = lic.dev_mode
-    lic.dev_mode = lambda: False
-    try:
-        lic.forget()
-        assert not lic.available()
-        S.update(license_bot="https://t.me/test_bot")
-        assert lic.available()
-    finally:
-        S.reset("license_bot")
-        lic.dev_mode = real
-
-
-@test
-def test_pricing_not_negative():
-    """Ни один платный тариф не уходит в минус, даже если выбрать весь лимит самой дорогой моделью."""
-    if not os.path.isdir(os.path.join(ROOT, "server")):
-        return "пропущен (папка server есть только у владельца)"
-    sys.path.insert(0, os.path.join(ROOT, "server"))
-    import pricing
-    from plans import OFFERS, period_credits
-    for code, o in OFFERS.items():
-        worst, typical = pricing.offer_costs(code)
-        assert o["stars"] * pricing.STAR_NET_USD >= worst, (code, worst)
-        assert o["usdt"] >= worst, (code, worst)
-        assert typical < worst
-    assert period_credits("pro", 7) == 47 and period_credits("pro", 120) == 200
-    assert "Pro+" in pricing.main()
-
-
-@test
 def test_i18n():
     """Переводы: все показываемые тексты есть на украинском и английском, «{}» на месте; перевод на выходе работает."""
     sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -881,7 +733,7 @@ def test_i18n():
         assert i18n.tr("голосом · 14:02 · со скриншотом") == "by voice · 14:02 · with a screenshot"
         assert i18n.tr("Какой-то текст пользователя") == "Какой-то текст пользователя"   # чего нет — как есть
         i18n.load("uk")
-        assert i18n.tr("Настройки") == "Налаштування" and i18n.tr("Премиум") == "Преміум"
+        assert i18n.tr("Настройки") == "Налаштування"
         if UI:
             import tkinter as tk
             i18n.install_tk()
@@ -1341,7 +1193,7 @@ def test_ui_main_window():
 def test_ui_settings():
     if not UI:
         return "пропущен (нужен --ui)"
-    from app import license as lic, stt_groq
+    from app import stt_groq
     from app.ui_settings import SettingsWindow, TABS
     from app.ui_welcome import WelcomeWindow
     from app.config import DEFAULTS
@@ -1364,8 +1216,8 @@ def test_ui_settings():
         # каждую настройку можно поменять в окне (кроме служебных)
         hidden = {"pos_x", "pos_y", "width", "height", "welcome_seen", "hide_hint_seen", "backend", "provider",
                   "listen_stt_engine", "listen_whisper_model", "history_max", "mic_threshold_mult", "api_model",
-                  "provider_model", "provider_listen_model", "provider_vision", "provider_base_url", "license_server",
-                  "license_bot", "font_size", "math_fontset"}      # последние два — для окон Tk
+                  "provider_model", "provider_listen_model", "provider_vision", "provider_base_url",
+                  "font_size", "math_fontset"}      # последние два — для окон Tk
         lost = {k for k in DEFAULTS if k not in seen} - hidden
         assert not lost, f"нет в окне настроек: {sorted(lost)}"
         # значения сохраняются и приводятся к нужному виду
@@ -1416,16 +1268,6 @@ def test_ui_settings():
         assert S.hotkey_move == "<ctrl>+<shift>"
         S.reset("hotkey_move")
         win.closed = True
-        real, lic.dev_mode = lic.dev_mode, lambda: False     # как у пользователей: «Премиум» — заглушка «Скоро»
-        try:
-            lic.forget()
-            win = fake_page(SettingsWindow)(app, "premium")
-            win.refresh()
-            txt = json.dumps(win.last("page"), ensure_ascii=False)
-            assert "Скоро" in txt and "Сервер ключей" not in txt and "CO-" not in txt, txt
-            win.closed = True
-        finally:
-            lic.dev_mode = real
         # знакомство: клавиши нажимаются на картинке, а не выполняются
         app.welcome_win = w = fake_page(WelcomeWindow)(app)
         app._handle(("listen",))

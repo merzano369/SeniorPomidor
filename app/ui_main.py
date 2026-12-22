@@ -220,23 +220,8 @@ class App:
         if S.tray:
             self._start_tray()
         S.on_change(lambda changed: self.ui_q.put(("settings_changed", changed)))
-        threading.Thread(target=self._check_license, daemon=True).start()
         r.after(30, self._poll)
         r.after(1500, self._refresh_shield)
-
-    def _check_license(self):
-        """Премиум-ключ (если введён) — проверка на сервере при запуске, в фоне."""
-        from . import license as lic
-        if not lic.load().get("key"):
-            return
-        ok, msg = lic.check()
-        print("[премиум]", ("включён — " if ok else "не действует — ") + msg)
-        self.ui_q.put(("call", self.on_license))
-
-    def on_license(self):
-        """Состояние ключа поменялось (проверка при запуске, ввод в настройках)."""
-        from . import license as lic
-        self.premium = lic.is_premium()
 
     def web_ready(self):
         """Страница окна загрузилась (или перезагрузилась): всё состояние — заново."""
