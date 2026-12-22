@@ -18,7 +18,7 @@ import tkinter as tk
 from . import winsys
 from .audio import Listener, SystemAudio, prepare_audio, level_fraction, save_wav
 from .claude import ClaudeSession, cli_ask, api_ask, explain_error, find_claude, is_login_error
-from .config import S, WORKDIR, HERE, LAST_F7_WAV, SETUP_STATE_PATH, load_api_key
+from .config import S, WORKDIR, HERE, LAST_F7_WAV, load_api_key
 from .hotkeys import HotkeyManager, display as key_display, ACTIONS as HK_ACTIONS, current_binds, move_binds
 from .materials import Materials, extract_material, material_terms
 from .prompts import system_prompt, listen_prompt, analyze_prompt, MATERIALS_INTRO, FILE_IMAGE_RULE
