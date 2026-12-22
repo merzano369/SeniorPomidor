@@ -259,8 +259,9 @@ The program has a local SQLite database for classes: subjects, classes, recorded
 the list of saved files; your chats and F7 hints are kept there too. There is search across topics, notes and transcripts. It is the file `workspace\lectures\memory.db` on your computer;
 the database itself sends nothing anywhere.
 
-For now the “Class” section only shows classes and notes that are already in the database: recording a class and making notes from
-it are still in development.
+The “Class” section records the computer sound during a class (never the microphone): start, pause, finish. The sound is kept in
+`workspace\lectures`, about 180 MB per class; it is not sent anywhere and is never deleted automatically. The recording survives
+switching headphones, laptop sleep and a program crash. Transcribing it and making notes are still in development.
 
 - Diagram of the tables: [`senior-pomidor-er.mmd`](app/db/senior-pomidor-er.mmd) (GitHub shows it as a picture).
 - Tables: [`memory_schema.sql`](app/db/memory_schema.sql), functions: [`memory.py`](app/db/memory.py), search:

@@ -31,6 +31,7 @@ from .. import i18n
 from .. import notes
 from ..db import memory
 from ..textfmt import last_code_block, split_wake, is_junk, thousands
+from .ui_pair import PairControl
 from .ui_theme import T, init_fonts, apply_theme
 from ..phrase import join, phrase
 
@@ -44,6 +45,7 @@ QUICK = {"Короче": "Say the same thing shorter, in one or two sentences.",
          "Подробнее": "Explain in more detail, step by step.",
          "Объясни проще": "Explain it more simply, as if I have only just started learning the topic.",
          "Пример": "Give a clear example."}
+RESTARTS = {"wizard": ["--wizard", "--from-overlay"], "settings": ["--settings"]}      # перезапуск: что открыть
 QUICK_LANGUAGE = " Keep the language of your previous answer."
 
 
@@ -140,6 +142,8 @@ class App:
         self.download_info = ""
         self.via_listen = False
         self.cur_is_listen = False
+        self.pair = PairControl(self)           # запись пары (app/ui/ui_pair.py)
+        self.cur_moment = (None, None)          # на каком месте пары задан вопрос
         self.note = None                        # готовый конспект на экране «Конспект готов» (app/notes.py)
         self.note_path = ""                     # куда он сохранён
         self.note_saving = False
@@ -250,6 +254,7 @@ class App:
         if self.pending_shot is not None:
             self.set_pending_shot(self.pending_shot)
         self._send_listen_state()
+        self.pair.page_ready()
         self._send_past()
         w.mark_ready()
         if not S.welcome_seen:
@@ -681,11 +686,11 @@ class App:
             self._on_settings(msg[1])
         elif kind == "tray":
             {"toggle": self.toggle, "settings": self.open_settings, "wizard": self.open_wizard,
-             "quit": self._quit}.get(msg[1], lambda: None)()
+             "quit": self.leave}.get(msg[1], lambda: None)()
         elif kind == "call":   # выполнить функцию в потоке логики (окно, настройки, проверки)
             msg[1]()
         elif kind == "quit":   # мастер попросил закрыться на время настройки
-            self._quit()
+            self.leave()
 
     # ------------------------------------------------------------ голосовые команды
     def on_heard(self, text):
@@ -753,7 +758,7 @@ class App:
             self.hints[self.ans_no][0] = heard      # следующее уточнение — всё о том же услышанном вопросе
 
     # ------------------------------------------------------------ вопрос
-    def ask(self, question, screen=True, prompt=None, listen=False, icon="🎧", source=None, parent=None):
+    def ask(self, question, screen=True, prompt=None, listen=False, icon="🎧", source=None, parent=None, moment=None):
         if self.busy:
             self.cancel(note="Прервано новым вопросом.")
         if not self.client and not self.cli and not self.provider:
@@ -807,6 +812,7 @@ class App:
         self.next_source, self.next_icon = "voice", None
         self.cur_source = source
         self.cur_parent = parent         # карточка подсказки, к которой это уточнение
+        self.cur_moment = moment or self.pair.moment()
         self._begin_exchange(question, img, used_region, src=src_icon or self.cur_source, listen=listen)
         self.ask_t0 = time.time()
         print(f"[вопрос] {self.cur_source}, "
@@ -943,7 +949,8 @@ class App:
         parent = self.hints.get(self.cur_parent)
         try:
             number = history.add(self.cur_question, answer + (("\n" + note) if note else ""), kind=self.cur_source,
-                                 mode=self._mode_name(), error=str(error or ""), chat=self.chat_id, parent=parent and parent[2])
+                                 mode=self._mode_name(), error=str(error or ""), chat=self.chat_id, parent=parent and parent[2],
+                                 moment=self.cur_moment)
         except Exception as e:      # что бы ни случилось с базой, программа отвечает дальше
             print("[история] не удалось сохранить:", e)
             return
@@ -971,7 +978,7 @@ class App:
             sa.refresh_if_stale()  # переключили наушники/колонки — откроем устройства заново
         now = time.time()
         self.listen_seq += 1
-        self.rec = {"id": self.listen_seq, "t0": now - S.listen_pre_seconds, "press": now}
+        self.rec = {"id": self.listen_seq, "t0": now - S.listen_pre_seconds, "press": now, "moment": self.pair.moment()}
         self.listen_pause.set()
         if self.cli:
             self._ensure_listen_session()  # Claude прогревается, пока идёт запись
@@ -991,16 +998,24 @@ class App:
         self._refresh_status()
 
     def listen_toggle(self):
-        """«Пауза» / «Продолжить» на вкладке «Слушать»: на паузе звук не хранится даже в памяти."""
+        """«Пауза» / «Продолжить» на вкладке «Слушать»: на паузе звук не хранится даже в памяти. Идёт запись пары —
+        устройства остаются открытыми, она берёт звук с них же."""
         if self.rec:
             self.listen_cancel()
         self.sys_paused = not self.sys_paused
-        if self.sysaudio:
+        if self.sysaudio and self.pair.live:
+            self.sysaudio.paused = self.sys_paused
+            self.sysaudio.update_keep()
+        elif self.sysaudio:
             if self.sys_paused:
-                threading.Thread(target=self.sysaudio.close, daemon=True).start()
+                self.close_sound()
             else:
                 self.sysaudio.start()
         self._send_listen_state()
+
+    def close_sound(self):
+        self.sysaudio.paused = False
+        threading.Thread(target=self.sysaudio.close, daemon=True).start()
 
     def _send_listen_state(self):
         sa = self.sysaudio
@@ -1009,9 +1024,11 @@ class App:
                       key="listen")
 
     def listen_ui(self, action, value=None):
-        """Сюда подключается логика новых кнопок вкладки «Слушать» (запись пар, конспект, вопрос к подсказке):
-        action и value присылает web/pair.js, показать состояние — self.web.send("pair", {…}). Работают прошлые пары
-        и готовый конспект (note_…, данные — app/db/memory.py), но делать конспект пока некому; остальное — только вид."""
+        """Кнопки вкладки «Слушать»: action и value присылает web/pair.js, показать состояние — self.web.send("pair", {…}).
+        Запись пары — ui_pair.py; здесь — прошлые пары и готовый конспект (note_…, данные — app/db/memory.py). Расшифровывать
+        и делать конспект пока некому: их кнопки честно об этом говорят."""
+        if self.pair.act(action, value):
+            return
         if action == "note":
             return self.note_open(int(value))
         if action == "back":
@@ -1021,7 +1038,7 @@ class App:
         if fn and self.note:
             fn()
         else:
-            self.toast("Эта кнопка пока не работает: готов только внешний вид", "info")
+            self.toast("Эта кнопка пока не работает", "info")
 
     # --- прошлые пары и готовый конспект
     def _send_past(self):
@@ -1050,7 +1067,7 @@ class App:
     def note_close(self):
         """Обратно к прошлым парам."""
         self.note = None
-        self.web.send("pair", {"stage": "before", "subject": "", "secs": 0, "doc": None})
+        self.pair.show()
         self._send_past()
 
     def show_note(self, note):
@@ -1188,7 +1205,7 @@ class App:
             return
         prompt = (f"Audio fragment from the computer ({job['dur']:.0f} s" + (f", language: {lang}" if lang else "")
                   + "). Automatic transcript:\n«" + text + "»")
-        self.ask(text, screen=S.listen_screen, prompt=prompt, listen=True)
+        self.ask(text, screen=S.listen_screen, prompt=prompt, listen=True, moment=job["moment"])
 
     def _listen_update_pause(self):
         if self.rec or self.listen_jobs:
@@ -1674,9 +1691,28 @@ class App:
 
     def open_wizard(self):
         """«Проверить и починить» = мастер первого запуска. Оверлей закрывается, мастер потом запустит его снова."""
-        self.restart(["--wizard", "--from-overlay"])
+        self.leave("wizard")
 
-    def restart(self, args=()):
+    def may_close(self):
+        """Окно закрывают мимо кнопки «Выйти» (Alt+F4) → можно ли сразу. Зовётся из потока окна."""
+        if self._quitting or not self.pair.live or winsys.shutting_down():
+            return True
+        self.ui_q.put(("call", self.leave))
+        return False
+
+    def leave(self, restart=None):
+        """Выйти или перезапуститься (RESTARTS). Любой выход — отсюда: идёт запись пары — сначала вопрос в окне."""
+        if self.pair.live:
+            self.show()
+            self._expand_for_answer()
+            self.web.send("ask_quit", {"restart": restart})
+        elif restart in RESTARTS:
+            self._restart(RESTARTS[restart])
+        else:
+            self._quit()
+
+    def _restart(self, args):
+        self.pair.stop("leave")
         if self.inst is not None:
             self.inst.release()
         pyw = sys.executable
@@ -1768,7 +1804,7 @@ class App:
             self.sysaudio.update_keep()
         if "listen_source" in changed:
             self._send_listen_state()
-        if "listen_device" in changed and self.sysaudio and not self.rec and not self.sys_paused:  # во время записи — нет
+        if "listen_device" in changed and self.sysaudio and not self.rec and (self.pair.live or not self.sys_paused):  # во время F7 — нет
             self._sys_announced = self._sys_err_shown = False
             self.sysaudio.start()
         if changed & {"listen_hint", "materials_hotwords"} and self.listen_tr:
@@ -1797,6 +1833,7 @@ class App:
         self._quitting = True
         try:
             print("[выход] закрываю оверлей")
+            self.pair.stop("leave")
             if self.listen_session:
                 self.listen_session.stop()
             if self.tray:

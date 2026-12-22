@@ -653,7 +653,7 @@ class SettingsWindow(PageWindow):
                      fmt="{}%"))]
 
     def do_restart(self):
-        self.app.restart(["--settings"])
+        self.app.leave("settings")
 
     def do_reset_place(self):
         S.update(pos_x=None, pos_y=None, width=0, height=0)

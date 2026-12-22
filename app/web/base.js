@@ -168,7 +168,7 @@ function toast(icon, text) {
   clearTimeout(toastT);
   toastT = setTimeout(() => $("toast").classList.remove("on"), 2200);
 }
-// yes нет — просто сообщение с кнопкой «Понятно»; stay = {title, no} — вопрос с заголовком, где главная кнопка — «остаться»
+// yes нет — просто сообщение с кнопкой «Понятно»; stay = {title, no, onNo} — вопрос с заголовком, где главная кнопка — «остаться»
 function ask(text, yes, yesText, stay) {
   $("modalTxt").textContent = text;
   $("modalTitle").hidden = !stay;
@@ -180,7 +180,7 @@ function ask(text, yes, yesText, stay) {
   $("modalYes").textContent = yes ? yesText || "Да" : "Понятно";
   $("modal").classList.add("on");
   $("modalYes").onclick = () => { $("modal").classList.remove("on"); if (yes) yes(); };
-  $("modalNo").onclick = () => $("modal").classList.remove("on");
+  $("modalNo").onclick = () => { $("modal").classList.remove("on"); if (stay && stay.onNo) stay.onNo(); };
 }
 
 // ======================================================================= окно: перетаскивание, размер, ссылки

@@ -477,6 +477,10 @@ const H = {
   },
   listen(p) { st.listen = p; drawState(); },
   pair(p) { setPair(p); },
+  pair_ask: askContinue,
+  ask_quit(p) { closePanel(); closeChats(); askQuitPair(p.restart); },
+  ask_space(p) { ask(p.text, () => api("listen_ui", "start", "force"), "Всё равно записать"); },
+  notice(p) { ask(p.text); },
   mats(p) { st.mats = p.items || []; st.cut = !!p.cut; $("bMat").classList.toggle("on", st.mats.length > 0); drawChips(); },
   shot(p) { st.shot = p && p.w ? p : null; drawChips(); },
   shield(p) {
