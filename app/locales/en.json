@@ -744,6 +744,7 @@
   "Сравнить": "Compare",
   "Сравнить модели": "Compare models",
   "Средне": "Medium",
+  "Старые файлы чатов не удалились. Закрой программы, где они открыты, и попробуй ещё раз. ({err})": "The old chat files were not deleted. Close the programs that have them open and try again. ({err})",
   "Стек выдаёт последний добавленный элемент первым.": "A stack gives back the last added item first.",
   "Стек выдаёт последний добавленный элемент первым. Представь стопку тарелок: берёшь ту, которую положили последней.": "A stack gives back the last added item first. Picture a pile of plates: you take the one put there last.",
   "Стек выдаёт последний добавленный элемент первым. Представь стопку тарелок: берёшь ту, которую положили последней. Есть два главных действия: Push кладёт элемент сверху, Pop забирает верхний. Так работает отмена действия в редакторе.": "A stack gives back the last added item first. Picture a pile of plates: you take the one put there last. There are two main actions: Push puts an item on top, Pop takes the top one. Undo in an editor works this way.",

@@ -785,8 +785,13 @@ class SettingsWindow(PageWindow):
         self.app.export_history()
 
     def do_clear_history(self):
-        from .. import history
-        history.clear()
+        from ..db.memory import LectureError
+        try:
+            self.app.clear_history()
+        except LectureError as e:
+            print("[история]", e)
+            self.send("toast", {"text": e.args[0], "icon": "warn"})
+            return
         self.send("toast", {"text": phrase("Чаты удалены"), "icon": "trash"})
 
     def do_log(self):

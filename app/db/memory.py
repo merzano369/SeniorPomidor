@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Пам'ять лекцій: усе, що програма зберігає про пари, і функції для роботи з цим.
+"""Пам'ять лекцій: усе, що програма зберігає про пари, і чати (запитання й відповіді; їх читає й пише history.py).
 
 Решта програми викликає функції звідси й не знає, яка база всередині; пошук - memory_search.py, таблиці - memory_schema.sql.
 Кожен виклик відкриває власне підключення й закриває його, тому функції можна викликати з будь-яких потоків.
@@ -9,11 +9,12 @@
 щоб перенесена тека програми не губила записи. Функції приймають і повертають повні шляхи."""
 
 import datetime
+import glob
 import os
 import shutil
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 from . import memory_search
 from ..config import LECTURES_DIR
@@ -21,7 +22,8 @@ from ..phrase import phrase
 
 DB_PATH = os.path.join(LECTURES_DIR, "memory.db")
 SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory_schema.sql")
-SCHEMA_VERSION = 1                  # PRAGMA user_version у memory_schema.sql
+MIGRATE_PATH = os.path.join(os.path.dirname(SCHEMA_PATH), "migrate_2.sql")      # схема 1 -> 2
+SCHEMA_VERSION = 2                  # PRAGMA user_version у memory_schema.sql
 BUSY_MS = 10_000                    # скільки чекати, поки інший потік допише своє
 
 _schema_lock = threading.Lock()
@@ -48,18 +50,75 @@ def _create(db):
         db.executescript(f"BEGIN IMMEDIATE;\n{sql}\nCOMMIT;")
 
 
+def _statements(path):
+    """Команди файлу по одній: executescript сам завершив би відкриту транзакцію."""
+    sql = ""
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            sql += line
+            if sqlite3.complete_statement(sql):
+                yield sql
+                sql = ""
+
+
+def _copy_path():
+    """Копія бази, зроблена перед переходом на схему 2: memory_v1.db поруч із базою."""
+    return os.path.splitext(DB_PATH)[0] + "_v1.db"
+
+
+def _drop_copy():
+    for path in glob.glob(glob.escape(_copy_path()) + "*"):     # разом із тим, що SQLite міг лишити поруч
+        os.remove(path)
+
+
+def _back_up():
+    """Копіює сам SQLite: база в режимі WAL, і частина даних може бути ще не в memory.db, а поруч."""
+    _drop_copy()                                        # недописана копія від невдалої спроби
+    with closing(sqlite3.connect(DB_PATH)) as src, closing(sqlite3.connect(_copy_path())) as copy:
+        src.backup(copy)
+
+
+def _migrate(db):
+    """Схема 1 -> 2 однією транзакцією; перед змінами - копія бази. Старі підказки стають запитаннями."""
+    with _schema_lock:
+        db.execute("BEGIN IMMEDIATE")                   # поки робиться копія, ніхто нічого не допише
+        if _version(db) == 1:                           # інакше інший потік щойно перейшов
+            _back_up()
+            hints = _rows(db.execute("SELECT * FROM hint ORDER BY id"))
+            answers = _rows(db.execute("SELECT * FROM hint_answer ORDER BY id"))
+            for sql in _statements(MIGRATE_PATH):
+                db.execute(sql)
+            for h in hints:
+                _move_hint(db, h, [a for a in answers if a["hint_id"] == h["id"]])
+        db.commit()
+
+
+def _move_hint(db, hint, answers):
+    """Підказка зі схеми 1 -> окремий чат: основна відповідь, далі уточнення до неї."""
+    chat_id = f"hint {hint['id']}"
+    where = {"lecture_id": hint["lecture_id"], "at_ms": hint["at_ms"] if (hint["at_ms"] or 0) >= 0 else None}
+    main = next((a for a in answers if a["request"] is None), None)
+    first = _add_question(db, chat_id, "f7", hint["heard"], main["text"] if main else "", hint["created_at"], **where)
+    for a in answers:
+        if a is not main:
+            _add_question(db, chat_id, "hint", a["request"] or hint["heard"], a["text"], a["created_at"], parent_id=first, **where)
+
+
 def _open():
     os.makedirs(LECTURES_DIR, exist_ok=True)
     db = memory_search.connect(DB_PATH)                 # тут же вмикається foreign_keys
     try:
         db.isolation_level = None                       # транзакції починає лише _db
         db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
+        db.create_function("fold", 1, str.casefold, deterministic=True)     # lower() у SQLite не знає кирилиці
         version = _version(db)
         if version > SCHEMA_VERSION:
             raise LectureError(phrase("Память лекций создана более новой версией программы. Обнови программу — "
                                       "записи на месте, их никто не трогал."))
         if version == 0:
             _create(db)
+        elif version < SCHEMA_VERSION:
+            _migrate(db)
         return db
     except BaseException:
         db.close()
@@ -285,7 +344,7 @@ def _index_if_transcribed(db, lecture_id):
         memory_search.index_lecture(db, lecture_id)
 
 
-# ---------------------------------------------------------------- теми, конспект, підказки
+# ---------------------------------------------------------------- теми, конспект
 
 def save_topics(lecture_id, title, summary, topics):
     """Назва й короткий зміст пари та її теми [{"start_ms", "title", "summary"}]; попередні теми замінюються."""
@@ -341,30 +400,89 @@ def save_export(note_id, path):
         db.execute("INSERT INTO export(note_id, path, exported_at) VALUES (?,?,?)", (note_id, os.path.abspath(path), _now()))
 
 
-def save_hint(heard, answer, lecture_id=None, at_ms=None):
-    """Підказка за F7: почуте запитання й основна відповідь -> номер підказки. Поза парою - без lecture_id."""
-    with _db(write=True) as db:
-        hint_id = db.execute("INSERT INTO hint(lecture_id, at_ms, heard, created_at) VALUES (?,?,?,?)",
-                             (lecture_id, at_ms, heard, _now())).lastrowid
-        _add_answer(db, hint_id, None, answer)
-        return hint_id
-
-
-def add_hint_answer(hint_id, request, text):
-    """Ще одна відповідь на ту саму підказку; request - що попросив користувач («Коротше», своє запитання)."""
-    with _db(write=True) as db:
-        _add_answer(db, hint_id, request, text)
-
-
-def _add_answer(db, hint_id, request, text):
-    db.execute("INSERT INTO hint_answer(hint_id, request, text, created_at) VALUES (?,?,?,?)", (hint_id, request, text, _now()))
-
-
 def save_explanation(lecture_id, from_ms, to_ms, text):
     """Відповідь на «Про що мова?» про відрізок пари."""
     with _db(write=True) as db:
         return db.execute("INSERT INTO explanation(lecture_id, from_ms, to_ms, text, created_at) VALUES (?,?,?,?,?)",
                           (lecture_id, from_ms, to_ms, text, _now())).lastrowid
+
+
+# ---------------------------------------------------------------- чати: запитання й відповіді
+
+_FOUND = "(:q = '' OR instr(fold(text || char(10) || answer), :q))"        # пошук без урахування регістру
+
+
+def _add_question(db, chat_id, source, text, answer, created_at, mode="", error="", parent_id=None, lecture_id=None, at_ms=None):
+    """Чат з'являється разом із першим запитанням. Підказки, якої в цьому чаті вже немає, уточнення не тримається."""
+    db.execute("INSERT INTO chat(id, created_at) VALUES (?,?) ON CONFLICT(id) DO NOTHING", (chat_id, created_at))
+    return db.execute("""
+        INSERT INTO question(chat_id, parent_id, lecture_id, at_ms, source, text, answer, mode, error, created_at)
+        VALUES (:chat, (SELECT id FROM question WHERE id = :parent AND chat_id = :chat), :lecture, :at, :source, :text, :answer,
+                :mode, :error, :created)""",
+                      {"chat": chat_id, "parent": parent_id, "lecture": lecture_id, "at": at_ms, "source": source, "text": text,
+                       "answer": answer, "mode": mode, "error": error or None, "created": created_at}).lastrowid
+
+
+def save_question(chat_id, source, text, answer, mode="", error="", parent_id=None, lecture_id=None, at_ms=None):
+    """Запитання з відповіддю -> його номер. source: voice, text, f7, hint, materials; parent_id - підказка, яку уточнюють."""
+    with _db(write=True) as db:
+        return _add_question(db, chat_id, source, text, answer, _now(), mode, error, parent_id, lecture_id, at_ms)
+
+
+def import_questions(records):
+    """Старі записи [{"chat_id", "source", "text", "answer", "created_at", "mode", "error"}] за порядком -> скільки додано.
+    Одна транзакція; те, що вже є в базі, вдруге не додається. Уточнення прив'язується до останньої підказки свого чату."""
+    with _db(write=True) as db:
+        known = {r[1:]: r[0] for r in db.execute("SELECT id, chat_id, created_at, source, text, answer FROM question")}
+        added, hints = 0, {}
+        for r in records:
+            chat_id, source = r["chat_id"], r["source"]
+            number = known.get((chat_id, r["created_at"], source, r["text"], r["answer"]))
+            if number is None:
+                number = _add_question(db, **r, parent_id=hints.get(chat_id) if source == "hint" else None)
+                added += 1
+            if source == "f7":
+                hints[chat_id] = number
+        return added
+
+
+def questions(query="", limit=2000):
+    """Запитання всіх чатів, нові спершу; query - шукати в запитанні й відповіді."""
+    with _db() as db:
+        return _rows(db.execute(f"SELECT * FROM question WHERE {_FOUND} ORDER BY created_at DESC, id DESC LIMIT :n",
+                                {"q": query.strip().casefold(), "n": limit}))
+
+
+def chat_questions(chat_id):
+    """Запитання одного чату за порядком."""
+    with _db() as db:
+        return _rows(db.execute("SELECT * FROM question WHERE chat_id = ? ORDER BY id", (chat_id,)))
+
+
+def chats(query="", limit=300):
+    """Чати, у яких знайшлося query, - спершу ті, де питали останніми: id, n (скільки запитань), text і source першого
+    запитання, created_at останнього."""
+    with _db() as db:
+        return _rows(db.execute(f"""
+            SELECT c.id, c.n, first.text, first.source, last.created_at
+            FROM (SELECT chat_id AS id, count(*) AS n, min(id) AS a, max(id) AS b FROM question GROUP BY chat_id) c
+            JOIN question first ON first.id = c.a JOIN question last ON last.id = c.b
+            WHERE :q = '' OR c.id IN (SELECT chat_id FROM question WHERE {_FOUND})
+            ORDER BY last.created_at DESC, last.id DESC LIMIT :n""", {"q": query.strip().casefold(), "n": limit}))
+
+
+def count_questions():
+    with _db() as db:
+        return db.execute("SELECT count(*) FROM question").fetchone()[0]
+
+
+def delete_chats():
+    """Прибрати всі чати й копію бази, зроблену перед переходом на схему 2: старі підказки є і в ній. Пари лишаються.
+    Копія не видалилася (файл зайнятий) - чати теж лишаються, можна повторити."""
+    with _db(write=True) as db:
+        db.execute("PRAGMA secure_delete = ON")         # інакше текст лишився б у вільних місцях файлу бази
+        db.execute("DELETE FROM chat")                  # запитання зникають разом із чатами
+        _drop_copy()
 
 
 # ---------------------------------------------------------------- пошук: параметри й відповіді - як у memory_search

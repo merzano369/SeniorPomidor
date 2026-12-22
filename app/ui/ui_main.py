@@ -143,7 +143,7 @@ class App:
         self.note = None                        # готовый конспект на экране «Конспект готов» (app/notes.py)
         self.note_path = ""                     # куда он сохранён
         self.note_saving = False
-        self.hints = {}                         # номер подсказки → [услышанный вопрос, подсказка] — для уточнений к ней
+        self.hints = {}                         # номер подсказки → [услышанный вопрос, подсказка, номер в истории] — для уточнений
         self._sys_announced = False
         self._sys_err_shown = False
         self.last_f7_audio = None
@@ -207,6 +207,7 @@ class App:
         self.guard.tool_check = is_own_window
         self.guard.install()
 
+        history.import_old()
         backend_ok, problem = self._init_backend()
         self._write_prompts()
         print("[запуск] режим:", self._mode_name() if backend_ok else "не настроен")
@@ -480,7 +481,7 @@ class App:
                                 "tab": "listen" if self.cur_source in history.LISTEN_KINDS else "ask", "t": time.strftime("%H:%M")})
         self.cur_question, self.cur_answer = question, ""
         if self.cur_source in history.LISTEN_KINDS:
-            self.hints[self.ans_no] = [question, ""]
+            self.hints[self.ans_no] = [question, "", None]
 
     def shot_preview(self, sid):
         img = self.shots.get(sid)
@@ -744,15 +745,15 @@ class App:
         text = (text or "").strip()
         if not text or card not in self.hints:
             return
-        heard, hint = self.hints[card]
+        heard, hint, _ = self.hints[card]
         before = self.ans_no
-        self.ask(text, screen=False, listen=True, source="hint",
+        self.ask(text, screen=False, listen=True, source="hint", parent=card,
                  prompt=HINT_FOLLOWUP.format(question=heard, hint=hint or "(no answer)", request=request or text))
         if self.ans_no != before:
             self.hints[self.ans_no][0] = heard      # следующее уточнение — всё о том же услышанном вопросе
 
     # ------------------------------------------------------------ вопрос
-    def ask(self, question, screen=True, prompt=None, listen=False, icon="🎧", source=None):
+    def ask(self, question, screen=True, prompt=None, listen=False, icon="🎧", source=None, parent=None):
         if self.busy:
             self.cancel(note="Прервано новым вопросом.")
         if not self.client and not self.cli and not self.provider:
@@ -805,6 +806,7 @@ class App:
         src_icon = self.next_icon
         self.next_source, self.next_icon = "voice", None
         self.cur_source = source
+        self.cur_parent = parent         # карточка подсказки, к которой это уточнение
         self._begin_exchange(question, img, used_region, src=src_icon or self.cur_source, listen=listen)
         self.ask_t0 = time.time()
         print(f"[вопрос] {self.cur_source}, "
@@ -910,13 +912,6 @@ class App:
             self.talk.append((self.cur_question, answer))
             if self.ans_no in self.hints:
                 self.hints[self.ans_no][1] = answer
-        if S.history_save and (answer or error) and self.cur_question:
-            try:
-                history.add(self.cur_question, answer + (("\n" + note) if note else ""),
-                            kind=getattr(self, "cur_source", "voice"), mode=self._mode_name(), error=str(error or ""),
-                            chat=self.chat_id)
-            except OSError as e:
-                print("[история] не удалось сохранить:", e)
         if not self.cli:  # в режиме подписки историю хранит сам Claude Code
             if answer:
                 self.history.append({"role": "assistant", "content": answer + ("\n" + note if note else "")})
@@ -940,6 +935,20 @@ class App:
         if not error and not note and S.followup_seconds and not was_listen:
             self.followup_until = time.time() + S.followup_seconds
         self._idle()
+        self._save_exchange(answer, error, note)    # последним: ответ виден, даже если база не работает
+
+    def _save_exchange(self, answer, error, note):
+        if not S.history_save or not (answer or error) or not self.cur_question:
+            return
+        parent = self.hints.get(self.cur_parent)
+        try:
+            number = history.add(self.cur_question, answer + (("\n" + note) if note else ""), kind=self.cur_source,
+                                 mode=self._mode_name(), error=str(error or ""), chat=self.chat_id, parent=parent and parent[2])
+        except Exception as e:      # что бы ни случилось с базой, программа отвечает дальше
+            print("[история] не удалось сохранить:", e)
+            return
+        if self.ans_no in self.hints:
+            self.hints[self.ans_no][2] = number
 
     # ------------------------------------------------------------ вопросы со звука компьютера (F7)
     def listen_key(self):
@@ -1377,7 +1386,11 @@ class App:
         """Открыть чат из меню и продолжить его: переписка — в ленту, следующий вопрос Claude получит вместе с ней."""
         if chat == self.chat_id:
             return
-        recs = history.chat_records(chat)
+        try:
+            recs = history.chat_records(chat)
+        except memory.LectureError as e:
+            self._history_failed(e)
+            return
         if not recs:
             return
         self.cancel(note="Остановлено.")
@@ -1388,7 +1401,9 @@ class App:
         self.followup_until = 0.0
         self.error_hint = ""
         self.chat_id = chat
-        self.talk, heard = [], ""
+        self.talk, heard = [], {}       # heard: номер записи → услышанный вопрос; у уточнения — тот же, что у его подсказки
+        for r in recs:
+            heard[r["id"]] = heard.get(r["parent"]) or r["q"]
         self.hints.clear()
         self.web.send("clear", {})
         for r in recs[-40:]:
@@ -1399,14 +1414,23 @@ class App:
             self.web.send("finish", {"id": self.ans_no, "md": a, "error": r.get("error", ""), "hint": "", "note": "",
                                      "quick": bool(a), "fix": False, "login": False, "old": True})
             if kind in history.LISTEN_KINDS:
-                heard = q if kind == "f7" else heard or q
-                self.hints[self.ans_no] = [heard, a]
+                self.hints[self.ans_no] = [heard[r["id"]], a, r["id"]]
             if a:
                 self.talk.append((q, a))
                 self.last_answer = a
         self.cur_answer = ""
         self._resume_talk()
         self._idle()
+
+    def _history_failed(self, e):
+        print("[история]", e)
+        self.toast(e.args[0], "warn")
+
+    def clear_history(self):
+        """Удалить все чаты. Номера записей у подсказок на экране больше ничего не значат: база раздаст их заново."""
+        for h in self.hints.values():
+            h[2] = None
+        history.clear()
 
     def _resume_talk(self):
         """Тот, кто будет отвечать, этого чата не помнит (открыт старый чат, другой сервис) — напоминаем переписку."""
@@ -1616,7 +1640,11 @@ class App:
 
     def export_history(self, query=""):
         """Сохранить историю в файл .md (окно «Сохранить как» — от главного окна)."""
-        recs = history.load(query)
+        try:
+            recs = history.load(query)
+        except memory.LectureError as e:
+            self._history_failed(e)
+            return
         if not recs:
             self.toast("Сохранять нечего — история пуста", "info")
             return

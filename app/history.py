@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
-"""История вопросов и ответов между запусками: workspace/history/ГГГГ-ММ-ДД.jsonl (одна строка — один обмен).
-Хранится только текст (без скриншотов), только на этом компьютере. Выключается в настройки → «Система»."""
+"""История вопросов и ответов между запусками. Хранится в памяти лекций (app/db/memory.py, таблицы chat и question) —
+только текст (без скриншотов), только на этом компьютере. Выключается в настройки → «Система».
+База не сработала — memory.LectureError с понятным текстом.
+
+Раньше история лежала в workspace/history/ГГГГ-ММ-ДД.jsonl; import_old переносит её в базу."""
 
 import glob
 import json
@@ -9,50 +12,34 @@ import shutil
 import time
 
 from .config import WORKDIR
+from .db import memory
 from .i18n import tr
 from .phrase import phrase
 
-HIST_DIR = os.path.join(WORKDIR, "history")
+HIST_DIR = os.path.join(WORKDIR, "history")                 # файлы прежних версий
+IMPORTED_DIR = os.path.join(WORKDIR, "history_imported")    # они же после переноса в базу
 KIND_ICONS = {"voice": "🎙", "text": "⌨", "f7": "🎧", "hint": "🎧", "materials": "📎"}
 KIND_NAMES = {"voice": "голосом", "text": "текстом", "f7": "звук компьютера", "hint": "вопрос к подсказке", "materials": "материалы"}
 LISTEN_KINDS = ("f7", "hint")       # лента «Подсказки»: вопрос со звука и уточнение к подсказке
 
 
-def add(question, answer, kind="voice", mode="", error="", chat=""):
-    os.makedirs(HIST_DIR, exist_ok=True)
-    rec = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "q": question, "a": answer, "kind": kind, "mode": mode}
-    if error:
-        rec["error"] = error
-    if chat:
-        rec["chat"] = chat
-    path = os.path.join(HIST_DIR, time.strftime("%Y-%m-%d") + ".jsonl")
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+def add(question, answer, kind="voice", mode="", error="", chat="", parent=None):
+    """Сохранить обмен → его номер. parent — номер подсказки, которую уточняют."""
+    chat = chat or chat_of({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "q": question})
+    return memory.save_question(chat, kind, question, answer, mode=mode, error=error, parent_id=parent)
+
+
+def _record(row):
+    rec = {"t": row["created_at"].replace("T", " "), "q": row["text"], "a": row["answer"], "kind": row["source"],
+           "mode": row["mode"], "chat": row["chat_id"], "id": row["id"], "parent": row["parent_id"]}
+    if row["error"]:
+        rec["error"] = row["error"]
+    return rec
 
 
 def load(query="", limit=2000):
     """Записи, новые первыми; query — поиск по вопросу и ответу (без учёта регистра)."""
-    out = []
-    q = (query or "").strip().lower()
-    for path in sorted(glob.glob(os.path.join(HIST_DIR, "*.jsonl")), reverse=True):
-        try:
-            with open(path, encoding="utf-8") as f:
-                lines = f.readlines()
-        except OSError:
-            continue
-        for line in reversed(lines):
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(rec, dict) or "q" not in rec:
-                continue
-            if q and q not in (rec.get("q", "") + "\n" + rec.get("a", "")).lower():
-                continue
-            out.append(rec)
-            if len(out) >= limit:
-                return out
-    return out
+    return [_record(r) for r in memory.questions(query or "", limit)]
 
 
 def chat_of(rec):
@@ -62,22 +49,13 @@ def chat_of(rec):
 
 def chats(query="", limit=300):
     """Чаты для меню, новые первыми: [{"id", "title", "tab", "t", "n"}]. Поиск — по всем вопросам и ответам чата."""
-    q = (query or "").strip().lower()
-    out, hit = {}, set()
-    for r in load(limit=5000):            # новые первыми: первая встреченная запись — последняя в чате
-        cid = chat_of(r)
-        c = out.setdefault(cid, {"id": cid, "t": r.get("t", ""), "n": 0})
-        c["n"] += 1
-        c["title"] = r.get("q", "")       # в итоге останется первый вопрос чата
-        c["tab"] = "listen" if r.get("kind") in LISTEN_KINDS else "ask"
-        if q and q in (r.get("q", "") + "\n" + r.get("a", "")).lower():
-            hit.add(cid)
-    return [c for c in out.values() if not q or c["id"] in hit][:limit]
+    return [{"id": c["id"], "t": c["created_at"].replace("T", " "), "n": c["n"], "title": c["text"],
+             "tab": "listen" if c["source"] in LISTEN_KINDS else "ask"} for c in memory.chats(query or "", limit)]
 
 
 def chat_records(chat):
     """Записи одного чата, старые первыми."""
-    return [r for r in reversed(load(limit=5000)) if chat_of(r) == chat]
+    return [_record(r) for r in memory.chat_questions(chat)]
 
 
 def export_markdown(records, path):
@@ -91,15 +69,62 @@ def export_markdown(records, path):
 
 
 def clear():
-    shutil.rmtree(HIST_DIR, ignore_errors=True)
+    """Удалить все чаты: из базы и файлы прежних версий (ещё не перенесённые — тоже, иначе они вернулись бы при запуске)."""
+    memory.delete_chats()
+    try:
+        for folder in [HIST_DIR, *glob.glob(glob.escape(IMPORTED_DIR) + "*")]:
+            if os.path.isdir(folder):
+                shutil.rmtree(folder)
+    except OSError as e:
+        raise memory.LectureError(phrase("Старые файлы чатов не удалились. Закрой программы, где они открыты, и попробуй "
+                                         "ещё раз. ({err})", err=e)) from e
 
 
 def count():
-    n = 0
-    for path in glob.glob(os.path.join(HIST_DIR, "*.jsonl")):
+    return memory.count_questions()
+
+
+# ---------------------------------------------------------------- файлы прежних версий
+
+def _old_record(line, day):
+    """Строка старого файла → запись для базы; испорченная — None. day — дата файла: вдруг в записи нет времени."""
+    try:
+        rec = json.loads(line.decode("utf-8-sig"))
+        if not isinstance(rec, dict) or not isinstance(rec.get("q"), str):
+            return None
+        rec = {k: str(v) for k, v in rec.items() if v is not None}
+        "".join(rec.values()).encode()      # обломок эмодзи база не примет
+    except ValueError:
+        return None
+    return {"chat_id": chat_of(rec), "source": rec.get("kind") or "voice", "text": rec["q"], "answer": rec.get("a", ""),
+            "mode": rec.get("mode", ""), "error": rec.get("error", ""), "created_at": (rec.get("t") or day).replace(" ", "T")}
+
+
+def import_old():
+    """Перенести чаты из файлов прежних версий в базу, папку переименовать. Зовётся при каждом запуске: не вышло или
+    программу закрыли посередине — в следующий раз продолжит, повторов не будет."""
+    if not os.path.isdir(HIST_DIR):
+        return
+    records, bad = [], 0
+    for path in sorted(glob.glob(os.path.join(glob.escape(HIST_DIR), "*.jsonl"))):
+        name = os.path.basename(path)
         try:
-            with open(path, encoding="utf-8") as f:
-                n += sum(1 for line in f if line.strip())
-        except OSError:
-            pass
-    return n
+            with open(path, "rb") as f:
+                lines = [x for x in f.read().splitlines() if x.strip()]
+        except OSError as e:
+            print(f"[история] файл {name} не прочитался, его чаты не перенесены:", e)
+            continue
+        found = [_old_record(x, os.path.splitext(name)[0]) for x in lines]
+        records += [r for r in found if r]
+        bad += found.count(None)
+    try:
+        added = memory.import_questions(records)
+        folder, n = IMPORTED_DIR, 1
+        while os.path.exists(folder):       # прежнюю версию программы запускали ещё раз
+            n += 1
+            folder = f"{IMPORTED_DIR}_{n}"
+        os.rename(HIST_DIR, folder)
+    except (memory.LectureError, OSError) as e:
+        print("[история] старые чаты перенеслись не до конца, продолжу при следующем запуске:", e)
+        return
+    print(f"[история] старые чаты перенесены в базу: {added}, испорченных строк: {bad}; файлы — в {os.path.basename(folder)}")

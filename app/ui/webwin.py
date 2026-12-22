@@ -208,7 +208,13 @@ class Bridge(PageBridge):
     # --- чаты
     def chats(self, query=""):
         from .. import history
-        return {"items": history.chats(str(query or "")), "current": self._app.chat_id, "saving": bool(S.history_save)}
+        from ..db.memory import LectureError
+        try:
+            items = history.chats(str(query or ""))
+        except LectureError as e:
+            items = []
+            self._app.ui_q.put(("call", lambda e=e: self._app._history_failed(e)))
+        return {"items": items, "current": self._app.chat_id, "saving": bool(S.history_save)}
 
     def open_chat(self, chat):
         self._post(self._app.open_chat, str(chat))
