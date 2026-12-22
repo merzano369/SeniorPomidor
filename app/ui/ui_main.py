@@ -29,6 +29,7 @@ from .. import commands
 from .. import history
 from .. import i18n
 from .. import notes
+from ..db import memory
 from ..textfmt import last_code_block, split_wake, is_junk, thousands
 from .ui_theme import T, init_fonts, apply_theme
 from ..phrase import join, phrase
@@ -248,6 +249,7 @@ class App:
         if self.pending_shot is not None:
             self.set_pending_shot(self.pending_shot)
         self._send_listen_state()
+        self._send_past()
         w.mark_ready()
         if not S.welcome_seen:
             self.open_welcome()
@@ -999,8 +1001,12 @@ class App:
 
     def listen_ui(self, action, value=None):
         """Сюда подключается логика новых кнопок вкладки «Слушать» (запись пар, конспект, вопрос к подсказке):
-        action и value присылает web/pair.js, показать состояние — self.web.send("pair", {…}). Работают кнопки готового
-        конспекта (note_…), но сам конспект пока никто не делает; остальное — только вид."""
+        action и value присылает web/pair.js, показать состояние — self.web.send("pair", {…}). Работают прошлые пары
+        и готовый конспект (note_…, данные — app/db/memory.py), но делать конспект пока некому; остальное — только вид."""
+        if action == "note":
+            return self.note_open(int(value))
+        if action == "back":
+            return self.note_close()
         fn = {"copy": self.note_copy, "save": self.note_save, "folder": self.pick_notes_folder,
               "reveal": self.note_reveal}.get(action)
         if fn and self.note:
@@ -1008,12 +1014,41 @@ class App:
         else:
             self.toast("Эта кнопка пока не работает: готов только внешний вид", "info")
 
-    # --- готовый конспект
+    # --- прошлые пары и готовый конспект
+    def _send_past(self):
+        """Список прошлых пар на экране «До пары»."""
+        try:
+            rows = memory.past_lectures()
+        except memory.LectureError as e:
+            print("[память лекций]", e)
+            return
+        if rows:
+            self.web.send("pair", {"past": [
+                {"id": str(r["id"]), "title": ": ".join(x for x in (r["subject"], r["title"]) if x) or phrase("Без названия"),
+                 "date": r["started_at"][:10], "secs": r["duration_ms"] // 1000, "note": r["note"], "saved": r["saved"]} for r in rows]})
+
+    def note_open(self, lecture_id):
+        try:
+            note = notes.from_memory(lecture_id)
+        except memory.LectureError as e:
+            self.toast(e.args[0], "warn")
+            return
+        if note:
+            self.show_note(note)
+        else:
+            self.toast("Конспекта этой пары ещё нет, а делать его программа пока не умеет", "info")
+
+    def note_close(self):
+        """Обратно к прошлым парам."""
+        self.note = None
+        self.web.send("pair", {"stage": "before", "subject": "", "secs": 0, "doc": None})
+        self._send_past()
+
     def show_note(self, note):
-        """Показать «Конспект готов». Сюда отдаст конспект (словарь — в начале app/notes.py) тот, кто будет его писать."""
+        """Показать «Конспект готов» (словарь — в начале app/notes.py)."""
         self.note = note
-        self.web.send("pair", {"stage": "ready", "subject": note.get("subject", ""), "secs": note.get("secs", 0),
-                               "doc": {"title": note.get("title", ""), "sections": note["sections"]}})
+        self.web.send("pair", {"stage": "ready", "subject": note.get("subject") or "", "secs": note.get("secs", 0),
+                               "doc": {"title": note.get("title") or "", "sections": note["sections"]}})
         self._note_where()
 
     def _note_where(self):
@@ -1037,6 +1072,10 @@ class App:
             path = err = ""
             try:
                 path = notes.save(note, where)
+                if note.get("id"):
+                    memory.save_export(note["id"], path)
+            except memory.LectureError as e:        # файл на месте, не отметилось только в списке пар
+                print("[конспект] сохранён, но не отмечен в памяти лекций:", e)
             except notes.SaveError as e:
                 err = e.args[0]
                 print("[конспект] не сохранился:", err)
@@ -1051,6 +1090,8 @@ class App:
                 self.note_path = path
                 self.web.send("pair", {"saved": True, "error": "", "path": notes.shown(path)} if path else
                               {"saved": False, "error": err})
+            if path:
+                self._send_past()
         threading.Thread(target=work, daemon=True, name="note-save").start()
 
     def note_reveal(self):

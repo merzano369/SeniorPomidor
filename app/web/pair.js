@@ -8,15 +8,16 @@
 //   paused, silent (минут без звука, 0 — звук есть), device, done (расшифровано до, секунд)       во время записи
 //   about[]   абзацы «О чём речь» (Markdown);  lines[] {t: секунда, text}     расшифровка
 //   now, progress 0…1                              что пишется сейчас;  parts — что будет в конспекте (строка)
-//   doc       {title, sections: [{title, md, check}]}     готовый конспект; check — «проверь»
+//   doc       {title, sections: [{title, md}]}     готовый конспект; знак CHECK в тексте — метка «проверь» (notes.CHECK)
 //   path, saved, error                             папка и файл; saved — уже записан туда; error — почему не записался
 //   copied    true                                 конспект скопирован: кнопка 2 секунды показывает «Скопировано»
 //   badge                                          цифра у «Пара»: сколько готовых конспектов ещё не открыто
 // Нажатия уходят в программу: api("listen_ui", действие, значение) — App.listen_ui.
-// Действия: start, subject, note (id), all, pause, resume, finish, about, silence_ok, parts, transcript, folder, save, copy, reveal (показать в папке),
+// Действия: start, subject, note (id пары — открыть или сделать конспект), back (от конспекта к прошлым парам), all, pause, resume, finish, about, silence_ok, parts, transcript, folder, save, copy, reveal (показать в папке),
 // quit (завершить пару и выйти), fix (номер подсказки — исправить услышанное).
 "use strict";
 
+const CHECK = "\ue000";
 const PAIR = { stage: "before", subject: "", subjects: [], secs: 0, levels: [], past: [], paused: false, silent: 0, device: "",
                done: 0, about: [], lines: [], now: "", progress: 0, parts: "", doc: null, path: "", saved: false, error: "", copied: false, badge: 0 };
 const pairLive = () => PAIR.stage === "live";
@@ -53,7 +54,12 @@ function drawSect() {
   document.documentElement.classList.toggle("t-pair", pair && st.tab === "listen");
   document.querySelectorAll("#sect button").forEach(b => b.setAttribute("aria-pressed", b.dataset.sect === sect));
 }
-$("sect").onclick = e => { const b = e.target.closest("button"); if (b) setSect(b.dataset.sect); };
+$("sect").onclick = e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.sect === "pair" && sect === "pair" && PAIR.stage === "ready") api("listen_ui", "back");   // ещё раз «Пара» — к прошлым парам
+  else setSect(b.dataset.sect);
+};
 // подсказка готова, а человек смотрит на другое — цифра у «Подсказки»
 function newHint() { if (st.tab !== "listen" || sect !== "hints") { newHints++; drawListen(); } }
 
@@ -111,6 +117,8 @@ function setPair(p) {
 function drawPair() {
   const box = $("pair"), body = { before: pairBefore, live: pairNow, writing: pairWriting, ready: pairReady }[PAIR.stage];
   if (box._stage !== PAIR.stage) { box._stage = PAIR.stage; box.scrollTop = 0; }
+  const tab = document.querySelector("#sect [data-sect=pair]");
+  if (PAIR.stage === "ready") tab.dataset.tip = tr("К прошлым парам"); else delete tab.dataset.tip;
   put(box, body());
   const time = $("pTime"), wave = $("pWave");
   if (time) time.textContent = clock(PAIR.secs);
@@ -124,7 +132,7 @@ function pairBefore() {
   const L = st.listen, heard = PAIR.levels.length > 0;
   const sound = L.error ? L.error : L.paused ? "Приостановлено" : L.source === "mic" ? "Слушаю микрофон" : heard ? "Слышу звук компьютера" : "Слушаю звук компьютера";
   const day = d => new Date(d + "T00:00").toLocaleDateString(document.documentElement.lang, { day: "numeric", month: "long" });
-  const past = PAIR.past.slice(0, 3).map(p => `<div class="past"><div class="g"><b class="notr">${esc(p.title)}</b><small class="notr">${esc(day(p.date))}, ${hours(p.secs)}</small></div>` +
+  const past = PAIR.past.slice(0, 3).map(p => `<div class="past" ${p.note ? `data-do="note" data-v="${esc(p.id)}" role="button" tabindex="0"` : ""}><div class="g"><b class="notr">${esc(p.title)}</b><small class="notr">${esc(day(p.date))}, ${hours(p.secs)}</small></div>` +
     (p.saved ? '<span class="done">Сохранено</span>' : p.note ? '<span class="done new">Конспект готов</span>' : `<button class="btn" data-do="note" data-v="${esc(p.id)}">Сделать конспект</button>`) + "</div>").join("");
   return `<section class="pbox head"><div class="prow"><span class="dot"></span><span id="pTime" class="off"></span>` +
     `<button class="btn" id="pSubj" aria-label="Предмет">${PAIR.subject ? `<span class="notr">${esc(PAIR.subject)}</span>` : "<span>Выбрать предмет</span>"}${ic("down")}</button></div>` +
@@ -158,13 +166,13 @@ function pairWriting() {
 }
 
 function pairReady() {
-  const d = PAIR.doc || { title: "", sections: [] }, mark = () => ` <span class="tag warn">${esc(tr("проверь"))}</span>`;
+  const d = PAIR.doc || { title: "", sections: [] }, mark = `<span class="tag warn">${esc(tr("проверь"))}</span>`;
   const where = PAIR.error ? `<section class="pbox pwarn" role="alert"><div class="msg">${ic("warn")}<div><h1>Конспект не сохранён</h1><p class="notr">${esc(PAIR.error)}</p><p>Конспект остался здесь, выбери другую папку.</p></div></div>` +
       change("Куда сохранить", PAIR.path, "folder", false, "Выбрать папку") + "</section>" :
     PAIR.saved ? `<div class="pkv" role="status"><div class="g"><div class="pok">${ic("check", "s")}<small>Сохранено</small></div><div class="notr v">${esc(PAIR.path)}</div></div><button class="btn" data-do="reveal">Показать в папке</button></div>` :
     change("Куда сохранить", PAIR.path, "folder");
   return `<div class="prow">${pairTitle("Конспект готов")}<button class="btn" data-do="transcript">Расшифровка</button></div><section class="pbox pdoc"><b class="notr">${esc(d.title)}</b>` +
-    d.sections.map(s => { const html = md(s.md); return `<div><h2 class="notr">${esc(s.title)}</h2>${s.check ? html.replace(/<\/p>\s*<\/div>$/, mark() + "</p></div>") : html}</div>`; }).join("") +
+    d.sections.map(s => `<div><h2 class="notr">${esc(s.title)}</h2>${md(s.md).replaceAll(CHECK, mark)}</div>`).join("") +
     `</section>` + where;
 }
 
@@ -180,6 +188,8 @@ $("viewListen").parentElement.addEventListener("click", e => {
   else if (b.dataset.do === "device") api("open_settings", "speech");      // «Откуда брать звук» уже есть в настройках
   else api("listen_ui", b.dataset.do, b.dataset.v ?? null);
 });
+
+$("pair").addEventListener("keydown", e => { if (e.target.matches(".past") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.target.click(); } });
 
 // ======================================================================= выход, пока идёт запись
 function askQuitPair() {

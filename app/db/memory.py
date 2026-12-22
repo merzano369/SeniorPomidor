@@ -153,13 +153,22 @@ def set_subject(lecture_id, subject_id):
         _change_lecture(db, lecture_id, subject_id=subject_id)
 
 
-def _lectures(where):
+def _lectures(where, *args):
+    """note - конспект є; saved - його останню версію вже збережено у файл."""
+    last = "(SELECT id FROM note WHERE lecture_id = l.id ORDER BY created_at DESC, id DESC LIMIT 1)"
     with _db() as db:
-        return _rows(db.execute(f"""
+        rows = _rows(db.execute(f"""
             SELECT l.id, l.subject_id, s.name AS subject, l.title, l.summary, l.started_at, l.status,
-                   (SELECT coalesce(max(start_ms + duration_ms), 0) FROM chunk WHERE lecture_id = l.id) AS duration_ms
+                   (SELECT coalesce(max(start_ms + duration_ms), 0) FROM chunk WHERE lecture_id = l.id) AS duration_ms,
+                   {last} IS NOT NULL AS note, EXISTS (SELECT 1 FROM export WHERE note_id = {last}) AS saved
             FROM lecture l LEFT JOIN subject s ON s.id = l.subject_id
-            WHERE {where} ORDER BY l.started_at DESC, l.id DESC"""))
+            WHERE {where} ORDER BY l.started_at DESC, l.id DESC""", args))
+    return [{**r, "note": bool(r["note"]), "saved": bool(r["saved"])} for r in rows]
+
+
+def lecture(lecture_id):
+    """Одна пара; немає такої - None."""
+    return next(iter(_lectures("l.id = ?", lecture_id)), None)
 
 
 def past_lectures():
@@ -286,6 +295,11 @@ def save_topics(lecture_id, title, summary, topics):
         db.executemany("INSERT INTO topic(lecture_id, start_ms, title, summary) VALUES (?,?,?,?)",
                        [(lecture_id, t["start_ms"], t["title"], t["summary"]) for t in topics])
         memory_search.index_lecture(db, lecture_id)
+
+
+def topics(lecture_id):
+    with _db() as db:
+        return _rows(db.execute("SELECT start_ms, title, summary FROM topic WHERE lecture_id = ? ORDER BY start_ms", (lecture_id,)))
 
 
 def save_note(lecture_id, model, items):

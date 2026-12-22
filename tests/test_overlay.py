@@ -816,7 +816,7 @@ def test_i18n():
 
 NOTE = {"date": "2026-12-22", "subject": "Бази даних", "title": "Нормалізація: 2НФ / 3НФ?", "secs": 5692, "sections": [
     {"title": "Теми", "md": "- залежності\n- 2НФ, див. [[Ключі|ключі]]"},
-    {"title": "Формули", "md": "Площа \\(S = a^2\\)", "check": True}]}
+    {"title": "Формули", "md": "Площа \\(S = a^2\\) \ue000"}]}
 
 
 def read(path):
@@ -845,7 +845,7 @@ def test_notes_file():
     # файл — ровно то, что копируется; свойства — только когда включены
     text = notes.markdown(NOTE)
     assert read(b) == text and text.startswith("# Нормалізація: 2НФ / 3НФ?\n\n## Теми\n\n- залежності\n- 2НФ, див. ключі\n")
-    assert "## Формули (проверь)\n\nПлоща $S = a^2$\n" in text, text
+    assert "## Формули\n\nПлоща $S = a^2$ (проверь)\n" in text, text
     S.update(notes_properties=True)
     try:
         full = notes.markdown({**NOTE, "title": 'Ключі: "складені"'})
@@ -1002,6 +1002,76 @@ def test_memory_lecture():
     assert lecture_tables() == before and not memory.search(["залежностей", "детермінант"])
     assert not os.path.exists(path) and os.path.exists(exported) and os.path.exists(inside)
     assert "больше нет" in lecture_says(memory.delete_lecture, lec)
+
+
+def lecture_with_note(title="Нормалізація: 2НФ / 3НФ?", subject="Бази даних"):
+    """Завершена пара з темами й конспектом у тестовій базі -> її номер."""
+    from app.db import memory
+    lec = memory.start_lecture(memory.add_subject(subject) if subject else None)
+    memory.set_chunk_duration(new_chunk(lec, 0, "про залежності")[0], 5692_000)
+    memory.finish_lecture(lec)
+    memory.save_topics(lec, title, "", [{"start_ms": 0, "title": "Залежності", "summary": "повна й часткова"},
+                                        {"start_ms": 600_000, "title": "2НФ", "summary": ""}])
+    memory.save_note(lec, "sonnet", [
+        {"section": "Питання для повторення", "heading": "Чим 3НФ відрізняється від 2НФ?", "body": "Немає транзитивних залежностей"},
+        {"section": "Формули", "heading": "$X \\to Y$", "body": "X визначає Y\nY залежить від X", "needs_check": True},
+        {"section": "Формули", "heading": "\\(A = B\\)"}])
+    return lec
+
+
+@test
+def test_notes_from_memory():
+    """Конспект із бази -> файл: розділи за порядком, «перевір» біля пункту, назва, дві копії, властивості, export."""
+    import sqlite3
+    from app import i18n, notes
+    from app.db import memory
+    from app.system import winsys
+    downloads, other = os.path.join(TMP, "Downloads"), os.path.join(TMP, "Інша тека")
+    os.makedirs(downloads)
+    os.makedirs(other)
+    lec, bare, empty = lecture_with_note(), lecture_with_note(title=None, subject=None), memory.start_lecture()
+    memory.finish_lecture(empty)
+    real, winsys.known_folder = winsys.known_folder, lambda name: {"Downloads": downloads}[name]
+    try:
+        note = notes.from_memory(lec)
+        day = memory.lecture(lec)["started_at"][:10]
+        i18n.load("uk")
+        text = notes.markdown(note)
+        assert text == (
+            "# Нормалізація: 2НФ / 3НФ?\n\n"
+            "## Теми\n\n- **Залежності**: повна й часткова\n- **2НФ**\n\n"
+            "## Формули\n\n- $X \\to Y$ (перевір): X визначає Y\n  Y залежить від X\n- $A = B$\n\n"      # термінів немає - розділу теж
+            "## Питання для повторення\n\n- **Чим 3НФ відрізняється від 2НФ?** Немає транзитивних залежностей\n"), text
+        i18n.load("en")
+        assert "## Topics" in notes.markdown(note) and "## Formulas" in notes.markdown(note) and "(check)" in notes.markdown(note)
+        i18n.load("uk")
+        assert notes.file_name(note) == day + " Бази даних - Нормалізація 2НФ 3НФ.md"
+        assert notes.file_name(notes.from_memory(bare)) == day + ".md"
+        assert notes.from_memory(empty) is None and notes.from_memory(10 ** 6) is None
+        a, b = notes.save(note, notes.folder()), notes.save(note, notes.folder())
+        assert [os.path.basename(p) for p in (a, b)] == [day + " Бази даних - Нормалізація 2НФ 3НФ.md", day + " Бази даних - Нормалізація 2НФ 3НФ (2).md"]
+        assert os.path.dirname(a) == downloads and read(a) == read(b) == text and i18n.tr(notes.shown(a)).startswith("Завантаження / ")
+        S.update(notes_folder=other, notes_properties=True)
+        c = notes.save(note, notes.folder())
+        assert os.path.dirname(c) == other
+        assert read(c) == f'---\nsubject: "Бази даних"\ndate: {day}\ntopic: "Нормалізація: 2НФ / 3НФ?"\n---\n\n' + text
+        # «збережено» - лише про останній конспект
+        flags = lambda: {r["id"]: (r["note"], r["saved"]) for r in memory.past_lectures()}
+        assert flags() == {lec: (True, False), bare: (True, False), empty: (False, False)}
+        memory.save_export(note["id"], c)
+        db = sqlite3.connect(memory.DB_PATH)
+        rows = db.execute("SELECT note_id, path FROM export").fetchall()
+        db.close()
+        assert rows == [(note["id"], c)] and flags()[lec] == (True, True)
+        memory.save_note(lec, "sonnet", [{"section": "Терміни", "heading": "Ключ"}])
+        assert flags()[lec] == (True, False)
+    finally:
+        winsys.known_folder = real
+        i18n.load("ru")
+        S.reset("notes_folder")
+        S.reset("notes_properties")
+        for x in (lec, bare, empty):
+            memory.delete_lecture(x)
 
 
 @test
@@ -1641,7 +1711,33 @@ def test_ui_main_window():
         assert "удалили" in web.last("pair")["error"] and app.note is NOTE
         app.set_notes_folder(notes.default_folder())
         assert S.notes_folder == "" and web.last("pair")["error"] == ""
-        app.note = None
+        # минулі пари з бази: конспект відкривається, зберігається й позначається; немає конспекту - прямо про це сказано
+        import sqlite3
+        from app.db import memory
+        lec, empty = lecture_with_note(), memory.start_lecture()
+        memory.finish_lecture(empty)
+        app.set_notes_folder(where)
+        app.web_ready()
+        past = lambda: {p["id"]: (p["title"], p["note"], p["saved"]) for p in web.last("pair")["past"]}
+        assert past() == {str(lec): ("Бази даних: Нормалізація: 2НФ / 3НФ?", True, False), str(empty): ("Без названия", False, False)}
+        app.listen_ui("note", str(empty))
+        assert "ещё нет" in web.last("toast")["text"] and app.note is NOTE
+        app.listen_ui("note", str(lec))
+        doc = [m for m in web.all("pair") if "doc" in m][-1]
+        assert doc["stage"] == "ready" and doc["secs"] == 5692 and [s["title"] for s in doc["doc"]["sections"]] == ["Темы", "Формулы", "Вопросы для повторения"]
+        app.listen_ui("save")
+        pump(app, 0.4)
+        assert past()[str(lec)][2] and app.note_path
+        app.listen_ui("copy")
+        assert app.root.clipboard_get() == read(app.note_path)
+        db = sqlite3.connect(memory.DB_PATH)
+        assert [p for p, in db.execute("SELECT path FROM export")] == [app.note_path]
+        db.close()
+        app.listen_ui("back")
+        assert app.note is None and web.all("pair")[-2]["stage"] == "before"
+        for x in (lec, empty):
+            memory.delete_lecture(x)
+        app.set_notes_folder(notes.default_folder())
         app.set_click_through(True)
         assert web.through and web.last("click")["on"] and web.last("click")["key"] == "Ctrl+Alt+X"
         app.set_click_through(False)
@@ -1965,6 +2061,17 @@ def test_web_window():
             js("document.querySelector('#lbar [data-do=save]').click()")
             res["note_error"] = wait(lambda: seen(".pwarn [data-do=folder]")) and js("PAIR.doc.sections.length") == 24
             res["note_left"] = js(LEFT)
+            # минулі пари з бази: рядок відкриває конспект, мітка «перевір» біля пункту, ще раз «Пара» - назад
+            from app.db import memory
+            lec = lecture_with_note()
+            app.ui_q.put(("call", app.note_close))
+            res["past"] = wait(lambda: js("[...document.querySelectorAll('.past .done')].map(e => e.textContent).join()") == "The notes are ready")
+            js("document.querySelector('.past[data-do=note]').click()")
+            res["past_open"] = wait(lambda: js("[...document.querySelectorAll('.pdoc li .tag')].map(e => e.closest('li').querySelectorAll('.katex').length + e.textContent).join()") == "1check")
+            res["past_heads"] = js("[...document.querySelectorAll('.pdoc h2')].map(e => e.textContent).join()")
+            js("document.querySelector('#sect [data-sect=pair]').click()")
+            res["past_back"] = wait(lambda: js("PAIR.stage") == "before" and n(".past[data-do=note]") == 1)
+            memory.delete_lecture(lec)
             app.ui_q.put(("call", lambda: S.reset("notes_folder")))
             js("setTab('ask')")
             # узкое и низкое окно: в шапке ничего не налезает друг на друга, вбок ничего не вылезает (с длинными словами)
@@ -2062,6 +2169,7 @@ def test_web_window():
         assert blocks >= 3 and bar == bars[name] and left == [] and native == 0 and fits, (name, res["pair"][name])
     assert res["pair_clicked"] == ["start", "about", "pause", "transcript", "copy", "copy", "copy"], res["pair_clicked"]
     assert res["note_ready"] and res["note_copied"] and res["note_saved"] and res["note_error"] and res["note_left"] == [], res
+    assert res["past"] and res["past_open"] and res["past_heads"] == "Topics,Formulas,Review questions" and res["past_back"], res
     assert set(res["crowd"].values()) == {"false,0,true"} and res["squeezed"] and res["relaxed"], (res["crowd"], res["squeezed"], res["relaxed"])
     assert res["pick_open"] and res["pick_in"] and set(res["pick_left"]) <= {"Запитати", "Слухати"} and res["picked"] and res["pick_closed"] and res["pick_find"] == 11, res
     assert res["pair_time"] and res["pair_quit"] and res["pair_dot"], res
