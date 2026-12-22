@@ -98,7 +98,7 @@ At the top there is a switch between the [modes](#two-modes):
 
 - **Ask**: your question is on the right, the answer below it. Formulas look like in a textbook, code is highlighted and has
   a “Copy” button, and long code is folded (“Show … more lines”).
-- **Listen**: what was heard and a card with the answer. “Pause” and “Record a question” are at the bottom.
+- **Listen**: the “Hints” section shows what was heard and a card with the answer; “Record a question” is at the bottom.
 
 Below an answer: copy, and one-click follow-ups in the same chat: **Shorter · More detail · Simpler · Example**.
 
@@ -164,7 +164,7 @@ invisibility”) to see your screen the way others see it.
    simple sentences and, if needed, 2–3 short points with details.
 
 - While recording, the window switches to the “Listen” tab by itself: it shows the time and a live sound wave, so you can see
-  that sound is coming through. You can use the button at the bottom instead of F7. With “Pause” on, computer sound is not
+  that sound is coming through. You can use the button at the bottom instead of F7. With “Pause” on (in the “Class” section), computer sound is not
   even kept in memory.
 - It can listen to the microphone too (a live lecture): Settings → “Speech recognition” → “What to listen to”.
 - All output devices are listened to at once (speakers, headphones, HDMI), and the loudest one is used. If you switch

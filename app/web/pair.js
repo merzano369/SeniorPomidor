@@ -1,0 +1,177 @@
+// Senior Pomidor — вкладка «Слушать»: разделы «Подсказки» (F7) и «Пара» (запись пары и конспект), кнопки внизу.
+// Здесь только вид. Состояние пары присылает программа — событие "pair" (можно только изменившиеся поля):
+//   stage     before | live | writing | ready      что показывать
+//   subject, subjects[]                            выбранный предмет и список для выбора
+//   secs                                           сколько записано, секунд
+//   levels[]  0…1                                  громкость звука (до записи)
+//   past[]    {id, title, date: "ГГГГ-ММ-ДД", secs, saved}     прошлые пары; saved — конспект уже в Obsidian
+//   paused, silent (минут без звука, 0 — звук есть), device, done (расшифровано до, секунд)       во время записи
+//   about[]   абзацы «О чём речь» (Markdown);  lines[] {t: секунда, text}     расшифровка
+//   now, progress 0…1                              что пишется сейчас;  parts — что будет в конспекте (строка)
+//   doc       {title, sections: [{title, md, check}]}, path     готовый конспект; check — «проверь»
+//   badge                                          цифра у «Пара»: сколько готовых конспектов ещё не открыто
+// Нажатия уходят в программу: api("listen_ui", действие, значение) — App.listen_ui.
+// Действия: start, subject, note (id), all, pause, resume, finish, about, silence_ok, parts, transcript, folder, save,
+// quit (завершить пару и выйти), fix (номер подсказки), followup (текст).
+"use strict";
+
+const PAIR = { stage: "before", subject: "", subjects: [], secs: 0, levels: [], past: [], paused: false, silent: 0, device: "",
+               done: 0, about: [], lines: [], now: "", progress: 0, parts: "", doc: null, path: "", badge: 0 };
+const pairLive = () => PAIR.stage === "live";
+const pairDot = () => PAIR.paused ? "" : PAIR.silent ? "warn" : "rec pulse";
+const two = n => String(n).padStart(2, "0");
+const clock = s => (s >= 3600 ? Math.floor(s / 3600) + ":" : "") + two(Math.floor(s / 60) % 60) + ":" + two(Math.floor(s) % 60);
+const hours = s => Math.floor(s / 3600) + ":" + two(Math.floor(s / 60) % 60);
+
+// перерисовать, только если изменилось: иначе кнопка исчезла бы прямо под мышкой
+function put(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
+
+function drawWave(cv, levels, color) {
+  const k = devicePixelRatio || 1, w = cv.width = Math.round(cv.clientWidth * k), h = cv.height = Math.round(cv.clientHeight * k);
+  const g = cv.getContext("2d"), step = 7 * k, n = Math.floor(w / step);
+  g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(color);
+  for (let i = 0; i < n; i++) {
+    const bar = Math.max(3 * k, (levels[levels.length - n + i] ?? 0) * h);
+    g.beginPath(); g.roundRect(i * step, (h - bar) / 2, 3 * k, bar, 2 * k); g.fill();
+  }
+}
+
+// ======================================================================= разделы
+let sect = "hints", newHints = 0;
+function setSect(name) {
+  if (sect === name) return;
+  sect = name;
+  drawSect(); drawListen();
+  if (name === "hints") { fit(); if (cur().follow) toLast(); }
+}
+function drawSect() {
+  const pair = sect === "pair";
+  if (!pair && st.tab === "listen") newHints = 0;
+  $("hints").hidden = pair; $("pair").hidden = !pair;
+  document.documentElement.classList.toggle("t-pair", pair && st.tab === "listen");
+  document.querySelectorAll("#sect button").forEach(b => b.setAttribute("aria-pressed", b.dataset.sect === sect));
+}
+$("sect").onclick = e => { const b = e.target.closest("button"); if (b) setSect(b.dataset.sect); };
+// подсказка готова, а человек смотрит на другое — цифра у «Подсказки»
+function newHint() { if (st.tab !== "listen" || sect !== "hints") { newHints++; drawListen(); } }
+
+// ======================================================================= вкладка целиком
+function drawListen() {
+  const L = st.listen, recNow = st.rec || st.tail, live = pairLive();
+  const badge = (el, n) => { el.hidden = !n; el.textContent = n || ""; };
+  badge($("nHints"), newHints); badge($("nPair"), PAIR.badge);
+  for (const [id, on] of [["pairDot", live && sect === "hints"], ["tabDot", live && st.tab === "ask"]]) { $(id).hidden = !on; $(id).className = "dot " + pairDot(); }
+  $("pillTime").textContent = clock(PAIR.secs);
+  // «Подсказки»: слушание на паузе или не получается — строка сверху
+  $("lnote").hidden = !(L.error || L.paused);
+  $("lnoteTxt").textContent = L.error || "Приостановлено";
+  document.querySelector("#lnote .dot").className = "dot " + (L.error ? "err" : "");
+  $("bResume").hidden = !L.paused;
+  $("recb").hidden = !recNow;
+  $("recTxt").textContent = st.tail ? "Дослушиваю секунду…" : "Записываю вопрос";
+  $("bRecX").hidden = !st.rec;
+  // вопрос записан, но ещё распознаётся — приглашение «нажми F7» не показываем
+  if (recNow) st.hearing = true; else if (!st.step) st.hearing = false;
+  const cards = !!st.feeds.listen.el.querySelector(".card");
+  const empty = !cards && !recNow && !st.hearing && !st.feeds.listen.el.querySelector(".sys");
+  $("hintsEmpty").hidden = !empty; $("feedListen").hidden = empty;
+  $("follow").hidden = !cards || $("ask").classList.contains("off");
+  put($("lbar"), barHtml(empty));
+  if (sect === "pair") drawPair();
+}
+$("bResume").onclick = () => api("listen_toggle");
+$("bRecX").onclick = () => api("listen_cancel");
+function followUp() { const v = $("fInp").value.trim(); if (v) api("listen_ui", "followup", v); }
+$("fSend").onclick = followUp;
+$("fInp").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); followUp(); } else if (e.key === "Escape") e.target.blur(); });
+
+// ======================================================================= кнопки внизу
+function barHtml(empty) {
+  const key = `<kbd>${esc(st.hotkeys.listen || "F7")}</kbd>`;
+  const btn = (act, text, cls, icon) => `<button class="btn ${cls || ""}" data-do="${act}">${icon ? ic(icon) : ""}<span>${text}</span></button>`;
+  const question = pri => `<button class="btn ${pri ? "pri grow" : ""}" data-listen ${st.tail ? "disabled" : ""}><span>${st.rec ? "Подсказать сейчас" : "Записать вопрос"}</span>${pri && empty ? "" : key}</button>`;
+  if (sect === "hints") return question(true);
+  if (PAIR.stage === "writing") return btn("transcript", "Читать расшифровку", "grow");
+  if (PAIR.stage === "ready") return btn("transcript", "Расшифровка") + btn("save", "Сохранить в Obsidian", "pri grow");
+  if (!pairLive()) return btn("start", "Записать пару", "pri grow", "rec") + question();
+  if (PAIR.silent && !PAIR.paused) return btn("pause", "Поставить на паузу", "pri grow") + btn("silence_ok", "Всё в порядке");
+  return btn("about", "О чём речь?", "pri grow") + question();
+}
+
+// ======================================================================= раздел «Пара»
+function drawPair() {
+  const box = $("pair"), body = { before: pairBefore, live: pairNow, writing: pairWriting, ready: pairReady }[PAIR.stage];
+  if (box._stage !== PAIR.stage) { box._stage = PAIR.stage; box.scrollTop = 0; }
+  put(box, body());
+  const time = $("pTime"), wave = $("pWave");
+  if (time) time.textContent = clock(PAIR.secs);
+  if (wave) drawWave(wave, PAIR.levels, "--ok");
+}
+const change = (label, value, act, big) => `<div class="pkv"><div class="g"><small>${label}</small><div class="notr ${big ? "" : "v"}">${big ? `<b>${esc(value)}</b>` : esc(value)}</div></div><button class="btn" data-do="${act}">Изменить</button></div>`;
+const md = text => `<div class="a">${renderMd(text).html}</div>`;
+const lineHtml = (l, now) => `<div class="pline"><time>${clock(l.t)}</time><div class="a g ${now ? "now" : ""}">${esc(l.text)}</div></div>`;
+
+function pairBefore() {
+  const L = st.listen, heard = PAIR.levels.length > 0;
+  const sound = L.error ? L.error : L.paused ? "Приостановлено" : L.source === "mic" ? "Слушаю микрофон" : heard ? "Слышу звук компьютера" : "Слушаю звук компьютера";
+  const day = d => new Date(d + "T00:00").toLocaleDateString(document.documentElement.lang, { day: "numeric", month: "long" });
+  const past = PAIR.past.slice(0, 3).map(p => `<div class="past"><div class="g"><b class="notr">${esc(p.title)}</b><small class="notr">${esc(day(p.date))}, ${hours(p.secs)}</small></div>` +
+    (p.saved ? '<span class="done">В Obsidian</span>' : `<button class="btn" data-do="note" data-v="${esc(p.id)}">Сделать конспект</button>`) + "</div>").join("");
+  return `<section class="pbox head"><div class="prow"><span class="dot"></span><span id="pTime" class="off"></span>` +
+    `<button class="btn" id="pSubj" aria-label="Предмет">${PAIR.subject ? `<span class="notr">${esc(PAIR.subject)}</span>` : "<span>Выбрать предмет</span>"}${ic("down")}</button></div>` +
+    `<div class="pok ${L.error || L.paused ? "warn" : ""}">${L.error || L.paused ? "" : ic("check", "s")}<small>${esc(sound)}</small>${heard && !L.paused && !L.error ? '<canvas class="wave" id="pWave"></canvas>' : ""}` +
+    `${L.error ? "" : `<button class="btn quiet" id="pSound">${L.paused ? "Продолжить" : "Пауза"}</button>`}</div></section>` +
+    `<section class="list"><h2>Прошлые пары</h2>${past || '<div class="past"><small class="g">Здесь появятся записанные пары</small></div>'}</section>` +
+    (PAIR.past.length > 3 ? '<div><button class="btn" data-do="all">Все пары</button></div>' : "");
+}
+
+function pairNow() {
+  const quiet = PAIR.silent && !PAIR.paused, last = PAIR.lines.length - 1;
+  const state = PAIR.paused ? '<div class="pok"><small>Запись на паузе</small></div>' : quiet ? '<div class="pok warn"><small>Запись идёт, но в ней тишина</small></div>' :
+    `<div class="pok">${ic("check", "s")}<small>${esc(tr("Сохранено на компьютере, расшифровано до {time}", { time: clock(PAIR.done) }))}</small></div>`;
+  const head = `<section class="pbox head"><div class="prow"><span class="dot ${pairDot()}"></span><span id="pTime"></span><span class="psub notr">${esc(PAIR.subject)}</span>` +
+    `<button class="btn" data-do="${PAIR.paused ? "resume" : "pause"}">${PAIR.paused ? "Продолжить" : "Пауза"}</button><button class="btn" data-do="finish">Завершить</button></div>${state}</section>`;
+  if (quiet) return head + `<section class="pbox pwarn" role="alert"><div class="msg">${ic("warn")}<div><h1>${esc(tr(plural(PAIR.silent, "Не слышу звука уже {n} минуту", "Не слышу звука уже {n} минуты", "Не слышу звука уже {n} минут"), { n: PAIR.silent }))}</h1>` +
+    `<p>Проверь, не выключен ли звук пары. Если сейчас перерыв, поставь запись на паузу.</p></div></div>${change("Откуда слушаю", PAIR.device, "device", true)}</section>` +
+    (last >= 0 ? `<section class="list"><h2>Последнее, что слышал</h2>${lineHtml(PAIR.lines[last])}</section>` : "");
+  return head + (PAIR.about.length ? `<section class="pbox pabout"><small>О чём речь, последние 3 минуты</small>${PAIR.about.map(md).join("")}</section>` : "") +
+    (last >= 0 ? `<section class="list"><h2>Расшифровка</h2>${PAIR.lines.map((l, i) => lineHtml(l, i === last)).join("")}</section>` : "");
+}
+
+const pairTitle = title => `<div><h1>${title}</h1><small class="notr">${esc([PAIR.subject, clock(PAIR.secs)].filter(Boolean).join(", "))}</small></div>`;
+
+function pairWriting() {
+  const step = (icon, title, note) => `<div class="s">${icon}<div><b>${title}</b><small>${note}</small></div></div>`, ok = `<i>${ic("check")}</i>`, pc = Math.round(PAIR.progress * 100);
+  return pairTitle("Делаю конспект") + `<section class="pbox psteps">` + step(ok, "Запись сохранена", "На твоём компьютере") + step(ok, "Расшифровка готова", "Её уже можно читать") +
+    step('<i class="now"></i>', "Пишу конспект", PAIR.now ? `<span class="notr">${esc(tr("Сейчас: {part}", { part: PAIR.now }))}</span>` : "") +
+    `<div class="pbar" role="progressbar" aria-label="Конспект" aria-valuenow="${pc}" aria-valuemin="0" aria-valuemax="100"><div style="width:${pc}%"></div></div></section>` +
+    `<p>Можешь перейти в другую вкладку. Когда закончу, у «Пара» появится цифра.</p>` + change("Что будет в конспекте", PAIR.parts, "parts");
+}
+
+function pairReady() {
+  const d = PAIR.doc || { title: "", sections: [] }, mark = () => ` <span class="tag warn">${esc(tr("проверь"))}</span>`;
+  return pairTitle("Конспект готов") + `<section class="pbox pdoc"><b class="notr">${esc(d.title)}</b>` +
+    d.sections.map(s => { const html = md(s.md); return `<div><h2 class="notr">${esc(s.title)}</h2>${s.check ? html.replace(/<\/p>\s*<\/div>$/, mark() + "</p></div>") : html}</div>`; }).join("") +
+    `</section>` + change("Куда сохранить", PAIR.path, "folder");
+}
+
+$("viewListen").parentElement.addEventListener("click", e => {
+  const b = e.target.closest("[data-do], [data-listen], #pSubj, #pSound");
+  if (!b) return;
+  if ("listen" in b.dataset) api("listen");
+  else if (b.id === "pSound") api("listen_toggle");
+  else if (b.id === "pSubj") {
+    if (PAIR.subjects.length) pickList(b, PAIR.subjects.map(s => [s, s]), PAIR.subject, v => api("listen_ui", "subject", v));
+    else api("listen_ui", "subject", "");
+  }
+  else if (b.dataset.do === "device") api("open_settings", "speech");      // «Откуда брать звук» уже есть в настройках
+  else api("listen_ui", b.dataset.do, b.dataset.v ?? null);
+});
+
+// ======================================================================= выход, пока идёт запись
+function askQuitPair() {
+  const n = Math.floor(PAIR.secs / 60);
+  const text = tr(plural(n, "Записана {n} минута.", "Записано {n} минуты.", "Записано {n} минут."), { n });
+  ask(text + " " + tr("Запись сохранится, а конспект сделаешь, когда откроешь программу снова."), () => api("listen_ui", "quit"), "Завершить и выйти",
+      { title: "Завершить пару и выйти?", no: "Писать дальше" });
+}

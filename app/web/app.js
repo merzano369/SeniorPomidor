@@ -77,8 +77,9 @@ function decorate(el, inTip) {
 for (const [k, id] of [["ask", "feedAsk"], ["listen", "feedListen"]]) {
   const el = $(id), spacer = document.createElement("div");
   spacer.className = "spacer"; el.appendChild(spacer);
-  st.feeds[k] = { el, spacer, lastId: null, follow: true };
+  st.feeds[k] = { el, spacer, end: spacer, lastId: null, follow: true };
 }
+st.feeds.listen.end = $("recb");       // запись вопроса — всегда последней в ленте
 const cur = () => st.feeds[st.tab];
 
 function setTab(name) {
@@ -86,6 +87,7 @@ function setTab(name) {
     st.tab = name;
     document.documentElement.classList.toggle("t-listen", name === "listen");
     $("viewAsk").hidden = name !== "ask"; $("viewListen").hidden = name !== "listen";
+    drawSect();
     document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-pressed", b.dataset.tab === name));
     fit(); if (cur().follow) toLast();
   }
@@ -97,7 +99,9 @@ function addSys(text, kind) {
   const d = document.createElement("div"), f = cur();
   d.className = "sys " + (kind || "");
   d.innerHTML = ic(kind === "err" ? "error" : kind === "hint" ? "bulb" : "info", "s") + `<span>${esc(text)}</span>`;
-  f.el.insertBefore(d, f.spacer);
+  f.el.insertBefore(d, f.end);
+  if (st.tab === "listen" && kind === "err") setSect("hints");      // лента — в «Подсказках»: ошибку должно быть видно
+  drawListen();
   fit();
   if (f.follow && f.lastId == null) f.el.scrollTop = f.el.scrollHeight;
 }
@@ -111,17 +115,17 @@ function begin(p) {
   const thumb = p.thumb ? `<img class="thumb" src="${p.thumb}" alt="" data-shot="${p.id}">` : "";
   const wait = '<div class="wait"><i></i><i></i><i></i></div>';
   if (tab === "listen") {
-    const parts = String(p.question).match(/[^.!?…]+[.!?…]*\s*/g) || [p.question];
-    c.innerHTML = `<div class="heardq">${parts.map(x => `<div class="qtext">${esc(x.trim())}</div>`).join("")}${thumb}</div>` +
-      `<div class="tipc"><small>Подсказка</small><div class="a">${wait}</div></div>`;
+    c.innerHTML = `<div class="heardq"><div><small>Услышал</small><div class="qtext">${esc(p.question)}</div>${thumb}</div>` +
+      `<button class="ib" data-fix="${p.id}" aria-label="Исправить услышанное" data-tip="Исправить услышанное">${ic("pencil")}</button></div><div class="tipc"><small>Подсказка</small><div class="a">${wait}</div></div>`;
   } else {
     c.innerHTML = `<div class="q">${thumb}<div class="qtext">${esc(p.src === "quick" ? tr(p.question) : p.question)}</div><div class="meta">${esc(meta)}</div></div><div class="a">${wait}</div>`;
   }
   f.el.querySelectorAll(".card.cur").forEach(x => x.classList.remove("cur"));
-  f.el.insertBefore(c, f.spacer);
+  f.el.insertBefore(c, f.end);
   st.cards.set(p.id, { el: c, md: "", codes: [], tab });
   f.lastId = p.id; f.follow = true;
   setTab(tab);
+  if (tab === "listen") setSect("hints");
   fit(); toLast();
 }
 
@@ -156,10 +160,11 @@ function finish(p) {
   const acts = document.createElement("div");
   acts.className = "acts" + (p.error ? " need" : "");
   if (card.md.trim()) acts.innerHTML = `<button class="btn cpa" data-act="copy" aria-label="Копировать ответ" data-tip="Копировать ответ">${ic("copy", "s")}</button>` +
-    (p.quick ? ["Короче", "Подробнее", "Объясни проще", "Пример"].map(x => `<button class="btn" data-quick="${x}">${x}</button>`).join("") : "");
+    (p.quick ? (card.tab === "listen" ? ["Короче", "Подробнее", "Пример"] : ["Короче", "Подробнее", "Объясни проще", "Пример"]).map(x => `<button class="btn" data-quick="${x}">${x}</button>`).join("") : "");
   if (p.error && p.login) acts.innerHTML += '<button class="btn pri" data-act="login">Войти в Claude</button>';
   if (p.error && p.fix) acts.innerHTML += '<button class="btn pri" data-act="settings">Открыть настройки</button>';
   if (acts.innerHTML) card.el.appendChild(acts);
+  if (card.tab === "listen" && !p.old) newHint();
   fit();
   if (st.feeds[card.tab].follow) toLast();
 }
@@ -172,6 +177,8 @@ function toggleCode(box, on) {
 }
 const cardOf = el => [...st.cards.values()].find(c => c.el.contains(el));
 $("body").addEventListener("click", e => {
+  const fix = e.target.closest("[data-fix]");
+  if (fix) return void api("listen_ui", "fix", +fix.dataset.fix);
   const cp = e.target.closest(".cp"), more = e.target.closest(".codeb .more"), b = e.target.closest(".acts .btn"), th = e.target.closest(".thumb");
   if (cp) { const c = cardOf(cp); if (c) { api("copy", c.codes[+cp.dataset.code] || "", "код"); cp.textContent = tr("Скопировано"); setTimeout(() => { cp.textContent = tr("Копировать"); }, 1600); } }
   else if (more) { cur().follow = false; toggleCode(more.closest(".codeb")); fit(); }
@@ -184,14 +191,15 @@ $("body").addEventListener("click", e => {
 });
 $("zoom").onclick = () => $("zoom").classList.remove("on");
 
-// новый вопрос встаёт в верх окна, ответ дописывается ниже; пустое место снизу — чтобы было куда подняться
+// «Спросить»: новый вопрос встаёт в верх окна, ответ дописывается ниже; пустое место снизу — чтобы было куда подняться.
+// «Слушать»: новое — внизу, прежняя подсказка остаётся видна над ним, пока есть место
 const lastCard = f => f.lastId != null && st.cards.get(f.lastId);
 function fit() {
   const f = cur(), last = lastCard(f);
-  f.spacer.style.height = last ? Math.max(0, f.el.clientHeight - last.el.offsetHeight - 28) + "px" : "0px";
+  f.spacer.style.height = last && st.tab === "ask" ? Math.max(0, f.el.clientHeight - last.el.offsetHeight - 28) + "px" : "0px";
   updDown();
 }
-function toLast() { const f = cur(), last = lastCard(f); if (last) f.el.scrollTop = last.el.offsetTop - 12; updDown(); }
+function toLast() { const f = cur(), last = lastCard(f); if (st.tab === "listen" && (st.rec || st.tail)) f.el.scrollTop = f.el.scrollHeight; else if (last) f.el.scrollTop = last.el.offsetTop - 12; updDown(); }
 function updDown() {
   const f = cur(), last = lastCard(f);
   let need = false;
@@ -210,7 +218,8 @@ $("down").onclick = () => { cur().follow = true; toLast(); };
 
 // ======================================================================= шапка и состояние
 $("bGear").onclick = () => api("open_settings");
-$("bCompact").onclick = $("pill").onclick = () => api("toggle_compact");
+$("bCompact").onclick = () => api("toggle_compact");
+$("pill").onclick = () => { if (pairLive()) { setTab("listen"); setSect("pair"); } api("toggle_compact"); };
 $("bHide").onclick = () => api("hide");
 $("shield").onclick = () => { if (st.compact) api("toggle_compact"); showCheck(); };
 $("head").addEventListener("dblclick", e => { if (!e.target.closest("button")) api("toggle_compact"); });
@@ -226,30 +235,17 @@ function drawState() {
   $("statusTxt").textContent = quiet ? "" : st.text; $("statusTxt").hidden = quiet;
   document.querySelector("#status .dot").hidden = quiet;
   setDot(document.querySelector("#status .dot"), cls);
-  // вкладка «Слушать»
-  const mic = L.source === "mic";
-  $("lstateTxt").textContent = st.rec ? "Записываю вопрос" : st.tail ? "Дослушиваю секунду…" : L.error ? L.error : L.paused ? "Приостановлено" : mic ? "Слушаю микрофон" : "Слушаю звук компьютера";
-  setDot(document.querySelector("#lstate .dot"), recNow ? "rec pulse" : L.error ? "err" : L.paused ? "" : "on");
-  $("bPause").textContent = st.rec ? "Отмена" : L.paused ? "Продолжить" : "Пауза";
-  $("bListen").textContent = tr(st.rec ? "Подсказать сейчас, {key}" : "Записать вопрос, {key}", { key });
-  $("bListen").disabled = st.tail;
+  drawListen();
   // свёрнутое окно
-  $("pillTxt").textContent = !quiet ? st.text : listenTab ? (L.paused ? "Прослушивание на паузе" : "Слушаю") : "Спросить";
-  setDot(document.querySelector("#pill .dot"), recNow ? "rec pulse" : !quiet ? cls : listenTab && !L.paused ? "on" : "");
-  $("pillKey").textContent = tr("{key} подсказка", { key }); $("pillKey").hidden = !(quiet && listenTab && !L.paused);
+  const live = quiet && pairLive();
+  $("pillTime").hidden = !live;
+  $("pillTxt").textContent = !quiet ? st.text : live ? "Пара" : listenTab ? (L.paused ? "Прослушивание на паузе" : "Слушаю") : "Спросить";
+  setDot(document.querySelector("#pill .dot"), recNow ? "rec pulse" : !quiet ? cls : live ? pairDot() : listenTab && !L.paused ? "on" : "");
+  $("pillKey").textContent = tr("{key} подсказка", { key }); $("pillKey").hidden = !(quiet && listenTab && !L.paused && !live);
   $("send").innerHTML = ic(st.busy ? "stop" : "send");
   $("send").setAttribute("aria-label", tr(st.busy ? "Остановить" : "Отправить"));
   $("send").dataset.tip = st.busy ? "Остановить" : "Отправить (Enter)";
   $("bMic").classList.toggle("on", st.state === "await" || st.step === "hear" && !recNow);
-}
-$("bPause").onclick = () => api(st.rec ? "listen_cancel" : "listen_toggle");
-$("bListen").onclick = () => api("listen");
-
-function drawWave() {
-  const cv = $("wave"), g = cv.getContext("2d"), n = 40, w = cv.width / n, lv = st.recLevels;
-  g.clearRect(0, 0, cv.width, cv.height);
-  g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(st.tail ? "--teal" : "--rec");
-  for (let i = 0; i < n; i++) { const h = Math.max(4, (lv[lv.length - n + i] ?? 0) * cv.height); g.beginPath(); g.roundRect(i * w + 1, (cv.height - h) / 2, w - 2.5, h, 2); g.fill(); }
 }
 
 // ======================================================================= поле вопроса
@@ -329,7 +325,7 @@ $("bNew").onclick = () => { closeChats(); api("reset"); };
 $("find").oninput = () => { clearTimeout(findT); findT = setTimeout(loadChats, 180); };
 $("chatList").onclick = e => { const b = e.target.closest("[data-chat]"); if (b) { closeChats(); api("open_chat", b.dataset.chat); } };
 $("bHelp").onclick = () => { closeChats(); api("open_help"); };
-$("bQuit").onclick = () => { closeChats(); ask("Выйти из программы? Голос и клавиши перестанут работать.", () => api("quit"), "Выйти"); };
+$("bQuit").onclick = () => { closeChats(); if (pairLive()) askQuitPair(); else ask("Выйти из программы? Голос и клавиши перестанут работать.", () => api("quit"), "Выйти"); };
 
 // ======================================================================= панели: справка и проверка невидимости
 function openPanel(name, title, html) {
@@ -380,6 +376,8 @@ const H = {
     $("bShot").dataset.tip = tr("Снимок части экрана ({key})", { key: p.region });
     $("bMic").dataset.tip = tr("Сказать голосом ({key})", { key: p.talk });
     $("bHide").dataset.tip = tr("Спрятать окно ({key})", { key: p.toggle });
+    $("heKey").textContent = p.listen;
+    $("heTxt").textContent = tr("Нажми {key} в начале вопроса и ещё раз в конце. Ответ появится здесь.", { key: p.listen });
     drawState();
   },
   mode(p) { $("modelTxt").textContent = p.name || "не настроено"; $("model").classList.toggle("bad", !p.ok); },
@@ -399,18 +397,22 @@ const H = {
   clear() {
     st.cards.clear();
     for (const f of Object.values(st.feeds)) { f.lastId = null; f.follow = true; f.el.querySelectorAll(".card, .sys").forEach(x => x.remove()); }
-    fit();
+    drawListen(); fit();
   },
   hover(p) { document.documentElement.classList.toggle("hover", !!p.on); },
   rec(p) {
-    if (p.on && !st.rec && !st.tail) setTab("listen");
+    const start = p.on && !st.rec && !st.tail;
+    if (start) { setTab("listen"); setSect("hints"); cur().follow = true; }
     st.rec = !!p.on && !p.tail; st.tail = !!p.on && !!p.tail;
     document.documentElement.classList.toggle("recording", !!p.on);
     $("recT").textContent = st.rec ? p.time || "" : "";
-    if (p.on) { st.recLevels.push(Math.max(0, Math.min(1, p.level || 0))); st.recLevels = st.recLevels.slice(-80); drawWave(); } else st.recLevels = [];
+    if (p.on) { st.recLevels.push(Math.max(0, Math.min(1, p.level || 0))); st.recLevels = st.recLevels.slice(-80); } else st.recLevels = [];
     drawState();
+    if (p.on) drawWave($("wave"), st.recLevels, st.tail ? "--teal" : "--accent");
+    if (start) toLast();
   },
   listen(p) { st.listen = p; drawState(); },
+  pair(p) { Object.assign(PAIR, p); drawState(); },
   mats(p) { st.mats = p.items || []; st.cut = !!p.cut; $("bMat").classList.toggle("on", st.mats.length > 0); drawChips(); },
   shot(p) { st.shot = p && p.w ? p : null; drawChips(); },
   shield(p) {
@@ -428,9 +430,12 @@ const H = {
   },
   click(p) { const b = $("clickBadge"); b.hidden = !p.on; b.textContent = tr("Клики проходят сквозь окно. Вернуть: {key}", { key: p.key }); },
   hidehint(p) { $("hhKey").textContent = p.key; $("hhTxt").textContent = tr("Чтобы вернуть его, нажми {key} или запусти программу ещё раз.", { key: p.key }); $("hideHint").classList.add("on"); $("hhOk").focus(); },
-  textinput(p) { $("ask").classList.toggle("off", !p.on); },
+  textinput(p) { $("ask").classList.toggle("off", !p.on); drawListen(); },
   focus() { closePanel(); closeChats(); setTab("ask"); inp.focus(); },
-  scroll(p) { const f = cur(); f.follow = false; f.el.scrollBy({ top: (p.dir === "up" ? -1 : 1) * f.el.clientHeight * .6, behavior: "smooth" }); },
+  scroll(p) {
+    const el = st.tab === "listen" && sect === "pair" ? $("pair") : cur().el;
+    cur().follow = false; el.scrollBy({ top: (p.dir === "up" ? -1 : 1) * el.clientHeight * .6, behavior: "smooth" });
+  },
   toast(p) { toast(p.icon, p.text); },
   help(p) {
     openPanel("help", "Справка", (p.mode ? `<div class="pnote">${esc(tr("Отвечает: {name}", { name: p.mode }))}</div>` : "") + p.sections.map(([t, rows]) =>

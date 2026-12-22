@@ -964,6 +964,11 @@ class App:
         self.web.send("listen", {"paused": self.sys_paused, "source": S.listen_source, "error": sa.error if bad else ""},
                       key="listen")
 
+    def listen_ui(self, action, value=None):
+        """Сюда подключается логика новых кнопок вкладки «Слушать» (запись пар, конспект, вопрос к подсказке):
+        action и value присылает web/pair.js, показать состояние — self.web.send("pair", {…}). Пока есть только вид."""
+        self.toast("Эта кнопка пока не работает: готов только внешний вид", "info")
+
     def listen_cancel(self):
         if not self.rec:
             return

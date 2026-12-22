@@ -1,0 +1,144 @@
+{
+  "artboards": [
+    {
+      "file": "Main.dc.html",
+      "x": 0,
+      "y": 0,
+      "w": 528,
+      "h": 780,
+      "title": "1. До пари",
+      "is_interactive": true
+    },
+    {
+      "file": "B2.dc.html",
+      "x": 608,
+      "y": 0,
+      "w": 528,
+      "h": 780,
+      "title": "2. Під час пари",
+      "is_interactive": true
+    },
+    {
+      "file": "Silence.dc.html",
+      "x": 1216,
+      "y": 0,
+      "w": 528,
+      "h": 780,
+      "title": "3. Немає звуку",
+      "is_interactive": true
+    },
+    {
+      "file": "B3.dc.html",
+      "x": 1824,
+      "y": 0,
+      "w": 528,
+      "h": 780,
+      "title": "4. Конспект готується",
+      "is_interactive": true
+    },
+    {
+      "file": "B4.dc.html",
+      "x": 2432,
+      "y": 0,
+      "w": 528,
+      "h": 780,
+      "title": "5. Конспект готовий",
+      "is_interactive": true
+    },
+    {
+      "file": "Questions.dc.html",
+      "x": 0,
+      "y": 1160,
+      "w": 528,
+      "h": 780,
+      "title": "6. Підказок ще немає",
+      "is_interactive": true
+    },
+    {
+      "file": "First.dc.html",
+      "x": 608,
+      "y": 1160,
+      "w": 528,
+      "h": 780,
+      "title": "7. Запис першого запитання",
+      "is_interactive": true
+    },
+    {
+      "file": "Recording.dc.html",
+      "x": 1216,
+      "y": 1160,
+      "w": 528,
+      "h": 780,
+      "title": "8. Запис наступного запитання",
+      "is_interactive": true
+    },
+    {
+      "file": "Answer.dc.html",
+      "x": 1824,
+      "y": 1160,
+      "w": 528,
+      "h": 780,
+      "title": "9. Підказка готова",
+      "is_interactive": true
+    },
+    {
+      "file": "Ask.dc.html",
+      "x": 0,
+      "y": 2320,
+      "w": 528,
+      "h": 780,
+      "title": "10. «Запитати», поки йде запис",
+      "is_interactive": true
+    },
+    {
+      "file": "Mini.dc.html",
+      "x": 608,
+      "y": 2320,
+      "w": 528,
+      "h": 116,
+      "title": "11. Згорнуте вікно, поки йде запис",
+      "is_interactive": true
+    },
+    {
+      "file": "Exit.dc.html",
+      "x": 1216,
+      "y": 2320,
+      "w": 528,
+      "h": 780,
+      "title": "12. Вихід під час запису",
+      "is_interactive": true
+    }
+  ],
+  "annotations": [
+    {
+      "id": "ta",
+      "x": 0,
+      "y": -250,
+      "w": 240,
+      "maxW": 2960,
+      "text": "Розділ «Пара»: від запису до конспекту",
+      "kind": "title1"
+    },
+    {
+      "id": "tb",
+      "x": 0,
+      "y": 910,
+      "w": 240,
+      "maxW": 2352,
+      "text": "Розділ «Підказки»: нове завжди внизу",
+      "kind": "title1"
+    },
+    {
+      "id": "tc",
+      "x": 0,
+      "y": 2070,
+      "w": 240,
+      "maxW": 1744,
+      "text": "Запис триває в інших місцях",
+      "kind": "title1"
+    }
+  ],
+  "launch": {
+    "view": "canvas"
+  }
+}

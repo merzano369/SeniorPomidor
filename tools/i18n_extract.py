@@ -169,7 +169,7 @@ def collect():
         if name.endswith(".py") and name not in SKIP_FILES:
             found |= py_strings(os.path.join(ROOT, "app", name))
     found |= py_strings(os.path.join(ROOT, "overlay.py"))
-    for name in ("base.js", "app.js", "index.html", "settings.js", "settings.html", "welcome.js", "welcome.html"):
+    for name in ("base.js", "app.js", "pair.js", "index.html", "settings.js", "settings.html", "welcome.js", "welcome.html"):
         found |= web_strings(os.path.join(ROOT, "app", "web", name))
     return sorted(found)
 
