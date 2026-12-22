@@ -12,7 +12,7 @@
 //   badge                                          цифра у «Пара»: сколько готовых конспектов ещё не открыто
 // Нажатия уходят в программу: api("listen_ui", действие, значение) — App.listen_ui.
 // Действия: start, subject, note (id), all, pause, resume, finish, about, silence_ok, parts, transcript, folder, save,
-// quit (завершить пару и выйти), fix (номер подсказки), followup (текст).
+// quit (завершить пару и выйти), fix (номер подсказки — исправить услышанное).
 "use strict";
 
 const PAIR = { stage: "before", subject: "", subjects: [], secs: 0, levels: [], past: [], paused: false, silent: 0, device: "",
@@ -81,7 +81,7 @@ function drawListen() {
 }
 $("bResume").onclick = () => api("listen_toggle");
 $("bRecX").onclick = () => api("listen_cancel");
-function followUp() { const v = $("fInp").value.trim(); if (v) api("listen_ui", "followup", v); }
+function followUp() { const v = $("fInp").value.trim(); if (!v) return; $("fInp").value = ""; api("ask_hint", st.feeds.listen.lastId, v); }
 $("fSend").onclick = followUp;
 $("fInp").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); followUp(); } else if (e.key === "Escape") e.target.blur(); });
 

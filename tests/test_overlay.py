@@ -1147,6 +1147,20 @@ def test_ui_main_window():
         app.ui_q.put(("listen_text", job_id, "чем процесс отличается от потока", "ru", 1.0, None))
         pump(app, 0.8)
         assert web.last("begin")["src"] == "f7" and web.last("begin")["tab"] == "listen" and "Скажи:" in web.last("finish")["md"] and FakeSession.sent
+        # кнопка под подсказкой: ответ — тоже в «Подсказки», Claude получает саму подсказку; и второе уточнение — к тому же вопросу
+        hint, n_cli, until = web.last("begin")["id"], len(fake_cli_ask.calls), app.followup_until
+        app.quick("Короче", hint)
+        pump(app, 0.5)
+        b, sent = web.last("begin"), FakeSession.sent[-1]
+        assert (b["src"], b["tab"], b["question"]) == ("hint", "listen", "Короче") and web.last("finish")["id"] == b["id"] != hint
+        assert len(sent) == 1 and all(x in sent[0]["text"] for x in ("чем процесс отличается", "Процесс — отдельная", "shorter")), sent
+        app.ask_hint(b["id"], "а что такое волокно?")
+        pump(app, 0.5)
+        sent = FakeSession.sent[-1][0]["text"]
+        assert "«чем процесс отличается от потока»" in sent and "Request: а что такое волокно?" in sent
+        assert web.last("begin")["tab"] == "listen" and len(fake_cli_ask.calls) == n_cli and app.followup_until == until
+        from app import history
+        assert [r["kind"] for r in history.chat_records(app.chat_id)][-3:] == ["f7", "hint", "hint"]
         # материалы
         app.attach_text("## Ключевые слова\nACID, транзакция", "Конспект")
         pump(app, 0.8)
@@ -1510,6 +1524,23 @@ def test_web_window():
             res["pair_dot"] = js("!$('tabDot').hidden && !$('modal').classList.contains('on')")
             wait(lambda: len(clicked) >= 5)
             res["pair_clicked"] = [a for a, _ in clicked]
+            # узкое и низкое окно: в шапке ничего не налезает друг на друга, вбок ничего не вылезает (с длинными словами)
+            js("document.querySelectorAll('#tabs .t').forEach((e, i) => { e.textContent = i ? 'Слухати' : 'Запитати'; })")
+            L, T_, R, B = app.web.rect()
+            crowd = """(() => { const r = [...document.querySelectorAll('#head > .ib, #shield, #tabs')].filter(e => e.offsetWidth).map(e => e.getBoundingClientRect());
+                const wide = [...document.querySelectorAll('#body *')].filter(e => e.clientWidth && e.closest('#pair, #lbar, #sect') && e.getBoundingClientRect().right > innerWidth + 1);
+                return [r.some((x, i) => i && x.left < r[i - 1].right - 1), wide.length, $('foot').getBoundingClientRect().bottom <= innerHeight + 1].join(); })()"""
+            res["crowd"] = {}
+            for w, h, tab in ((520, 700, "ask"), (420, 700, "ask"), (420, 320, "listen"), (340, 500, "ask"), (340, 500, "listen")):
+                app.web.set_rect(L, T_, w, h)
+                js(f"setTab('{tab}'); setSect('pair')")
+                time.sleep(0.3)
+                res["crowd"][w, h, tab] = js(crowd)
+            res["squeezed"] = js("document.documentElement.classList.contains('sq2')")
+            app.web.set_rect(L, T_, R - L, B - T_)
+            time.sleep(0.3)
+            res["relaxed"] = js("!document.documentElement.classList.contains('sq2')")
+            js("trTree(document.body)")
             app.web.send("pair", listen_demo.SCREENS["before"])
             # второе окно (настройки): тоже невидимо для захвата и не на панели задач, закрывается без последствий
             app.ui_q.put(("call", lambda: app.open_settings("models")))
@@ -1569,6 +1600,7 @@ def test_web_window():
     for name, (blocks, bar, left, native, fits) in res["pair"].items():
         assert blocks >= 3 and bar == bars[name] and left == [] and native == 0 and fits, (name, res["pair"][name])
     assert res["pair_clicked"] == ["start", "about", "pause", "transcript", "transcript"], res["pair_clicked"]
+    assert set(res["crowd"].values()) == {"false,0,true"} and res["squeezed"] and res["relaxed"], (res["crowd"], res["squeezed"], res["relaxed"])
     assert res["pair_time"] and res["pair_quit"] and res["pair_dot"], res
     assert res["island_h"] < 90 and res["full_h"] > 400, res
     assert res["ghost_away"] and res["ghost_over"], "призрачный режим: окно должно знать, над ним ли мышка"
