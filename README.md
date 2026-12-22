@@ -256,7 +256,7 @@ the `workspace` folder (materials, settings, log).
 ## Lecture database
 
 The program has a local SQLite database for classes: subjects, classes, recorded pieces, transcripts, topics, notes, F7 hints and
-the list of saved files, plus full-text search across all of it. It is the file `workspace\lectures\memory.db` on your computer;
+the list of saved files, plus search across topics, notes and transcripts. It is the file `workspace\lectures\memory.db` on your computer;
 the database itself sends nothing anywhere.
 
 For now the “Class” section only shows classes and notes that are already in the database: recording a class and making notes from
