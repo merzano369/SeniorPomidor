@@ -1,7 +1,10 @@
 # Senior Pomidor — как устроено
 
-Голосовой помощник поверх всех окон для Windows. Пользователь — студент, говорит по-русски, не программист:
-все тексты в интерфейсе и сообщения — на русском, простыми словами, без технических терминов.
+Голосовой помощник поверх всех окон для Windows. Пользователь — студент, не программист:
+все тексты в интерфейсе и сообщения — простыми словами, без технических терминов.
+
+**Git:** правки — в своей ветке и своей копии папки (`git worktree add -b <ветка> <временная папка>`), после проверки — merge
+в ветку, от которой отходил, и `git worktree remove`. Чужие незакоммиченные правки не трогать.
 
 ## Что умеет
 
@@ -36,6 +39,7 @@
     Show/Quit), известные папки, ярлыки через PowerShell/WScript.Shell, журнал (`setup_log`: tee в
     `workspace/overlay.log`, под pythonw stderr C-библиотек тоже туда), `grab_monitor_of` для «Проверить невидимость».
   - `prompts.py` — `SYSTEM_PROMPT`, `LISTEN_PROMPT` (+ вариант «подробнее»), `ANALYZE_PROMPT`, `MATERIALS_INTRO`;
+    всё, что читает модель, — на английском; язык ответа — как в вопросе (`S.answer_language`, см. `fixed_language`);
     свои тексты из настроек перекрывают стандартные.
   - `textfmt.py` — «Клод» (`split_wake`, слова из настроек), мусор Whisper, Markdown (`md_segments`, маркеры `CODE`
     для кнопок «Копировать»), формулы (`render_tex` через matplotlib mathtext, шрифт `cm`).
@@ -107,7 +111,7 @@
   (`install_tk` в overlay.py), главное окно — словарь в `init.i18n`, app.js переводит DOM (MutationObserver;
   не трогает `.a`, `.qtext`, код, поля ввода). «{}» — подстановка; f-строки ищутся шаблоном. Новые тексты →
   `python tools/i18n_extract.py` (добавит пустые строки в словари) → перевести → тест `test_i18n` проверяет
-  полноту. Ответы Claude — на языке программы (`answer_language_rule` в prompts). Голосовые команды понимают
+  полноту. Голосовые команды понимают
   и укр./англ. слова (`command`). Логику (`command`, сравнения строк) переводом не трогать.
 - `workspace/` — рабочая папка (настройки, материалы, журнал, инструкции Claude, `gpu_ok.txt`/`gpu_fail.txt`).
 - `Zip/senior_pomidor.zip` — архив для друзей (без `.venv`, `workspace`, `tests`).
@@ -116,13 +120,14 @@
 
 ```
 claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages
-       --system-prompt-file <файл> --tools "" --strict-mcp-config --no-session-persistence
+       --system-prompt-file <файл> --tools "" --strict-mcp-config --no-session-persistence --setting-sources ""
        --model sonnet --effort low
 ```
 - Сообщения пишутся в stdin построчно: `{"type":"user","message":{"role":"user","content":[…]}}`, картинки — блоки
   `{"type":"image","source":{"type":"base64",…}}`. Один процесс отвечает на много сообщений подряд; конец ответа —
   `{"type":"result"}`. Текст — `stream_event` → `content_block_delta` → `text_delta`.
-- Работает по подписке Pro/Max, API-ключ не нужен. `--effort` передаём явно (у пользователя `effortLevel: xhigh`).
+- Работает по подписке Pro/Max, API-ключ не нужен. `--effort` передаём явно.
+- `claude.ISOLATED` и `CLAUDE_CODE_DISABLE_CLAUDE_MDS`: личные настройки Claude Code и этот файл не попадают в ответы оверлея.
 - Измерено: первые слова ответа ~1 с, полный короткий ответ 2–3 с (F7 целиком: 1,1 с распознавание + 2,3 с ответ).
 - Проверка входа: `claude -p "ответь одним словом: ок" --output-format json` → без входа `Not logged in · Please run /login`.
 

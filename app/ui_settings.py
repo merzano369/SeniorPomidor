@@ -30,7 +30,7 @@ GROQ_MODELS = [("whisper-large-v3-turbo", "large-v3-turbo, быстрее"), ("w
 CLAUDE_MODELS = [("sonnet", "Sonnet, умный и быстрый"), ("opus", "Opus, самый умный"), ("haiku", "Haiku, самый быстрый")]
 API_MODELS = [("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-opus-5-5", "Opus 5.5"), ("claude-haiku-5-5", "Haiku 5.5")]
 EFFORTS = [("low", "Мало, отвечать сразу"), ("medium", "Средне"), ("high", "Много, тщательнее"),
-           ("", "Как в настройках Claude Code")]
+           ("", "По умолчанию")]
 MAIN_CARDS = ("sub", "gemini", "groq", "ollama")      # как в макете; остальные — под «Показать все»
 LIST_KEYS = {"wake_words", "listen_languages"}
 PROMPTS = {"prompt_system": default_system_prompt, "prompt_listen": default_listen_prompt,

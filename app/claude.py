@@ -22,6 +22,11 @@ _KEEP_CLAUDE_VARS = {"CLAUDE_CODE_GIT_BASH_PATH", "CLAUDE_CONFIG_DIR", "CLAUDE_C
                      "CLAUDE_CODE_OAUTH_TOKEN"}  # вход по токену подписки (claude setup-token) — оставляем
 
 
+# Личные настройки Claude Code (язык ответов, CLAUDE.md) — не для оверлея: иначе Claude отвечает не на том языке,
+# а при запуске из папки проекта к каждому диалогу добавляется CLAUDE.md (~11 тысяч токенов)
+ISOLATED = ["--setting-sources", ""]
+
+
 def clean_env():
     """Окружение для Claude Code: без ключей и чужого адреса сервера (иначе он идёт не в подписку) и без переменных
     родительской сессии Claude Code (если оверлей запущен из неё — например, из приложения Claude)."""
@@ -33,6 +38,7 @@ def clean_env():
                     and up not in _KEEP_CLAUDE_VARS) \
                 or up in ("MCP_CONNECTION_NONBLOCKING", "MCP_SERVER_CONNECTION_BATCH_SIZE"):
             env.pop(k, None)
+    env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
     return env
 
 
@@ -164,7 +170,7 @@ class ClaudeSession:
         cmd = [self.cli, "-p", "--input-format", "stream-json",
                "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                "--system-prompt-file", self.prompt_file,
-               "--tools", "", "--strict-mcp-config", "--no-session-persistence"]
+               "--tools", "", "--strict-mcp-config", "--no-session-persistence", *ISOLATED]
         if self.model:
             cmd += ["--model", self.model]
         if self.effort:
@@ -261,7 +267,7 @@ def cli_ask(ui_q, cli, rid, content, session_id, gen, cancel, set_proc):
            "--output-format", "stream-json", "--verbose", "--include-partial-messages",
            "--system-prompt-file", os.path.join(WORKDIR, "system_prompt.txt"),
            "--tools", "Read", "--allowedTools", "Read",
-           "--strict-mcp-config"]
+           "--strict-mcp-config", *ISOLATED]
     if S.cli_model:
         cmd += ["--model", S.cli_model]
     if S.cli_effort:
@@ -363,11 +369,11 @@ def claude_read_file(cli, path, timeout=900):
     tmp = os.path.join(src_dir, f"file_{int(time.time() * 1000)}{ext}")
     shutil.copyfile(path, tmp)
     rel = os.path.relpath(tmp, WORKDIR).replace("\\", "/")
-    prompt = (f"Прочитай файл {rel} инструментом Read (если это PDF — все страницы по порядку) и выпиши его содержимое "
-              "обычным текстом: весь текст дословно и по порядку, формулы — в LaTeX, таблицы — построчно, рисунки и схемы — "
-              "одной строкой описания в квадратных скобках. Ничего не добавляй от себя, без вступлений и комментариев.")
+    prompt = (f"Read the file {rel} with the Read tool (if it is a PDF, all pages in order) and write out its contents as plain "
+              "text in the original language: all text verbatim and in order, formulas in LaTeX, tables row by row, pictures "
+              "and diagrams as a one-line description in square brackets. Add nothing of your own, no introductions or comments.")
     cmd = [cli, "-p", prompt, "--output-format", "json", "--tools", "Read", "--allowedTools", "Read",
-           "--strict-mcp-config", "--no-session-persistence", "--model", S.listen_model or "sonnet", "--effort", "low"]
+           "--strict-mcp-config", "--no-session-persistence", *ISOLATED, "--model", S.listen_model or "sonnet", "--effort", "low"]
     try:
         r = subprocess.run(cmd, cwd=WORKDIR, env=clean_env(), capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=timeout, **NO_WINDOW)

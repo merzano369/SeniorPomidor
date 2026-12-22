@@ -35,10 +35,12 @@ CSS_KEYS = {"BG": "bg", "BG2": "bg2", "BG3": "bg3", "BG4": "bg4", "FG": "fg", "M
             "ACCENT": "accent", "ACCENT2": "accent2", "CODE_BG": "code-bg", "CODE_FG": "code-fg",
             "ERR": "err", "OK": "ok", "WARN": "warn", "INFO": "info", "BORDER": "border", "SEL": "sel",
             "PURPLE": "purple", "TEAL": "teal", "REC": "rec", "Q_BG": "qbg"}
-QUICK = {"Короче": "Скажи то же самое короче — одной-двумя фразами.",
-         "Подробнее": "Объясни подробнее, по шагам.",
-         "Объясни проще": "Объясни проще, как будто я только начал изучать тему.",
-         "Пример": "Приведи понятный пример."}
+# кнопки под ответом → что уходит Claude (всё, что читает модель, — на английском; язык ответа — прежний)
+QUICK = {"Короче": "Say the same thing shorter, in one or two sentences.",
+         "Подробнее": "Explain in more detail, step by step.",
+         "Объясни проще": "Explain it more simply, as if I have only just started learning the topic.",
+         "Пример": "Give a clear example."}
+QUICK_LANGUAGE = " Keep the language of your previous answer."
 
 
 def theme_vars(theme):
@@ -754,7 +756,7 @@ class App:
         if not prompt:
             return
         self.next_source, self.next_icon = "text", "quick"
-        self.ask(kind, screen=False, prompt=prompt)
+        self.ask(kind, screen=False, prompt=prompt + QUICK_LANGUAGE)
 
     # ------------------------------------------------------------ вопрос
     def ask(self, question, screen=True, prompt=None, listen=False, icon="🎧"):
@@ -795,11 +797,11 @@ class App:
         content = []
         text = prompt or question
         if self.carry and self.cli:      # открыт старый чат: Claude Code его не помнит — напоминаем переписку
-            text = self.carry + "\n\nНовый вопрос: " + text
+            text = self.carry + "\n\nNew question: " + text
         self.carry = ""
         if img is not None and self.cli and S.cli_image_mode == "file" and not use_session:
             path = self._save_shot(img)
-            text = f"Скриншот экрана: {path}\n\nВопрос: {text}"
+            text = f"Screenshot: {path}\n\nQuestion: {text}"
         elif img is not None:
             b64, media = encode_image(img)
             content.append({"type": "image", "source": {"type": "base64", "media_type": media, "data": b64}})
@@ -879,7 +881,7 @@ class App:
                     if blk["type"] == "image":
                         seen_images += 1
                         if seen_images > S.keep_last_images:
-                            blocks.append({"type": "text", "text": "[здесь был более ранний скриншот]"})
+                            blocks.append({"type": "text", "text": "[an earlier screenshot was here]"})
                             continue
                     blocks.append(blk)
                 out.append({"role": "user", "content": blocks})
@@ -1053,8 +1055,8 @@ class App:
             self._write([("В записи не нашлось речи.\n", ("meta",))])
             self._idle()
             return
-        prompt = (f"Фрагмент звука с компьютера ({job['dur']:.0f} с" + (f", язык: {lang}" if lang else "")
-                  + "). Автоматическая расшифровка:\n«" + text + "»")
+        prompt = (f"Audio fragment from the computer ({job['dur']:.0f} s" + (f", language: {lang}" if lang else "")
+                  + "). Automatic transcript:\n«" + text + "»")
         self.ask(text, screen=S.listen_screen, prompt=prompt, listen=True)
 
     def _listen_update_pause(self):
@@ -1270,10 +1272,10 @@ class App:
             if a:
                 self.history += [{"role": "user", "content": [{"type": "text", "text": q}]},
                                  {"role": "assistant", "content": a}]
-                talk.append(f"Вопрос: {q}\nОтвет: {a}")
+                talk.append(f"Question: {q}\nAnswer: {a}")
                 self.last_answer = a
         self.cur_answer = ""
-        self.carry = ("Это продолжение прошлого разговора. Вот он:\n" + "\n\n".join(talk)[-12000:]) if talk else ""
+        self.carry = ("This continues an earlier conversation. Here it is:\n" + "\n\n".join(talk)[-12000:]) if talk else ""
         self._idle()
 
     def copy(self, code_only=False):
