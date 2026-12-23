@@ -19,7 +19,7 @@ SOURCE = "ru"
 CYR = re.compile("[А-Яа-яЁёІіЇїЄєҐґ]")
 SKIP_FILES = {"prompts.py", "textfmt.py", "commands.py", "__init__.py",
               "memory_search.py"}                                       # карточки поиска по лекциям — для ИИ
-SKIP_FUNCS = {"is_login_error",
+SKIP_FUNCS = {"is_login_error", "is_net_error",
               "_pptx_text", "_pdf_text", "full_text", "summary"}     # текст материалов — для ИИ и журнала
 SKIP_CALLS = {"print", "KeyError", "compile", "search", "match", "sub", "findall", "split", "startswith", "endswith", "replace",
               "strip", "lstrip", "rstrip", "lower", "upper", "encode", "get", "setdefault", "getattr", "hasattr"}

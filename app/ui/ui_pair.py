@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Розділ «Пара» в головному вікні: кнопки запису й те, що вікно про нього показує (поля й дії - на початку web/pair.js).
-Сам запис - app/speech/recorder.py, розшифровка - app/speech/lecture_stt.py, «Про що мова?» - ui_about.py. Усе тут працює в потоці логіки; вони повідомляють про
+Сам запис - app/speech/recorder.py, розшифровка - app/speech/lecture_stt.py, «Про що мова?» - ui_about.py, конспект - ui_note.py. Усе тут працює в потоці логіки; вони повідомляють про
 себе через ui_q."""
 
 import threading
@@ -12,6 +12,7 @@ from ..phrase import phrase
 from ..speech import lecture_stt, recorder, stt
 from ..speech.audio import clean_loopback_name
 from .ui_about import About, clock
+from .ui_note import NoteControl
 
 CONTEXT_MINUTES = 5             # скільки останніх хвилин пари отримує модель разом із запитанням F7
 STOP_WAIT = 12                  # скільки чекати на виході, поки допишеться останній шматок, с
@@ -28,6 +29,7 @@ class PairControl:
         self.checked = False                    # чи питали про пару, яку обірвав збій
         self.stt = None                         # LectureTranscriber, з'являється разом із розпізнаванням F7
         self.about = About(app, self)
+        self.note = NoteControl(app)            # черга конспектів
         self.text = None                        # розшифровка на екрані: {"id", "title", "lines"}
 
     @property
@@ -72,6 +74,7 @@ class PairControl:
             self._send_text()
         else:
             self.app._send_past()
+            self.note.next()
             if self.text and self.text["id"] == lecture_id:
                 self.show_transcript(lecture_id)
 
@@ -87,12 +90,14 @@ class PairControl:
         elif action == "about":
             self.about.start()
         elif action == "quit":
+            if self.rec:
+                self.note.add(self.rec.lecture_id, auto=True)
             self.stop("finish")
             self.app.leave(value)
         elif action == "model":
             self._download_model()
         elif action == "transcript":
-            self.show_transcript(int(value or self.app.note["lecture_id"]))
+            self.show_transcript(int(value or self.note.shown or self.app.note["lecture_id"]))
         elif action == "copy" and self.text:
             self._copy_text()
         else:
@@ -132,10 +137,11 @@ class PairControl:
         return rec
 
     def _run(self, rec):
-        self.rec, self.state, self.asked, self.text = rec, rec.state(), 0, None
+        self.rec, self.state, self.asked, self.text, self.note.shown = rec, rec.state(), 0, None, None
         self.show()
         self._send_text()
         rec.start()
+        self.note.add(rec.lecture_id, auto=True)        # уже тепер: збій програми після «Завершити» конспекту не загубить
 
     def stop(self, how):
         """Дочекатися, поки запис закриється: finish - пару завершено, leave - продовжимо після запуску. З будь-якого потоку."""
@@ -156,6 +162,8 @@ class PairControl:
                 self.app.close_sound()
             self.show()
             self.app._send_past()
+            self.note.add(rec.lecture_id, auto=True)    # могли ввімкнути вже під час пари
+            self.note.next()
             if state["note"]:
                 self.app.toast(state["note"], "warn")
             return
@@ -178,6 +186,8 @@ class PairControl:
             self.checked = True
             self._offer_unfinished()
         self.app.web.send("pair", self.about.view())
+        self.note.shown = self.note.seen = None
+        self.note.next()
         self.show()
         if self.rec and self.asked:
             self._ask()
@@ -219,7 +229,7 @@ class PairControl:
         if not lecture or self.rec:
             return
         title = self.app.pair_title(lecture)
-        self.text, self.app.note = {"id": lecture_id, "title": title, "lines": lines}, None
+        self.text, self.app.note, self.note.shown = {"id": lecture_id, "title": title, "lines": lines}, None, None
         self.app.web.send("pair", {"stage": "text", "subject": lecture["subject"] or "", "secs": lecture["duration_ms"] // 1000,
                                    "doc": {"title": title, "sections": []}, "lines": lines})
 

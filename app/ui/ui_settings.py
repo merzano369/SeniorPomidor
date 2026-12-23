@@ -11,6 +11,7 @@ import time
 import webbrowser
 
 from ..ai import ai_models, providers
+from ..ai.ai_models import CLAUDE_MODELS
 from .. import notes
 from ..db import memory
 from ..speech import stt
@@ -953,11 +954,29 @@ class SettingsWindow(PageWindow):
 
     # ------------------------------------------------------------ 7. конспект
     def page_notes(self):
-        return [{"t": "card", "key": "notes_folder", "title": "Папка для конспектов", "note": notes.folder(),
+        return [toggle("notes_auto", "Делать конспект сразу после пары"),
+                *([select("notes_model", "Модель", [("", "Как в «Спросить»")] + CLAUDE_MODELS)] if S.backend == "subscription" else []),
+                *self._section_items(),
+                head("Файл"),
+                {"t": "card", "key": "notes_folder", "title": "Папка для конспектов", "note": notes.folder(),
                  "btns": ([["notes_default", "Вернуть «Загрузки»", ""]] if S.notes_folder else []) +
                          [["notes_folder", "Выбрать папку", ""]]},
                 toggle("notes_properties", "Добавлять свойства в начало файла",
                        "Предмет, дата и тема в формате YAML. Нужно для баз в Obsidian")]
+
+    @staticmethod
+    def _section_items():
+        """Переключатель на каждый раздел из таблицы section."""
+        try:
+            names = [s["name"] for s in memory.sections()]
+        except memory.LectureError as e:
+            return [note(e.args[0], cls="err")]
+        return [head("Что будет в конспекте", "Темы есть всегда")] + [
+            toggle("_note_section", notes.section_title(n), value=n not in S.notes_sections_off, arg=n) for n in names]
+
+    def _set_note_section(self, v):
+        name, on = v
+        S.update(notes_sections_off=[x for x in S.notes_sections_off if x != name] + ([] if on else [name]))
 
     def do_notes_folder(self):
         self.app.pick_notes_folder(self.win)

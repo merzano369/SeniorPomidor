@@ -14,6 +14,7 @@
 Час бере з now, паузи - через sleep, тому тести женуть step() самі."""
 
 import collections
+import contextlib
 import os
 import threading
 import time
@@ -211,6 +212,8 @@ class LectureTranscriber(threading.Thread):
         self.untimed = set()                    # сервіси, які не дають часу слів: їм - по одному шматку
         self.bad = set()                        # шматки, яких хмара не приймає
         self.fails = collections.Counter()
+        self.dropped = set()                    # теки пар, які саме видаляють: їхніх шматків не беремо
+        self.files = threading.Lock()           # зайнятий, поки файли шматків читаються
         self.unsaved = None                     # розпізнано, але база не записала: вдруге не розпізнаємо
         self.languages = {}                     # пара -> мови перших запитів
         self.said = set()                       # пари, про які вже сказано, що ліміти закінчилися
@@ -257,6 +260,8 @@ class LectureTranscriber(threading.Thread):
         except router.Unavailable as e:
             self._refused(e, paths)
             return 0
+        except memory.LectureGone:
+            return 0
         except memory.LectureError:
             raise
         except Exception as e:                  # назва помилки без тексту: у ньому міг би бути ключ
@@ -275,7 +280,8 @@ class LectureTranscriber(threading.Thread):
         """Наступні сусідні шматки однієї пари, не більше size; пара, яка записується, чекає повної групи з live_size."""
         live, lectures = self.live(), {}
         for c in memory.pending_chunks():
-            lectures.setdefault(c["lecture_id"], []).append(c)
+            if folder(c) not in self.dropped:
+                lectures.setdefault(c["lecture_id"], []).append(c)
         for lecture_id in sorted(lectures, key=lambda i: (i != live, i)):
             run, whole = [], lecture_id != live
             limit = size if whole else live_size
@@ -294,11 +300,30 @@ class LectureTranscriber(threading.Thread):
                 return run
         return []
 
+    def expects(self, lecture_id):
+        """Чи з'явиться ще текст цієї пари. Шматок, який не вдався TRIES разів, до наступного запуску вже не чекаємо."""
+        return any(self.fails[c["audio_path"]] < TRIES for c in memory.pending_chunks(lecture_id))
+
+    @contextlib.contextmanager
+    def released(self, lecture_id):
+        """Поки пару видаляють: її файлів ніхто не читає, нових її шматків не беремо, розпізнане зараз не збережеться."""
+        pair = memory.audio_dir(lecture_id)
+        self.dropped.add(pair)
+        try:
+            with self.files:
+                yield
+        finally:
+            if os.path.isdir(pair):             # не видалилася - розшифровуємо далі
+                self.dropped.discard(pair)
+
     # ------------------------------------------------------------ розпізнавання
     def _transcribe(self, group, cloud):
         pair, texts, pieces = folder(group[0]), {}, []
         for c in group:
-            audio = load(c)
+            with self.files:
+                if pair in self.dropped:
+                    raise memory.LectureGone(phrase("Этой пары больше нет."))
+                audio = load(c)
             if audio is None:                   # лишається в черзі до наступного запуску, файл не чіпаємо
                 self.fails[c["audio_path"]] = TRIES
                 continue
@@ -333,6 +358,8 @@ class LectureTranscriber(threading.Thread):
         """Порції моделлю F7. Запитання F7 важливіші: доки одне з них у роботі, нова порція не починається."""
         out = []
         for part in portions(spans):
+            if pair in self.dropped:
+                raise memory.LectureGone(phrase("Этой пары больше нет."))
             sound = glue(audio, part)
             while True:
                 while self.busy.is_set():

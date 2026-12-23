@@ -263,10 +263,10 @@ def stream_chat(cfg, model, system, messages, on_text, cancel=None, max_tokens=N
     return got
 
 
-def provider_ask(ui_q, cfg, rid, model, system, messages, cancel):
+def provider_ask(ui_q, cfg, rid, model, system, messages, cancel, max_tokens=None):
     """Запрос в поток окна: ("delta", rid, текст) … ("done", rid) или ("error", rid, текст)."""
     try:
-        got = stream_chat(cfg, model, system, messages, lambda t: ui_q.put(("delta", rid, t)), cancel)
+        got = stream_chat(cfg, model, system, messages, lambda t: ui_q.put(("delta", rid, t)), cancel, max_tokens)
         if cancel.is_set():
             return
         if not got:

@@ -90,6 +90,19 @@ LOGIN_HINT = ("Вход в Claude устарел — так бывает раз 
               "окно, введи там /login, войди в браузере своим аккаунтом claude.ai и задай вопрос ещё раз.")
 
 
+def is_net_error(text):
+    """Нет связи: интернет пропал или сервер недоступен."""
+    low = (text or "").lower()
+    return any(w in low for w in ("enotfound", "econnrefused", "econnreset", "etimedout", "connection error", "fetch failed",
+                                  "network", "getaddrinfo", "нет связи"))
+
+
+def is_limit_error(text):
+    """Лимит подписки или запросов закончился."""
+    low = (text or "").lower()
+    return any(w in low for w in ("usage limit", "limit reached", "rate limit", "session limit", "429")) or "hit your" in low and "limit" in low
+
+
 def is_login_error(text):
     """Claude Code не вошёл в аккаунт или вход устарел (лечится повторным /login)."""
     low = (text or "").lower()
@@ -112,15 +125,13 @@ def explain_error(text):
     if "401" in low or "invalid api key" in low or "authentication" in low or "oauth token" in low:
         return ("Claude Code не может войти (ошибка 401). Войди заново: мастер, шаг 1 → «Открыть окно входа». "
                 "Если не помогает — шаг «Конфликты настроек».")
-    if "usage limit" in low or "limit reached" in low or "rate limit" in low or "session limit" in low \
-            or "hit your" in low and "limit" in low or "429" in low:
+    if is_limit_error(low):
         return "Закончился лимит подписки на ближайшие часы. Подожди, пока он обновится (время — в сообщении выше)."
     if "credit balance" in low:
         return "На счёте API закончились деньги. Пополни баланс или переключись на подписку: настройки → «Модели ИИ»."
     if "overloaded" in low or "529" in low:
         return "Серверы Claude перегружены. Попробуй ещё раз через минуту."
-    if any(w in low for w in ("enotfound", "econnrefused", "etimedout", "connection error", "fetch failed",
-                              "network", "getaddrinfo")):
+    if is_net_error(low):
         return "Нет связи с Claude. Проверь интернет (и VPN, если он нужен)."
     if "не найден claude code" in low or "no such file" in low or "winerror 2" in low:
         return "Не найден Claude Code. Запусти «Установить.bat» или мастер — он поставит Claude Code."
@@ -163,6 +174,8 @@ class ClaudeSession:
         self.rid = None
         self.turns = 0
         self.streamed = False
+        self.heard = 0.0                    # когда модель в последний раз подала признак жизни (и пока думает молча)
+        self.tokens = (0, 0)                # сколько токенов прочитано и написано за последний ответ
 
     def alive(self):
         return self.proc is not None and self.proc.poll() is None
@@ -220,6 +233,7 @@ class ClaudeSession:
             if rid is None:
                 continue
             if t == "stream_event":
+                self.heard = time.monotonic()
                 d = ((ev.get("event") or {}).get("delta") or {})
                 if d.get("type") == "text_delta" and d.get("text"):
                     self.streamed = True
@@ -231,6 +245,9 @@ class ClaudeSession:
                         self.streamed = True
             elif t == "result":
                 self.rid = None
+                used = ev.get("usage") or {}
+                self.tokens = (sum(used.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
+                               used.get("output_tokens") or 0)
                 if ev.get("is_error"):
                     q.put(("error", rid, ev.get("result") or ev.get("subtype") or "ошибка"))
                 else:
@@ -347,10 +364,10 @@ def cli_ask(ui_q, cli, rid, content, session_id, gen, cancel, set_proc):
         ui_q.put(("done", rid))
 
 
-def api_ask(ui_q, client, rid, system, messages, cancel):
+def api_ask(ui_q, client, rid, system, messages, cancel, max_tokens=None):
     """Запрос через API-ключ (оплата за каждый запрос)."""
     try:
-        with client.messages.stream(model=S.api_model, max_tokens=S.max_tokens,
+        with client.messages.stream(model=S.api_model, max_tokens=max_tokens or S.max_tokens,
                                     system=system, messages=messages) as stream:
             for chunk in stream.text_stream:
                 if cancel.is_set():
