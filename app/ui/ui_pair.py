@@ -5,6 +5,7 @@
 
 import threading
 
+from ..ai.prompts import lecture_context
 from ..config import S
 from ..db import memory
 from ..phrase import phrase
@@ -12,6 +13,7 @@ from ..speech import lecture_stt, recorder, stt
 from ..speech.audio import clean_loopback_name
 
 NOT_YET = "Отвечать, о чём речь, программа пока не умеет. Запись и расшифровка идут как обычно."
+CONTEXT_MINUTES = 5             # скільки останніх хвилин пари отримує модель разом із запитанням F7
 STOP_WAIT = 12                  # скільки чекати на виході, поки допишеться останній шматок, с
 
 
@@ -41,6 +43,24 @@ class PairControl:
         """(номер пари, мить) для запитання, поставленого під час запису; інакше (None, None)."""
         rec = self.rec
         return (rec.lecture_id, rec.at_ms()) if rec and rec.recording else (None, None)
+
+    def hear(self, before=0.0):
+        """Розпізнати поза чергою все сказане до цієї миті без останніх before секунд -> lecture_stt.Tail; пари немає - None."""
+        if not self.rec or not self.stt:
+            return None
+        back = int(before * 1000) if self.rec.recording else 0
+        return self.stt.tail(self.rec.lecture_id, max(0, self.rec.at_ms() - back))
+
+    def context(self, tail):
+        """Про що говорили перед запитанням F7 (tail - від hear) -> текст для моделі; нічого ще не розшифровано - "". Не чекає."""
+        if not tail:
+            return ""
+        try:
+            said = self.stt.recent(tail.lecture_id, tail.until_ms, CONTEXT_MINUTES).text
+        except memory.LectureError as e:
+            print("[память лекций]", e)
+            return ""
+        return lecture_context(self.subject, said) if said else ""
 
     def start_stt(self):
         """Розшифровка записаних пар - у тлі, від запуску програми."""

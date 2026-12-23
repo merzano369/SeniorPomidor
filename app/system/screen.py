@@ -3,6 +3,8 @@
 
 import base64
 import io
+import threading
+from concurrent.futures import Future
 
 from ..config import S
 
@@ -33,6 +35,20 @@ def grab_screen(mouse_xy, max_side=None):
     img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
     img.thumbnail((max_side, max_side), Image.LANCZOS)
     return img
+
+
+def grab_ahead(mouse_xy, max_side):
+    """Снять экран в фоне, пока распознаётся вопрос → Future: (картинка, encode_image(картинка))."""
+    out = Future()
+
+    def work():
+        try:
+            img = grab_screen(mouse_xy, max_side)
+            out.set_result((img, encode_image(img)))
+        except Exception as e:
+            out.set_exception(e)
+    threading.Thread(target=work, daemon=True, name="f7-shot").start()
+    return out
 
 
 def encode_image(img):

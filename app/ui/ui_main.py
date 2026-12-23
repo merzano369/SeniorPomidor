@@ -16,13 +16,13 @@ import time
 import tkinter as tk
 
 from ..system import winsys
-from ..speech.audio import Listener, SystemAudio, prepare_audio, level_fraction, save_wav
+from ..speech.audio import QUIET_END, Listener, SystemAudio, prepare_audio, level_fraction, save_wav
 from ..ai.claude import ClaudeSession, cli_ask, api_ask, explain_error, find_claude, is_login_error
 from ..config import S, WORKDIR, HERE, LAST_F7_WAV, load_api_key
 from ..system.hotkeys import HotkeyManager, display as key_display, ACTIONS as HK_ACTIONS, current_binds, move_binds
 from ..materials import Materials, extract_material, material_terms
 from ..ai.prompts import system_prompt, listen_prompt, analyze_prompt, HINT_FOLLOWUP, MATERIALS_INTRO, FILE_IMAGE_RULE
-from ..system.screen import grab_screen, encode_image
+from ..system.screen import grab_ahead, grab_screen, encode_image
 from ..speech import live, stt
 from ..speech.services import router
 from ..ai import providers
@@ -65,6 +65,7 @@ def theme_vars(theme):
                 "line": f"rgba({ink},.12)", "scrim": "rgba(15,17,20,.4)" if dark else "rgba(24,27,34,.25)"})
     return out
 
+SHOT_WAIT = 5       # снимок экрана, сделанный заранее, не готов дольше — вопрос уйдёт без него, с
 PREVIEW = 160       # сколько последних знаков услышанного показать в полоске записи
 
 
@@ -154,6 +155,7 @@ class App:
         self._sys_announced = False
         self._sys_err_shown = False
         self.last_f7_audio = None
+        self.f7_told = None                     # вопрос F7, о времени которого ещё не записано в журнал (_f7_times)
 
         self.client = None
         self.cli = None
@@ -629,6 +631,7 @@ class App:
             if msg[1] == self.rid and self.busy:
                 if not self.cur_answer:
                     self.set_state("answer", "Отвечаю…")
+                    self._f7_times(time.time())
                 self.cur_answer += msg[2]
                 self.dirty = True
         elif kind == "done":
@@ -766,7 +769,10 @@ class App:
             self.hints[self.ans_no][0] = heard      # следующее уточнение — всё о том же услышанном вопросе
 
     # ------------------------------------------------------------ вопрос
-    def ask(self, question, screen=True, prompt=None, listen=False, icon="🎧", source=None, parent=None, moment=None):
+    def ask(self, question, screen=True, prompt=None, listen=False, icon="🎧", source=None, parent=None, moment=None,
+            shot=None, context=""):
+        """shot — снимок экрана, сделанный заранее (grab_ahead); context — что говорили на паре: уходит модели перед вопросом,
+        но ни в чате, ни в переписке не остаётся."""
         if self.busy:
             self.cancel(note="Прервано новым вопросом.")
         if not self.client and not self.cli and not self.provider:
@@ -778,7 +784,7 @@ class App:
         self._expand_for_answer()
         self.error_hint = ""
 
-        img = None
+        img = encoded = None
         hidden = False
         region = self.pending_shot
         used_region = False
@@ -793,16 +799,20 @@ class App:
         if screen:
             self.set_state("think", "Делаю скриншот…")
             xy = cursor_xy()
-            hidden = self._hide_for_capture()
+            hidden = not shot and self._hide_for_capture()
             try:
-                img = grab_screen(xy, S.listen_image_side if listen else S.max_image_side)
+                if shot:
+                    img, encoded = shot.result(SHOT_WAIT)
+                else:
+                    img = grab_screen(xy, S.listen_image_side if listen else S.max_image_side)
             except Exception as e:
                 self._write([(phrase("Не удалось сделать скриншот: {err}", err=e), ("err",))])
             finally:
                 self._restore_after_capture(hidden)
 
         content = []
-        text = prompt or question
+        plain = prompt or question
+        text = context + plain
         if self.carry and self.cli:      # открыт старый чат: Claude Code его не помнит — напоминаем переписку
             text = self.carry + "\n\nNew question: " + text
         self.carry = ""
@@ -810,7 +820,7 @@ class App:
             path = self._save_shot(img)
             text = f"Screenshot: {path}\n\nQuestion: {text}"
         elif img is not None:
-            b64, media = encode_image(img)
+            b64, media = encoded or encode_image(img)
             content.append({"type": "image", "source": {"type": "base64", "media_type": media, "data": b64}})
         content.append({"type": "text", "text": text})
 
@@ -841,17 +851,25 @@ class App:
                     lambda p: setattr(self, "proc", p))
             threading.Thread(target=cli_ask, args=args, daemon=True).start()
         elif self.provider:
-            self.history.append({"role": "user", "content": content})
+            messages = self._messages_with(content, plain)
             system = self.api_listen_system if listen else self.api_system
             model = self.provider["listen_model"] if listen else self.provider["model"]
             threading.Thread(target=providers.provider_ask, args=(self.ui_q, self.provider, self.rid, model, system,
-                                                                  self._messages(), self.cancel_ev),
+                                                                  messages, self.cancel_ev),
                              daemon=True).start()
         else:
-            self.history.append({"role": "user", "content": content})
+            messages = self._messages_with(content, plain)
             system = self.api_listen_system if listen else self.api_system
             threading.Thread(target=api_ask, args=(self.ui_q, self.client, self.rid, system,
-                                                   self._messages(), self.cancel_ev), daemon=True).start()
+                                                   messages, self.cancel_ev), daemon=True).start()
+        self.sent_at = time.time()
+
+    def _messages_with(self, content, plain):
+        """Новый вопрос — в переписку, без сказанного на паре: следующим вопросам оно не нужно. → сообщения для этого запроса."""
+        self.history.append({"role": "user", "content": [*content[:-1], {"type": "text", "text": plain}]})
+        messages = self._messages()
+        messages[-1]["content"][-1] = content[-1]
+        return messages
 
     def _save_shot(self, img):
         self.shot_no += 1
@@ -867,11 +885,13 @@ class App:
             pass
         return path
 
+    def _in_the_way(self):
+        """Окно попадёт на снимок экрана. Обычно его и так нет в захвате — прятать не нужно, ничего не мигает."""
+        return self.web.visible and not (self.guard is not None and self.guard.fully_hidden())
+
     def _hide_for_capture(self):
-        if not self.web.visible:
+        if not self._in_the_way():
             return False
-        if self.guard is not None and self.guard.fully_hidden():
-            return False  # окна и так нет в захвате экрана — прятать не нужно, ничего не мигает
         self.web.hide()
         time.sleep(0.2)
         return True
@@ -903,6 +923,7 @@ class App:
     def _finish(self, error=None, note=None):
         """Закрывает текущий обмен и поддерживает историю в порядке user/assistant."""
         self.busy = False
+        self._f7_times()
         if self.cancel_ev:
             self.cancel_ev.set()
         if self.via_listen and note and self.listen_session:
@@ -986,7 +1007,8 @@ class App:
             sa.refresh_if_stale()  # переключили наушники/колонки — откроем устройства заново
         now = time.time()
         self.listen_seq += 1
-        self.rec = {"id": self.listen_seq, "t0": now - S.listen_pre_seconds, "press": now, "moment": self.pair.moment()}
+        self.rec = {"id": self.listen_seq, "t0": now - S.listen_pre_seconds, "press": now, "moment": self.pair.moment(),
+                    "tail": self.pair.hear(S.listen_pre_seconds)}     # что говорили перед вопросом — распознаётся, пока его слушают
         self.listen_pause.set()
         self._live_start(self.rec)
         self.rec["tried"] = bool(self.rec["live"])
@@ -1002,13 +1024,32 @@ class App:
         if not job:
             return
         job["press2"] = time.time()
+        # снимок — сразу, пока распознаётся вопрос; окно пришлось бы прятать или уже выбран кусок экрана — в ask(), как обычно
+        job["shot"] = (grab_ahead(cursor_xy(), S.listen_image_side)
+                       if S.listen_screen and self.pending_shot is None and not self._in_the_way() else None)
         job["t1"] = job["press2"] + S.listen_post_seconds
         job["stage"] = "tail"
         if job["live"]:
             job["live"].finish(job["t1"])
         self.listen_jobs[job["id"]] = job
-        self.root.after(int(S.listen_post_seconds * 1000) + 60, lambda: self._listen_cut(job["id"]))
         self._refresh_status()
+        self._listen_wait(job["id"])
+
+    def _listen_wait(self, job_id):
+        """Вопрос закончился, когда стало тихо (тишина до нажатия тоже считается); говорят дальше — через listen_post_seconds."""
+        job = self.listen_jobs.get(job_id)
+        if not job:
+            return
+        src, now = self.listener if S.listen_source == "mic" else self.sysaudio, time.time()
+        if src and now < job["t1"] and src.quiet(job["t0"], now) >= QUIET_END:
+            job["t1"] = now - live.TAIL         # весь звук до этого мига уже пришёл — ждать нечего
+            if job["live"]:
+                job["live"].finish(job["t1"])
+        elif now < job["t1"] + live.TAIL:
+            self.root.after(30, lambda: self._listen_wait(job_id))
+            return
+        job["ended"] = now
+        self._listen_cut(job_id)
 
     def listen_toggle(self):
         """«Пауза» / «Продолжить» на вкладке «Слушать»: на паузе звук не хранится даже в памяти. Идёт запись пары —
@@ -1276,15 +1317,33 @@ class App:
             spare = "запасной путь запускали, но наживо вышло быстрее" if job.get("plain") else "запасной путь не понадобился"
         else:
             spare = "сработал запасной путь" if job["tried"] else "наживо не пробовали"
-        print(f"[F7] {job['dur']:.1f} с звука («{job['dev']}»), язык {lang or '?'}, {service.id + ' наживо' if service else 'записанный кусок'}: текст через "
-              f"{waited:.2f} с после нажатия, {spare}, {len(text)} знаков")
+        job.update(got=waited, lang=lang or "?", by=f"{service.id} live" if service else "—", spare=spare, chars=len(text))
+        self.f7_told = job
         if not text or is_junk(text):
+            self._f7_times()
             self._write([("В записи не нашлось речи.\n", ("meta",))])
             self._idle()
             return
         prompt = (f"Audio fragment from the computer ({job['dur']:.0f} s" + (f", language: {lang}" if lang else "")
                   + "). Automatic transcript:\n«" + text + "»")
-        self.ask(text, screen=S.listen_screen, prompt=prompt, listen=True, moment=job["moment"])
+        self.f7_told, job["context"] = None, self.pair.context(job["tail"])
+        job["tail_ready"] = bool(job["tail"] and job["tail"].ready.is_set())
+        self.sent_at = None
+        self.ask(text, screen=S.listen_screen, prompt=prompt, listen=True, moment=job["moment"], shot=job["shot"], context=job["context"])
+        job["sent"], self.f7_told = self.sent_at, job
+        if not self.busy:
+            self._f7_times()
+
+    def _f7_times(self, first=None):
+        """Одна строка журнала на вопрос F7: куда ушло время от второго нажатия до первого слова ответа (без самого текста)."""
+        job, self.f7_told = self.f7_told, None
+        if not job:
+            return
+        tail, since = job["tail"], lambda t: f"{t - job['press2']:.2f}" if t else "—"
+        print(f"[F7] {job['dur']:.1f} с звука («{job['dev']}»), язык {job['lang']}, {job['by']}, {job['spare']}, {job['chars']} знаков; секунд от второго "
+              f"нажатия: конец звука {since(job['ended'])}, текст {job['got']:.2f}, запрос {since(job.get('sent'))}, первое слово {since(first)}; "
+              + ("пары нет" if not tail else "хвост пары не успел" if not job.get("tail_ready") else "хвост пары не вышел" if tail.error else "хвост пары успел")
+              + f", контекст {len(job.get('context', ''))} знаков")
 
     def _listen_update_pause(self):
         if self.rec or self.listen_jobs:

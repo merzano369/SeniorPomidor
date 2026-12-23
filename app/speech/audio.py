@@ -240,6 +240,25 @@ def open_input_stream(name, sr, block, callback):
     raise RuntimeError(phrase("микрофон «{name}» не открылся: {err}", name=name, err="; ".join(errors[-2:])))
 
 
+QUIET_END = 0.35        # тихо столько секунд — вопрос F7 закончился, дальше можно не ждать
+QUIET_PART = 0.15       # тише такой доли самого громкого места вопроса — тишина
+QUIET_LATE = 0.1        # кусочек звука может задержаться на столько; не пришёл и позже — Windows молчит
+
+
+def quiet_seconds(blocks, rate, now):
+    """Сколько секунд в конце вопроса уже тихо. blocks — [(время конца, звук)]. Считаем по пришедшим кусочкам, а не по часам:
+    короткая пауза внутри слова не должна сойти за конец."""
+    if not blocks:
+        return 0.0
+    loud = [float(np.sqrt(np.mean(a * a))) if len(a) else 0.0 for _, a in blocks]
+    limit, quiet = QUIET_PART * max(loud), 0.0
+    for (_, a), level in zip(reversed(blocks), reversed(loud)):
+        if level >= limit and level > 0:
+            break
+        quiet += len(a) / rate
+    return quiet + max(0.0, now - blocks[-1][0] - QUIET_LATE)
+
+
 class Listener(threading.Thread):
     """Слушает микрофон и режет поток на фразы по громкости. stop() — остановить (при смене микрофона)."""
 
@@ -333,6 +352,10 @@ class Listener(threading.Thread):
         if not parts:
             return None, 0, ""
         return np.concatenate(parts).astype(np.float32), self.SR, self.device_name
+
+    def quiet(self, t0, now):
+        """Сколько секунд уже тихо (quiet_seconds) в вопросе, который начался в t0."""
+        return quiet_seconds([(t, b) for t, b in list(self.ring) if t0 <= t <= now], self.SR, now)
 
     def loudest(self, t0, t1):
         """Для распознавания F7 наживо — как у SystemAudio; микрофон один."""
@@ -530,6 +553,13 @@ class SystemAudio:
                 if loud > best:
                     best, name = loud, (d["name"], d["rate"])
         return name
+
+    def quiet(self, t0, now):
+        """Сколько секунд уже тихо (quiet_seconds) на устройстве, где звучал вопрос, начавшийся в t0."""
+        with self.lock:
+            snap = [(d["rate"], [(t, a) for t, a in d["chunks"] if t0 <= t <= now]) for d in self.devices]
+        rate, blocks = max(snap, key=lambda x: sum(float(np.dot(a, a)) for _, a in x[1]) / x[0], default=(0, []))
+        return quiet_seconds(blocks, rate, now)
 
     def since(self, name, rate, after):
         """Куски устройства, пришедшие после момента after: [(время конца, звук)]."""
