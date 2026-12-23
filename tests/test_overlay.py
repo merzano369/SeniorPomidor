@@ -1746,6 +1746,26 @@ def test_recorder_devices():
 
 
 @test
+def test_recorder_live_silence():
+    """Викладач мовчить, але Zoom далі надсилає нулі: пристрій живий, заново його не відкриваємо - інакше зник би початок фрази."""
+    pauses = [(20 + 40 * k, 20 + 40 * k + 3 + k % 5) for k in range(44)]        # паузи від 3 до 7 секунд
+    quiet = lambda t: any(a <= t < b for a, b in pauses)
+    talk = lambda t: 0.0 * t if quiet(t[0]) else 0.2 * np.sin(2 * np.pi * 440 * t)
+    with fast_disk("rec_zeros"):
+        s = Studio(Speaker("Навушники", 16000, talk))
+        s.run(1800)
+        s.do("finish")
+        assert not s.audio.opened, s.audio.opened
+        near(heard_at(s.sound()), [(a, b) for a, b in zip([0] + [b for _, b in pauses], [a for a, _ in pauses] + [1800])])
+    # нулі йдуть довго: перемкнули навушники, а старий пристрій лишився живим - відкриваємо через 30 с, далі - раз на 30 с
+    with fast_disk("rec_zeros_long"):
+        s = Studio(Speaker("Навушники", 16000, lambda t: 0.0 * t if t[0] >= 40 else 0.2 * np.sin(2 * np.pi * 440 * t)))
+        s.run(105)
+        first, second = s.audio.opened
+        assert 1070 <= first < 1072 and 29.9 <= second - first < 32, s.audio.opened
+
+
+@test
 def test_recorder_pause_sleep():
     """Пауза й сон у час пари не входять; 2 хвилини тиші - попередження, 20 - пауза; Windows просимо не спати лише під час запису."""
     from app.db import memory

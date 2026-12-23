@@ -50,7 +50,8 @@ PAUSE = 0.4                     # пауза мовлення, с
 
 SILENCE_WARN = 2                # хвилин тиші до попередження
 SILENCE_STOP = 20               # хвилин тиші, після яких запис сам стає на паузу
-REOPEN_QUIET, REOPEN_EVERY = 3.0, 30.0      # звук зник: відкрити пристрої заново через 3 с, далі - раз на 30 с
+REOPEN_LOST, REOPEN_EVERY = 3.0, 30.0       # шматочки звуку не надходять: відкрити пристрої заново через 3 с, далі - раз на 30 с
+REOPEN_QUIET = 30.0             # шматочки надходять, але в них тиша (викладач мовчить): перевідкриття з'їло б початок фрази
 SLEEP = 15.0                    # між тактами минуло стільки - комп'ютер спав
 
 WARN_FREE = 1 << 30             # менше 1 ГБ - попередити перед стартом
@@ -318,6 +319,7 @@ class Recorder(threading.Thread):
         self.over = False
         self.told = None
         self.ticked = self.reopened = self.checked = clock()
+        self.arrived = self.ticked              # коли прийшов останній шматочок звуку, хай і з нулями, з будь-якого пристрою
         self.outs, self.outs_changed = None, False
 
     # --- з інших потоків
@@ -389,7 +391,7 @@ class Recorder(threading.Thread):
         self.mute = self.silent = 0
         self.silence_ok = False
         self.note, self.ask = "", 0
-        self.reopened = self.checked = now
+        self.reopened = self.checked = self.arrived = now
         self.mark = (now, self.chunks.pos)
         self.audio.tap = self.feed
         self.audio.refresh_if_stale()           # поки стояли на паузі, могли перемкнути навушники
@@ -466,6 +468,7 @@ class Recorder(threading.Thread):
                 for s in self.sources.values():
                     s.closed = True
                 continue
+            self.arrived = max(self.arrived, t)
             early = t0 - (t - len(a) / dev["rate"])
             if early > 0:                       # початок шматочка прозвучав ще до «Записати»
                 a = a[math.ceil(early * dev["rate"]):]
@@ -527,6 +530,7 @@ class Recorder(threading.Thread):
         if outs != self.outs:
             self.outs, self.outs_changed = outs, self.outs is not None
         quiet = self.silent * FRAME / SR
-        if quiet >= 1 and self.outs_changed or quiet >= REOPEN_QUIET and now - self.reopened >= REOPEN_EVERY:
+        wait = REOPEN_LOST if now - self.arrived >= REOPEN_LOST else REOPEN_QUIET
+        if quiet >= 1 and self.outs_changed or quiet >= wait and now - self.reopened >= REOPEN_EVERY:
             self.outs_changed, self.reopened = False, now
             self.audio.start()
