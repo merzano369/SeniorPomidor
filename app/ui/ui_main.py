@@ -1869,9 +1869,10 @@ class App:
             self._apply_compact()
         if changed & {"width", "height", "pos_x", "pos_y"} and not self._geometry_matches():
             self._place_window()
-        if "mic_stt_engine" in changed and self.transcriber:
+        cloud = changed & {"listen_stt_engine", "stt_services", "api_key_saved", "stt_key_saved"}
+        if (cloud or "mic_stt_engine" in changed) and self.transcriber:
             self.transcriber.engine_changed()
-        if changed & {"listen_stt_engine", "stt_services", "api_key_saved", "stt_key_saved"} and self.listen_tr:
+        if cloud and self.listen_tr:
             self.listen_tr.engine_changed()
         if "whisper_model" in changed and self.transcriber:
             self.transcriber.request_model(S.whisper_model)

@@ -91,8 +91,8 @@ class ElevenLabsLive(LiveStream):
 class ElevenLabs(Service):
     id = "elevenlabs"
     title = "ElevenLabs"
-    about = "Scribe v3 Live, только для вопросов, пока человек говорит"
-    keys = (("elevenlabs", "Ключ ElevenLabs"),)
+    keys = (("elevenlabs", "Ключ"),)
+    rights = "Ключу нужно право «Speech to Text»"
     url = "https://elevenlabs.io/app/settings/api-keys"
     live, live_only = ElevenLabsLive, True
     keep = 32 * DAY                     # ліміт місячний

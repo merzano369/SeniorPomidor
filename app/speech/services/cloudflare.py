@@ -32,8 +32,8 @@ def parse_vtt(vtt):
 class Cloudflare(Service):
     id = "cloudflare"
     title = "Cloudflare"
-    about = "Whisper large-v3-turbo"
-    keys = (("cloudflare", "Токен Cloudflare"), ("cloudflare_account", "Account ID"))
+    keys = (("cloudflare", "Токен"), ("cloudflare_account", "Account ID"))
+    rights = "Токену нужно право «Workers AI»"
     url = "https://dash.cloudflare.com/?to=/:account/ai/workers-ai"
 
     def model(self):

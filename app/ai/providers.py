@@ -10,6 +10,7 @@ import json
 import os
 import socket
 import ssl
+import threading
 import urllib.error
 import urllib.request
 
@@ -85,9 +86,12 @@ class ProviderError(Exception):
 
 # ---------------------------------------------------------------- ключи (никогда не показываются)
 
+_keys_lock = threading.Lock()       # открытый на чтение файл Windows не даёт заменить, а читают ключи разные потоки
+
+
 def _read_keys():
     try:
-        with open(KEYS_PATH, encoding="utf-8") as f:
+        with _keys_lock, open(KEYS_PATH, encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
@@ -112,7 +116,8 @@ def save_key(pid, key):
     tmp = KEYS_PATH + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, KEYS_PATH)
+    with _keys_lock:
+        os.replace(tmp, KEYS_PATH)
 
 
 # ---------------------------------------------------------------- текущий выбор из настроек

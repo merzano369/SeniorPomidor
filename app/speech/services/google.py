@@ -2,7 +2,7 @@
 """Google Gemini Transcribe 1 (Interactions API). https://aistudio.google.com/docs/transcribe
 
 store=False: Google не хранит запрос и ответ для повторного чтения. На бесплатном уровне звук всё равно может пойти на
-улучшение его продуктов — об этом постоянная подпись на карточке."""
+улучшение его продуктов — об этом постоянное предупреждение в настройках."""
 
 import base64
 import json
@@ -36,8 +36,8 @@ def seconds_of(offset):
 class Google(Service):
     id = "google"
     title = "Google"
-    about = "Gemini Transcribe 1"
-    keys = (("gemini", "Ключ Google (Gemini)"),)
+    keys = (("gemini", "Ключ"),)
+    shared_key = True
     url = "https://aistudio.google.com/apikey"
     warning = ("На бесплатном плане Google может использовать звук для улучшения своих продуктов, его могут "
                "просматривать люди")

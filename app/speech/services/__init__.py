@@ -2,7 +2,7 @@
 """Облачные сервисы распознавания речи: по файлу на сервис, выбирает router.py, лимиты считает usage.py.
 
 Новый сервис: файл <id>.py с классом от base.Service и строкой service = Класс() в конце — и его id в ORDER ниже.
-Карточка в настройках, «Сравнить», паузы и учёт лимита появляются сами."""
+Строка в настройках, «Сравнить», паузы и учёт лимита появляются сами."""
 
 import importlib
 
@@ -12,7 +12,8 @@ LOCAL = "local"     # распознаёт сам компьютер (stt.py)
 ORDER = {
     "live": ("google", "elevenlabs", "deepgram"),       # F7, пока человек говорит (app/speech/live.py); не вышло — строка "f7"
     "lecture": ("google", "cloudflare", "groq", "deepgram"),    # дальше — компьютер, но порциями: это делает расшифровка пары
-    "f7": ("groq", "google", LOCAL),
+    "f7": ("groq", "google", "cloudflare", "deepgram", LOCAL),
+    "mic": ("groq", "cloudflare", LOCAL),               # голосовые команды; Google и Deepgram не примут подсказку со словом-обращением
 }
 
 

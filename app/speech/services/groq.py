@@ -47,8 +47,7 @@ def multipart(fields, wav):
 class Groq(Service):
     id = "groq"
     title = "Groq"
-    about = "Whisper large-v3"
-    keys = (("groq", "Ключ Groq"),)
+    keys = (("groq", "Ключ"),)
     url = "https://console.groq.com/keys"
     min_seconds = 10
 
@@ -61,9 +60,9 @@ class Groq(Service):
         return (Limit("requests", 20 if high else 10, MINUTE), Limit("requests", day if high else 100, DAY, 60),
                 Limit("seconds", 7200 if high else 1800, HOUR, 150), Limit("seconds", 28800 if high else 7200, DAY, 600))
 
-    def ask(self, audio, language, prompt=""):
-        """Один запрос с готовой подсказкой (её пишут и голосовые команды — stt_groq.py)."""
+    def transcribe(self, audio, language, terms):
         key, = self.checked_keys()
+        prompt = ", ".join(terms)
         fields = [("model", self.model()), ("response_format", "verbose_json"), ("temperature", "0")]
         fields += [(k, v) for k, v in (("language", language), ("prompt", cut_prompt(prompt, PROMPT_TOKENS, PROMPT_CHARS))) if v]
         body, ctype = multipart(fields, to_wav(audio))
@@ -73,9 +72,6 @@ class Groq(Service):
             usage.learn(self, requests_per_day=int(day))
         return (plain_segments(data.get("segments")) or [(0, len(audio) / RATE, data.get("text") or "")],
                 language or lang_code(data.get("language")))
-
-    def transcribe(self, audio, language, terms):
-        return self.ask(audio, language, ", ".join(terms))
 
 
 service = Groq()
