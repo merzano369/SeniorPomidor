@@ -286,6 +286,9 @@ without getting in the way of F7 (or waits — you choose in the settings). Tran
 “Speech recognition” → “Class recording”); sound that has not been transcribed is never deleted automatically. Making notes is still in
 development.
 
+Lost the thread? The “What's it about?” button explains the last 3 minutes of the class in simple words. For that, the text of these
+minutes goes to Claude (or the provider you chose).
+
 - Diagram of the tables: [`senior-pomidor-er.mmd`](app/db/senior-pomidor-er.mmd) (GitHub shows it as a picture).
 - Tables: [`memory_schema.sql`](app/db/memory_schema.sql), functions: [`memory.py`](app/db/memory.py), search:
   [`memory_search.py`](app/db/memory_search.py).
