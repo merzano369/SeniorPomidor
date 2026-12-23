@@ -2284,7 +2284,7 @@ def test_lecture_stt_services():
     from app.speech.services import router, usage
     from app.speech.services.base import Refusal
     choose = router.transcribe
-    with desk("stt_services") as d, FakeCloud() as fake:
+    with desk("stt_services") as d, FakeCloud():
         router.transcribe, d.now = choose, 1_781_524_800.0
         usage.clock = lambda: d.now
         asked, tomorrow = [], d.now + 8 * 3600
@@ -2321,7 +2321,7 @@ def test_lecture_stt_services():
         assert d.texts(lec) == words(*[(i, i + 1) for i in range(1, 41, 2)])
         models = [r[0].split()[0] for r in raw(memory.DB_PATH, "SELECT model FROM transcript ORDER BY chunk_id")]
         assert models == ["google"] * 6 + ["cloudflare"] * 3 + ["groq"] * 3 + ["deepgram"] * 3 + ["local"] * 2 + ["google"] * 3, models
-        assert [x[0] for x in d.told].count("notice") == 1 and fake
+        assert [x[0] for x in d.told].count("notice") == 1
 
 
 @test
@@ -3146,7 +3146,7 @@ def test_ui_pair_text():
     if not UI:
         return "пропущен (нужен --ui)"
     from app.db import memory
-    from app.speech import lecture_stt, recorder, stt
+    from app.speech import stt
     with desk("ui_text") as d:
         d.cloud = lambda a: True
         half, ready = d.lecture(3), d.lecture(2)
@@ -3223,7 +3223,6 @@ def test_ui_pair_text():
             app.pair.stop("leave")
             app.root.destroy()
             S.reset("lecture_model_asked")
-            assert recorder and lecture_stt
 
 
 @test

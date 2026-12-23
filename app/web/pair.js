@@ -123,7 +123,7 @@ function setPair(p) {
 function drawPair() {
   const box = $("pair"), body = { before: pairBefore, live: pairNow, writing: pairWriting, ready: pairReady, text: pairText }[PAIR.stage];
   const same = box._stage === PAIR.stage, top = same ? box.scrollTop : 0;
-  // новый абзац расшифровки: кто смотрит на последний — видит и новый, кто читает старое — остаётся на своём месте
+  // новый абзац расшифровки: кто сам пролистал до последнего — видит и новый, остальные остаются на своём месте (вверху — «Завершить»)
   const follow = same && pairLive() && box.scrollHeight > box.clientHeight && top + box.clientHeight >= box.scrollHeight - 24;
   box._stage = PAIR.stage;
   const tab = document.querySelector("#sect [data-sect=pair]");
