@@ -20,7 +20,8 @@ BEFORE = {"stage": "before", "paused": False, "silent": 0, "badge": 0, "secs": 0
           "subjects": ["Бази даних", "Алгоритми", "Теорія ймовірностей"],
           "levels": [.2, .4, .65, .35, .8, .55, .3, .7, .95, .5, .3, .55, .8, .4, .2, .55, .7, .35, .65, .3, .4, .8, .4, .55, .3, .7, .5, .2],
           "past": [{"id": "1", "title": "Алгоритми: мінімакс", "date": "2026-12-21", "secs": 5580, "note": True, "saved": True},
-                   {"id": "2", "title": "Теорія ймовірностей: дисперсія", "date": "2026-12-18", "secs": 5340, "note": False, "saved": False},
+                   {"id": "2", "title": "Теорія ймовірностей: дисперсія", "date": "2026-12-18", "secs": 5340, "note": False, "saved": False,
+                    "wait": [35, 89], "text": True},
                    {"id": "3", "title": "Бази даних: ключі", "date": "2026-12-15", "secs": 5460, "note": True, "saved": False},
                    {"id": "4", "title": "Алгоритми: графи", "date": "2026-12-14", "secs": 5400, "note": True, "saved": True}]}
 LIVE = {"stage": "live", "paused": False, "note": "", "silent": 0, "badge": 0, "subject": "Бази даних", "secs": 2530, "done": 2522, "device": "Навушники",
@@ -35,6 +36,10 @@ READY = {"stage": "ready", "subject": "Бази даних", "secs": 5692, "badg
              {"title": "Терміни", "md": "**Часткова залежність**: стовпець залежить від частини складеного ключа"},
              {"title": "Формули", "md": "`A → B, B → C ⇒ A → C` \ue000"},
              {"title": "Питання для повторення", "md": "Чим 3НФ відрізняється від 2НФ?\nКоли таблиця вже у 2НФ?"}]}}
+TEXT = {"stage": "text", "subject": "Бази даних", "secs": 5460, "doc": {"title": "Бази даних: ключі", "sections": []},
+        "lines": [{"t": 0, "text": "Добрий день. Сьогодні говоримо про ключі: первинний, зовнішній і складений."},
+                  {"t": 68, "text": "Первинний ключ однозначно визначає рядок таблиці. Двох однакових значень у ньому бути не може."},
+                  {"t": 3725, "text": "На наступній парі розберемо нормальні форми."}]}
 SCREENS = {
     "before": BEFORE,
     "live": LIVE,
@@ -45,6 +50,7 @@ SCREENS = {
     "writing": {"stage": "writing", "subject": "Бази даних", "secs": 5692, "now": "терміни", "progress": .6, "parts": "Теми, терміни, формули, питання"},
     "ready": READY,
     "saved": {**READY, "saved": True},
+    "text": TEXT,
     "save_error": {**READY, "error": phrase("Папки «{folder}» нет: её удалили, перенесли или отключили диск.", folder="Конспекти")},
 }
 HINTS = [("Що таке зовнішній ключ і навіщо він потрібен?",
@@ -53,7 +59,7 @@ HINTS = [("Що таке зовнішній ключ і навіщо він по
           "**Скажи:** Ні. Вона з’являється лише тоді, коли ключ складений.\n\nЧасткова залежність означає, що стовпець залежить від частини ключа. "
           "В одного стовпця частин немає.")]
 HINT_MORE = "**Скажи:** Наприклад, в оцінці є номер студента, а його ім’я лежить в іншій таблиці."
-NEXT = {"start": "live", "finish": "writing", "transcript": "ready", "save": "saved", "folder": "ready", "note": "ready", "back": "before", "silence_ok": "live"}
+NEXT = {"start": "live", "finish": "writing", "transcript": "text", "save": "saved", "folder": "ready", "note": "ready", "back": "before", "silence_ok": "live"}
 
 
 def main():

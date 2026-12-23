@@ -107,6 +107,11 @@ DEFAULTS = {
     "materials_max_chars": 150_000,
     "materials_hotwords": 30,
 
+    # --- запись пары (app/speech/lecture_stt.py) ---
+    "lecture_limit": "local",         # лимиты облака закончились: "local" — распознавать на компьютере; "wait" — ждать
+    "lecture_keep_audio": "3",        # сколько дней хранить уже расшифрованный звук: "0" / "3" / "7" / "always"
+    "lecture_model_asked": False,     # «скачать модель про запас?» уже спрашивали
+
     # --- конспект пары (app/notes.py) ---
     "notes_folder": "",               # куда сохранять; "" — «Загрузки»
     "notes_properties": False,        # предмет, дата и тема в формате YAML в начале файла
@@ -265,6 +270,7 @@ CHOICES = {
     "backend": ("subscription", "api", "provider"), "provider_vision": ("auto", "yes", "no"), "theme": ("dark", "midnight", "black", "warm", "light", "paper"), "monitor": ("mouse", "primary", "all"),
     "mic_stt_engine": ("local", "groq"), "listen_stt_engine": ("local", "cloud"),
     "groq_stt_model": ("whisper-large-v3-turbo", "whisper-large-v3"),
+    "lecture_limit": ("local", "wait"), "lecture_keep_audio": ("0", "3", "7", "always"),
     "answer_length": ("short", "normal", "long"), "answer_tone": ("friendly", "neutral", "formal"),
     "answer_language": ("program", "question", *CODES), "listen_source": ("system", "mic"),
     "cli_image_mode": ("inline", "file"), "whisper_device": ("auto", "cpu", "cuda"),

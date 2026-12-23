@@ -74,7 +74,7 @@ def from_memory(lecture_id):
     parts = [(phrase("Темы"), [_item(t["title"], t["summary"]) for t in memory.topics(lecture_id)])]
     for name, items in groupby(last["items"], key=lambda i: i["section"]):
         parts.append((SECTIONS.get(name, name), [_item(i["heading"], i["body"], i["needs_check"]) for i in items]))
-    return {"id": last["id"], "date": lecture["started_at"][:10], "subject": lecture["subject"], "title": lecture["title"],
+    return {"id": last["id"], "lecture_id": lecture_id, "date": lecture["started_at"][:10], "subject": lecture["subject"], "title": lecture["title"],
             "secs": lecture["duration_ms"] // 1000, "sections": [{"title": t, "md": "\n".join(x)} for t, x in parts if x]}
 
 
