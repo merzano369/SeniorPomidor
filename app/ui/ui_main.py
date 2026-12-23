@@ -659,7 +659,7 @@ class App:
             self.on_listen_text(*msg[1:])
         elif kind == "listen_model":
             self.on_listen_model(msg[1], msg[2])
-        elif kind == "stt_notice":     # Groq не ответил — распознаёт компьютер
+        elif kind == "stt_notice":     # облачный сервис выключился или распознаёт компьютер
             self._write([(msg[1], ("meta",))])
         elif kind == "mic_model":
             self.on_mic_model(msg[1], msg[2])
@@ -1792,7 +1792,7 @@ class App:
             self._place_window()
         if "mic_stt_engine" in changed and self.transcriber:
             self.transcriber.engine_changed()
-        if "listen_stt_engine" in changed and self.listen_tr:
+        if changed & {"listen_stt_engine", "stt_services", "api_key_saved", "stt_key_saved"} and self.listen_tr:
             self.listen_tr.engine_changed()
         if "whisper_model" in changed and self.transcriber:
             self.transcriber.request_model(S.whisper_model)

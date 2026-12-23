@@ -77,9 +77,10 @@ BY_ID = {p.id: p for p in PROVIDERS}
 
 
 class ProviderError(Exception):
-    def __init__(self, message, status=0, retry_after=0.0):
+    def __init__(self, message, status=0, retry_after=0.0, body=""):
         super().__init__(message)
         self.status, self.retry_after = status, retry_after   # retry_after — через сколько секунд можно снова (429)
+        self.body = body                                      # ответ сервиса целиком: может содержать ключ — не показывать
 
 
 # ---------------------------------------------------------------- ключи (никогда не показываются)
@@ -172,7 +173,7 @@ def _request(url, key, body=None, timeout=60):
 
 def open_url(req, timeout, context=None):
     """Выполнить запрос; любой отказ — ProviderError с понятным текстом."""
-    url = req.full_url
+    url, raw = req.full_url, ""
     try:
         return urllib.request.urlopen(req, timeout=timeout, context=context or ssl.create_default_context())
     except urllib.error.HTTPError as e:
@@ -189,7 +190,7 @@ def open_url(req, timeout, context=None):
             wait = max(0.0, float(e.headers.get("retry-after") or 0))
         except (TypeError, ValueError, AttributeError):
             wait = 0.0
-        raise ProviderError(f"HTTP {e.code}: {str(msg)[:400]}", e.code, wait) from None
+        raise ProviderError(f"HTTP {e.code}: {str(msg)[:400]}", e.code, wait, raw) from None
     except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as e:
         reason = getattr(e, "reason", e)
         raise ProviderError(phrase("нет связи с {host}: {err}",
