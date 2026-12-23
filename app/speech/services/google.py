@@ -17,6 +17,7 @@ from .usage import MINUTE, PACIFIC, Limit
 URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 MAX_TERMS = 100
 TOKENS_PER_SECOND = 25
+SPARE = 100                     # осталось столько запросов на сутки — дальше бережём: куски пары идут по три
 
 # Google ждёт язык вместе со страной; остальные коды не передаём — определит сам
 LOCALES = {x.split("-")[0]: x for x in (
@@ -53,6 +54,9 @@ class Google(Service):
     def limits(self, known):
         return (Limit("requests", 30, MINUTE), Limit("requests", 300, PACIFIC),
                 Limit("seconds", 100_000 / TOKENS_PER_SECOND, MINUTE))
+
+    def chunks(self):
+        return 1 if usage.left(self, "requests", PACIFIC) > SPARE else 3
 
     def refusal(self, status, body):
         low = body.lower()

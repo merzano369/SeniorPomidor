@@ -60,6 +60,9 @@ class Groq(Service):
         return (Limit("requests", 20 if high else 10, MINUTE), Limit("requests", day if high else 100, DAY, 60),
                 Limit("seconds", 7200 if high else 1800, HOUR, 150), Limit("seconds", 28800 if high else 7200, DAY, 600))
 
+    def chunks(self):
+        return 3                # запросов в сутки мало, и каждый считается минимум как 10 секунд
+
     def transcribe(self, audio, language, terms):
         key, = self.checked_keys()
         prompt = ", ".join(terms)

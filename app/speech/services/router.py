@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """Кто распознаёт: по порядку ORDER, первый подключённый сервис, который может. Решение — здесь, счёт лимитов — usage.py.
 
-transcribe(audio, purpose) — единственный вход для остальной программы. purpose — "lecture" (пара), "f7" или "mic" (голосовые
-команды). Когда облако не может: "f7" и "mic" распознаёт компьютер, "lecture" получает Unavailable — чем заняться дальше, решает
-тот, кто расшифровывает.
+transcribe(audio, purpose) — единственный вход для остальной программы. purpose — "lecture" (пара), "tail" (её последние секунды),
+"f7" или "mic" (голосовые команды). Когда облако не может: "f7" и "mic" распознаёт компьютер, остальные получают Unavailable — чем
+заняться дальше, решает тот, кто расшифровывает.
 
-Паузы у пары, F7 и команд свои; ключ не подошёл или кредит кончился — сервис выключен для всех. Два разных сервиса подряд без связи —
+Паузы у каждой задачи свои; ключ не подошёл или кредит кончился — сервис выключен для всех. Два разных сервиса подряд без связи —
 значит, нет интернета: остальных не спрашиваем."""
 
 import time
@@ -81,6 +81,11 @@ def connected(purpose=None):
         return []
     row = services() if purpose is None else [service(sid) for sid in ORDER[purpose] if sid != LOCAL]
     return [s for s in row if enabled(s) and s.has_key()]
+
+
+def next_service(purpose, tried=()):
+    """Кого спросят следующим: первый по порядку подключённый сервис, которого ещё не пробовали и который не на паузе."""
+    return next((s for s in connected(purpose) if s.id not in tried and not usage.blocked(s, purpose)), None)
 
 
 def _offline(purpose):
@@ -203,8 +208,8 @@ TIMES = 20      # за сколько последних вопросов пок
 
 
 def live_next(tried=()):
-    """Кому отдать вопрос наживо: первый подключённый сервис из строки "live", которого ещё не пробовали и который не на паузе."""
-    return next((s for s in connected("live") if s.id not in tried and not usage.blocked(s, "live")), None)
+    """Кому отдать вопрос наживо."""
+    return next_service("live", tried)
 
 
 def live_count(stream):
