@@ -454,66 +454,100 @@ def test_providers():
     fake.srv.shutdown()
 
 
-class FakeGroq:
-    """Поддельный Groq: разбирает multipart и отвечает тем, что положили в replies (код, тело, заголовки)."""
+class FakeCloud:
+    """Поддельные облачные сервисы вместо сети: replies[сервис] — очередь ответов (код, тело[, заголовки]) или исключений;
+    пусто — удачный ответ. now — часы учёта лимитов (их можно переводить). По умолчанию все сервисы подключены."""
 
-    def __init__(self):
-        import http.server
-        from email.parser import BytesParser
-        fake = self
-        self.requests, self.replies = [], []
+    HOSTS = {"generativelanguage.googleapis.com": "google", "api.groq.com": "groq", "api.cloudflare.com": "cloudflare",
+             "api.deepgram.com": "deepgram"}
+    KEYS = {"gemini": "AIzaTEST", "groq": "gsk_test", "cloudflare": "cf_test", "cloudflare_account": "ab" * 16, "deepgram": "dg_test"}
 
-        class H(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
-
-            def do_POST(self):
-                raw = self.rfile.read(int(self.headers["Content-Length"]))
-                msg = BytesParser().parsebytes(b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + raw)
-                parts = {p.get_param("name", header="content-disposition"): p for p in msg.get_payload()}
-                got = {k: p.get_payload(decode=True) for k, p in parts.items()}
-                fake.requests.append({k: v if k == "file" else v.decode("utf-8") for k, v in got.items()})
-                fake.auth, fake.filename = self.headers.get("Authorization"), parts["file"].get_filename()
-                code, obj, headers = fake.replies.pop(0) if fake.replies else (200, fake.reply("привіт"), {})
-                data = obj if isinstance(obj, bytes) else json.dumps(obj, ensure_ascii=False).encode("utf-8")
-                self.send_response(code)
-                for k, v in headers.items():
-                    self.send_header(k, v)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/openai/v1/audio/transcriptions"
+    def __init__(self, *on, now=None):
+        self.on = on or ("google", "groq", "cloudflare", "deepgram")
+        self.requests, self.replies = [], {}
+        self.now = now or time.time()
 
     @staticmethod
-    def reply(text, lang="Ukrainian"):
-        return {"task": "transcribe", "language": lang, "duration": 1.0, "text": text,
-                "segments": [{"id": i, "text": " " + t} for i, t in enumerate(text.split("|"))]}
+    def ok(sid, text="привіт", lang="uk"):
+        parts = text.split("|")
+        segs = [{"start": i, "end": i + 0.9, "text": " " + t} for i, t in enumerate(parts)]
+        words = [{"type": "word_info", "text": w, "language_code": lang + "-XX", "start_offset": f"{i}s", "end_offset": f"{i}.900s"}
+                 for i, w in enumerate(parts)]
+        return {"groq": {"language": {"uk": "Ukrainian", "ru": "Russian", "en": "English"}[lang], "text": text, "segments": segs},
+                "google": {"status": "completed", "steps": [{"type": "model_output", "content": [
+                    {"type": "text", "text": " ".join(parts), "annotations": words}]}]},
+                "cloudflare": {"success": True, "result": {"text": text, "segments": segs, "transcription_info": {"language": lang}}},
+                "deepgram": {"results": {"channels": [{"detected_language": lang, "alternatives": [{"transcript": text}]}],
+                                         "utterances": [{**s, "transcript": s["text"]} for s in segs]}}}[sid]
+
+    def open_url(self, req, timeout, context=None):
+        import io
+        from urllib.parse import urlsplit
+        from urllib.response import addinfourl
+        sid = self.HOSTS[urlsplit(req.full_url).hostname]
+        self.requests.append((sid, req))
+        queue_ = self.replies.get(sid) or []
+        code, body, headers = (*(queue_.pop(0) if queue_ else (200, self.ok(sid))), {})[:3]
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        if code == 0:
+            raise self.pv.ProviderError("нет связи с x: y")
+        if code == 200:
+            return addinfourl(io.BytesIO(raw), headers, req.full_url, 200)
+        import urllib.error
+        import urllib.request
+        real, urllib.request.urlopen = urllib.request.urlopen, lambda r, **kw: (_ for _ in ()).throw(
+            urllib.error.HTTPError(r.full_url, code, "x", headers, io.BytesIO(raw)))
+        try:
+            return self.real_open(req, timeout, context)      # разбор отказа — настоящий
+        finally:
+            urllib.request.urlopen = real
+
+    def asked(self):
+        """Кого спросили с прошлого раза."""
+        out, self.requests = [sid for sid, _ in self.requests], []
+        return out
+
+    def fields(self):
+        """Последний запрос Groq: поля multipart."""
+        from email.parser import BytesParser
+        req = self.requests[-1][1]
+        msg = BytesParser().parsebytes(b"Content-Type: " + req.headers["Content-type"].encode() + b"\r\n\r\n" + req.data)
+        got = {p.get_param("name", header="content-disposition"): p.get_payload(decode=True) for p in msg.get_payload()}
+        return {k: v if k == "file" else v.decode("utf-8") for k, v in got.items()}
 
     def __enter__(self):
         from app.ai import providers as pv
-        from app.speech import stt_groq
-        self.real_url, stt_groq.URL = stt_groq.URL, self.url
-        pv.save_key("groq", "gsk_test")
-        stt_groq.clear_pause()
-        S.update(listen_languages=["uk", "en"])
+        from app.speech.services import google, router, usage
+        self.pv, self.usage, self.router = pv, usage, router
+        self.real_open, pv.open_url = pv.open_url, self.open_url
+        self.real_clock, usage.clock = usage.clock, lambda: self.now
+        self.clear()
+        google.service.terms_or_times = False
+        for name, key in self.KEYS.items():
+            pv.save_key(name, key)
+        self.notices = []
+        router.connect(lambda audio, lang, terms: ([(0, 1, "локально")], lang or "uk", "small"), self.notices.append)
+        S.update(listen_languages=["uk", "en"], listen_stt_engine="cloud", stt_services={s: True for s in self.on})
         return self
 
+    def clear(self):
+        """Забыть лимиты и паузы."""
+        if os.path.exists(self.usage.PATH):
+            os.remove(self.usage.PATH)
+        self.usage.forget()
+        self.router._net.clear()
+        self.router._said.clear()
+
     def __exit__(self, *exc):
-        from app.ai import providers as pv
-        from app.speech import stt_groq
-        stt_groq.URL = self.real_url
-        pv.save_key("groq", "")
-        stt_groq.clear_pause()
-        S.reset("listen_languages", "listen_stt_engine", "mic_stt_engine", "groq_stt_model", "listen_language",
-                "language")
-        self.srv.shutdown()
-        self.srv.server_close()
+        self.pv.open_url, self.usage.clock = self.real_open, self.real_clock
+        self.clear()
+        for name in self.KEYS:
+            self.pv.save_key(name, "")
+        S.reset("listen_languages", "listen_stt_engine", "stt_services", "mic_stt_engine", "groq_stt_model", "listen_language", "language")
 
 
 TONE = (0.5 * np.sin(np.arange(16000) / 10)).astype(np.float32)     # секунда звука
+LOST = (0, b"")                                                     # нет связи
 
 
 @test
@@ -554,47 +588,351 @@ def test_ai_models():
 
 
 @test
-def test_groq_adapter():
-    """Запрос к Groq: multipart, WAV, подсказка, язык; разбор verbose_json."""
+def test_speech_services():
+    """Запрос и ответ каждого сервиса: звук, язык, термины, время фраз; ключ — только в заголовке."""
+    import base64
     import io
     import wave
-    from app.speech import stt, stt_groq
-    with FakeGroq() as fake:
-        fake.replies = [(200, fake.reply("Що таке процес?|І потік?"), {})]
+    from urllib.parse import parse_qsl, urlsplit
+    from app.speech.services import base, cloudflare, deepgram, google, groq
+    from app.speech.services.base import Refusal
+    terms = ["потік", "ядро ОС"]
+    with FakeCloud() as fake:
         loud = np.concatenate([TONE, np.float32([2.0, -2.0, np.nan])])
-        segs, info = stt_groq.GroqWhisper().transcribe(loud, language="uk", initial_prompt="Лекція.", hotwords="потік, ядро",
-                                                       beam_size=5, condition_on_previous_text=False)
-        assert [x.text for x in segs] == [" Що таке процес?", " І потік?"] and info.language == "uk"
-        r = fake.requests[-1]
+        fake.replies["groq"] = [(200, fake.ok("groq", "Що таке процес?|І потік?"))]
+        assert groq.service.transcribe(loud, "uk", terms) == ([(0, 0.9, " Що таке процес?"), (1, 1.9, " І потік?")], "uk")
+        r = fake.fields()
         assert {k: v for k, v in r.items() if k != "file"} == {
-            "model": "whisper-large-v3-turbo", "response_format": "verbose_json", "temperature": "0", "language": "uk",
-            "prompt": "Лекція. потік, ядро"}, r.keys()
-        assert fake.auth == "Bearer gsk_test" and fake.filename == "audio.wav"
+            "model": "whisper-large-v3-turbo", "response_format": "verbose_json", "temperature": "0", "language": "uk", "prompt": "потік, ядро ОС"}
+        assert fake.requests[-1][1].headers["Authorization"] == "Bearer gsk_test"
         with wave.open(io.BytesIO(r["file"])) as w:
             assert (w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()) == (16000, 1, 2, 16003)
             a = np.frombuffer(w.readframes(16003), "<i2")
         assert np.abs(a[:16000] / 32767 - TONE).max() < 1e-4 and list(a[-3:]) == [32767, -32767, 0]
-
-        # язык определяет Groq тем же запросом; не из разрешённых — второй запрос с первым разрешённым
         S.update(groq_stt_model="whisper-large-v3")
-        n = len(fake.requests)
-        assert stt_groq.GroqWhisper().transcribe(TONE)[1].language == "uk" and len(fake.requests) == n + 1
-        assert "language" not in fake.requests[-1] and fake.requests[-1]["model"] == "whisper-large-v3"
-        fake.replies = [(200, fake.reply("что", "Russian"), {}), (200, fake.reply("що"), {})]
-        segs, info = stt_groq.GroqWhisper().transcribe(TONE)
-        assert segs[0].text == " що" and info.language == "uk" and fake.requests[-1]["language"] == "uk"
-        fake.replies = [(200, fake.reply("hello", "English"), {}), (200, fake.reply("что", "Russian"), {})]
-        assert stt_groq.GroqWhisper().detect_language(audio=TONE) == ("en", 1.0, [("en", 1.0)])
-        assert stt.pick_language(stt_groq.GroqWhisper(), TONE, ["uk", "en"]) == "uk"
-        fake.replies = [(200, {"text": "без частин", "language": "uk"}, {})]
-        assert stt_groq.GroqWhisper().transcribe(TONE)[0][0].text == "без частин"
+        assert groq.service.transcribe(TONE, None, [])[1] == "uk" and "language" not in fake.fields() and "prompt" not in fake.fields()
+        assert fake.fields()["model"] == "whisper-large-v3"
+        fake.replies["groq"] = [(200, {"text": "без частин", "language": "uk"})]
+        assert groq.service.transcribe(TONE, None, []) == ([(0, 1.0, "без частин")], "uk")
 
-        n = len(fake.requests)                          # тишину в облако не отправляем
-        assert stt_groq.GroqWhisper().transcribe(np.zeros(32000, np.float32), vad_filter=True)[0] == []
-        assert len(fake.requests) == n
-    long = stt_groq.build_prompt("Початок.", ", ".join(f"термін{i}" for i in range(300)))
-    assert long.startswith("Початок. термін0,") and 250 < len(long) <= 500 and not long.endswith(","), long
-    assert len(stt_groq.build_prompt("word " * 500)) <= 890 and stt_groq.build_prompt(None, None) == ""
+        # Google: дословно, время слов, термины; не хранить запрос
+        said = {"steps": [{"content": [{"type": "text", "text": "Що таке процес? І потік.", "annotations": [
+            {"type": "word_info", "text": t, "start_offset": a, "end_offset": b, "language_code": "uk"} for t, a, b in
+            (("Що", "0.1s", "0.3s"), ("таке", "0.4s", "0.8s"), ("процес", "0.9s", "1.5s"), ("І", "3s", "3.100s"), ("потік", "3.2s", "3.9s"))]}]}]}
+        fake.replies["google"] = [(200, said)]
+        assert google.service.transcribe(TONE, None, [f"t{i}" for i in range(150)]) == ([(0.1, 1.5, "Що таке процес? "), (3.0, 3.9, "І потік.")], "uk")
+        body = json.loads(fake.requests[-1][1].data)
+        conf = body["generation_config"]["transcription_config"]
+        assert body["model"] == "gemini-transcribe-1" and body["store"] is False and len(conf["custom_vocabulary"]) == 100
+        assert conf["mode"] == {"type": "verbatim", "timestamp_granularities": ["word"]} and conf["language_codes"] == ["uk-UA", "en-US"]
+        assert base64.b64decode(body["input"][0]["data"])[:4] == b"RIFF" and fake.requests[-1][1].headers["X-goog-api-key"] == "AIzaTEST"
+        # термины и время слов вместе не даёт — остаются термины, один кусок целиком, и больше не спрашиваем
+        fake.asked()
+        plain = {"steps": [{"content": [{"type": "text", "text": "цілий шматок", "annotations": [
+            {"type": "word_info", "text": "цілий шматок", "language_code": "uk"}]}]}]}
+        fake.replies["google"] = [(400, {"error": {"message": "custom_vocabulary is not supported with timestamps"}}), (200, plain), (200, plain)]
+        for n in (2, 1):
+            assert google.service.transcribe(TONE, "uk", terms) == ([(0, 1.0, "цілий шматок")], "uk")
+            conf = json.loads(fake.requests[-1][1].data)["generation_config"]["transcription_config"]
+            assert conf["mode"] == {"type": "verbatim"} and conf["custom_vocabulary"] == terms and len(fake.asked()) == n
+        google.service.terms_or_times = False
+        fake.replies["google"] = [(400, {"error": {"message": "bad audio"}})] * 2      # дело не во времени слов — его не выключаем
+        try:
+            google.service.transcribe(TONE, "uk", terms)
+            raise AssertionError
+        except Refusal as e:
+            assert e.kind == base.BAD and not google.service.terms_or_times
+
+        # Cloudflare: сегменты или WebVTT
+        fake.replies["cloudflare"] = [(200, fake.ok("cloudflare", "раз|два")), (200, {"result": {
+            "text": "раз два", "vtt": "WEBVTT\n\n00:00.500 --> 00:02.000\nраз\n\n2\n01:00:03.000 --> 01:00:04.250\nдва\nтри\n"}})]
+        assert cloudflare.service.transcribe(TONE, None, terms) == ([(0, 0.9, " раз"), (1, 1.9, " два")], "uk")
+        req = fake.requests[-1][1]
+        body = json.loads(req.data)
+        assert "/accounts/" + "ab" * 16 + "/ai/run/@cf/openai/whisper-large-v3-turbo" in req.full_url and "language" not in body
+        assert body["initial_prompt"] == "потік, ядро ОС" and base64.b64decode(body["audio"])[:4] == b"RIFF"
+        assert cloudflare.service.transcribe(TONE, "uk", [])[0] == [(0.5, 2.0, "раз"), (3603.0, 3604.25, "два три")]
+
+        # Deepgram: звук не остаётся для обучения
+        assert deepgram.service.transcribe(TONE, None, terms) == ([(0, 0.9, " привіт")], "uk")
+        q = parse_qsl(urlsplit(fake.requests[-1][1].full_url).query)
+        assert ("mip_opt_out", "true") in q and ("model", "nova-3") in q and [v for k, v in q if k == "keyterm"] == terms
+        assert [v for k, v in q if k == "detect_language"] == ["uk", "en"] and "language" not in dict(q)
+        assert fake.requests[-1][1].headers["Authorization"] == "Token dg_test" and fake.requests[-1][1].data[:4] == b"RIFF"
+        deepgram.service.transcribe(TONE, "uk", [])
+        assert "mip_opt_out=true" in fake.requests[-1][1].full_url and "&language=uk" in fake.requests[-1][1].full_url
+    long = ", ".join(f"термін{i}" for i in range(300))
+    cut = base.cut_prompt(long, 200, 890)
+    assert cut.startswith("термін0,") and 250 < len(cut) <= 500 and not cut.endswith(","), cut
+    assert len(base.cut_prompt("word " * 500, 200, 890)) <= 890 and base.cut_prompt("", 200) == ""
+    # фразы из слов: пауза, конец предложения; текст без совпадения со словами — собираем из слов
+    w = [(0, 1.2, "Раз."), (1.3, 2, "Два"), (4, 5, "три")]
+    assert [s[2].strip() for s in base.words_to_segments(w, "Раз. Два, три!")] == ["Раз.", "Два,", "три!"]
+    assert [s[2] for s in base.words_to_segments(w, "інше")] == ["Раз.", "Два", "три"] and base.words_to_segments([], "x") == []
+    assert base.wait_seconds("try again in 1h2m3.5s. Need") == 3723.5 and base.wait_seconds('"retryDelay": "34s"') == 34
+    assert base.wait_seconds("Please retry in 120ms.") == 0.12 and base.wait_seconds("later") == 0
+
+
+@test
+def test_speech_refusals():
+    """Каждый вид отказа → правильный следующий шаг; ключей нет ни в журнале, ни в сообщениях."""
+    import contextlib
+    import io
+    log = io.StringIO()
+    with FakeCloud("google", "cloudflare", "groq", "deepgram") as fake, contextlib.redirect_stdout(log):
+        tr, blocked, service = fake.router.transcribe, fake.usage.blocked, fake.router.service
+        groq, google, cf = service("groq"), service("google"), service("cloudflare")
+
+        def f7(*replies, sid="groq"):
+            fake.replies[sid] = list(replies)
+            fake.asked()
+            return tr(TONE, "f7").service, fake.asked()
+
+        assert f7() == ("groq", ["groq"]) and tr(TONE, "f7") == ([(0.0, 0.9, "привіт")], "uk", "groq", "whisper-large-v3-turbo")
+        # лимит: пауза по retry-after или по тексту, сразу следующий; потом снова первый
+        for reply, left in (((429, {"error": {"message": "Rate limit"}}, {"retry-after": "7"}), 7), ((429, {}), 60),
+                            ((429, {"error": {"message": "organization org_01secret: try again in 2m1.5s"}}), 121.5)):
+            assert f7(reply) == ("google", ["groq", "google"])
+            assert abs(blocked(groq, "f7")[1] - fake.now - left) < 0.01 and f7() == ("google", ["google"])
+            fake.now += left + 1
+            assert f7() == ("groq", ["groq"]) and not fake.notices, "переход между сервисами — молча"
+        # связь: 30 секунд
+        for reply in ((503, b"<html>"), LOST, (200, "не json".encode()), (408, {})):
+            assert f7(reply) == ("google", ["groq", "google"]) and blocked(groq, "f7")[0] == "net" and f7() == ("google", ["google"])
+            fake.now += 31
+            assert f7() == ("groq", ["groq"])
+        # плохой запрос: этот звук — следующему, сервис не блокируем
+        for code in (400, 413, 422):
+            assert f7((code, {"error": "too large"})) == ("google", ["groq", "google"]) and f7() == ("groq", ["groq"])
+        # ключ: выключен до смены ключа, одно сообщение, переживает перезапуск
+        assert f7((401, {"error": {"message": "Invalid API Key gsk_test"}})) == ("google", ["groq", "google"])
+        fake.now += 40 * 86400
+        fake.usage.forget()
+        assert f7() == ("google", ["google"]) and len(fake.notices) == 1 and "Groq" in fake.notices[0]
+        fake.pv.save_key("groq", "gsk_new")
+        assert f7() == ("groq", ["groq"])
+        # кредит: пока не нажмут «Проверить»; неудачная проверка не включает
+        assert f7((402, {})) == ("google", ["groq", "google"]) and len(fake.notices) == 2
+        fake.now += 40 * 86400
+        fake.replies["groq"] = [LOST]
+        for works in (False, True):
+            try:
+                fake.router.check(groq)
+                assert works
+            except fake.router.Refusal as e:
+                assert not works and e.kind == "net"
+            assert (f7()[0] == "groq") is works
+        # особые ответы сервисов
+        zero = (LIMIT, MONEY, KEY, NET, BAD) = ("limit", "money", "key", "net", "bad")
+        day_utc = (fake.now // 86400 + 1) * 86400
+        for s, code, body, kind, until in (
+                (google, 400, {"error": {"message": "API key not valid.", "details": [{"reason": "API_KEY_INVALID"}]}}, KEY, None),
+                (google, 400, {"error": {"message": "User location is not supported for the API use."}}, KEY, None),
+                (google, 403, [{"error": {"message": "Permission denied"}}], KEY, None),
+                (google, 429, {"error": {"details": [{"quotaId": "GenerateRequestsPerDayPerProject", "retryDelay": "3s"}]}}, LIMIT,
+                 fake.usage.day_bounds("pacific", fake.now)[1]),
+                (google, 429, {"error": {"details": [{"quotaId": "PerMinute"}, {"retryDelay": "34s"}]}}, LIMIT, fake.now + 34),
+                (google, 429, {"error": {"message": "Your prepayment credits are depleted."}}, MONEY, None),
+                (cf, 429, {"errors": [{"code": 3036, "message": "daily free allocation"}]}, LIMIT, day_utc),
+                (cf, 429, {"errors": [{"code": 3040}]}, NET, fake.now + 30),
+                (cf, 400, {"errors": [{"code": 7003, "message": "Could not route to /accounts/" + "ab" * 16}]}, KEY, None),
+                (cf, 413, {"errors": [{"code": 3006}]}, BAD, None)):
+            fake.replies[s.id] = [(code, body)]
+            try:
+                s.transcribe(TONE, "uk", [])
+                raise AssertionError((s.id, code))
+            except fake.router.Refusal as e:
+                assert e.kind == kind and (not until or abs(e.until - until) < 0.01), (s.id, code, e.kind, e.until, until)
+                assert "ab" * 16 not in str(e)
+        assert zero
+        # два разных сервиса подряд без связи — остальных не спрашиваем 30 секунд, в том числе через вызов
+        fake.clear()
+        fake.notices.clear()
+        fake.replies["google"] = [LOST]
+        assert f7(LOST) == ("local", ["groq", "google"]) and f7() == ("local", []) and len(fake.notices) == 1
+        fake.now += 31
+        assert f7() == ("groq", ["groq"])
+        fake.replies["google"] = [LOST]
+        assert f7((400, {})) == ("deepgram", ["groq", "google", "deepgram"])       # ответил хоть кто-то — интернет есть
+        # неподходящий ключ не уходит в сеть
+        fake.clear()
+        fake.pv.save_key("groq", "gsk_ключ\n1")
+        fake.pv.save_key("cloudflare_account", "не номер")
+        assert f7() == ("google", ["google"]) and "лишние знаки" not in fake.notices[-1]
+        try:
+            cf.transcribe(TONE, "uk", [])
+        except fake.router.Refusal as e:
+            assert e.kind == "key" and not fake.asked()
+    shown = log.getvalue() + "".join(fake.notices)
+    for secret in ("gsk_", "org_01", "ab" * 16, "AIza", "ключ\n1", "cf_test", "dg_test"):
+        assert secret not in shown, secret
+
+
+@test
+def test_speech_order():
+    """Кто распознаёт: подключённые по порядку, резерв F7 в Groq, обновление лимитов."""
+    noon = 1_781_524_800.0      # 15.06.2026 12:00 UTC
+    minute = np.zeros(60 * 16000, np.float32)
+    with FakeCloud(now=noon) as fake:
+        router, usage = fake.router, fake.usage
+        google, cf, groq = (router.service(s) for s in ("google", "cloudflare", "groq"))
+
+        def pair(audio=minute):
+            fake.asked()
+            return router.transcribe(audio, "lecture", "uk").service
+
+        def spend(s, n, seconds):
+            """n запросов, и прошло полторы минуты (минутный лимит здесь не нужен)."""
+            for _ in range(n):
+                usage.record(s, seconds)
+            fake.now += 90
+        assert pair() == "google"
+        spend(google, 283, 1)                       # 284 из 300; 95 % — 285
+        assert pair() == "google" and pair() == "cloudflare" and fake.asked() == ["cloudflare"], "без лишнего запроса"
+        cap = 10_000 / 46.63 * 60 * 0.95
+        spend(cf, 1, cap - 60 - 90)
+        assert pair() == "cloudflare" and pair() == "groq"
+        spend(groq, 25, 60)                         # 26 минут с прошлой = 1560 с; паре — до 1650 (1800 минус резерв)
+        assert pair() == "groq" and pair() == "deepgram"
+        assert router.transcribe(minute, "f7", "uk").service == "groq", "резерв остаётся для F7"
+        fake.replies["deepgram"] = [(402, {})]
+        try:
+            pair()
+            raise AssertionError
+        except router.Unavailable as e:             # ближе всех — час Groq, а не полночь
+            assert e.reason == "limit" and noon < e.retry_at <= noon + 3900, e.retry_at - noon
+            fake.now = e.retry_at
+        assert pair() == "groq"
+        fake.now = usage.day_bounds("utc", noon)[1]
+        assert pair() == "cloudflare"               # сутки Cloudflare — по UTC
+        fake.now = usage.day_bounds("pacific", noon)[1] - 1
+        assert pair() == "cloudflare"
+        fake.now += 1
+        assert pair() == "google"                   # полночь в Калифорнии — снова Google
+
+        # Groq: суточный резерв F7 — 600 секунд и 60 запросов; короткий запрос — как 10 секунд
+        S.update(stt_services={"groq": True})
+        for n, seconds in ((39, 1), (20, 327)):
+            fake.clear()
+            fake.now = noon
+            for i in range(n):
+                fake.now = noon + i * 700 % 80000
+                usage.record(groq, seconds)
+            fake.now = noon + 80000
+            assert pair() == "groq"
+            try:
+                pair()
+                raise AssertionError((n, seconds))
+            except router.Unavailable as e:
+                assert e.reason == "limit" and not fake.asked()
+        fake.clear()
+        usage.record(groq, 1)
+        assert usage.status(groq)["minutes"] * 60 == 10
+        # заголовок Groq показал повышенные лимиты
+        fake.replies["groq"] = [(200, fake.ok("groq"), {"x-ratelimit-limit-requests": "2000"})]
+        assert pair() == "groq" and groq.limits({"requests_per_day": 2000})[1].amount == 2000
+        assert usage.status(groq)["limit"].amount in (2000, 7200, 28800)
+        spend(groq, 30, 60)
+        assert pair() == "groq"                     # со стартовым лимитом (1650) уже отказ
+
+        # отказ на паре не ставит на паузу F7 — и наоборот
+        fake.clear()
+        fake.now += 90
+        for reply in ((429, {}, {"retry-after": "3000"}), LOST):
+            fake.replies["groq"] = [reply]
+            try:
+                pair()
+                raise AssertionError
+            except router.Unavailable as e:
+                assert e.reason == ("offline" if reply is LOST else "limit") and e.retry_at - fake.now in (30, 3000)
+            assert router.transcribe(TONE, "f7").service == "groq"
+            fake.clear()
+        fake.replies["groq"] = [(400, {})]
+        try:
+            pair()
+            raise AssertionError
+        except router.Unavailable as e:
+            assert e.reason == "bad" and e.retry_at is None
+
+        # один ключ, ни одного, «Только на компьютере»
+        S.update(stt_services={s: True for s in fake.on})
+        for name in fake.KEYS:
+            if name != "deepgram":
+                fake.pv.save_key(name, "")
+        fake.asked()
+        assert pair() == "deepgram" and router.transcribe(TONE, "f7").service == "deepgram"
+        fake.pv.save_key("deepgram", "")
+        fake.asked()
+        fake.notices.clear()
+        for engine, reason in (("cloud", "none"), ("local", "local")):
+            S.update(listen_stt_engine=engine)
+            r = router.transcribe(TONE, "f7", None, ["а"])
+            assert r == ([(0.0, 1.0, "локально")], "uk", "local", "small")
+            try:
+                router.transcribe(TONE, "lecture")
+                raise AssertionError
+            except router.Unavailable as e:
+                assert e.reason == reason and e.retry_at is None
+            for name, key in fake.KEYS.items():
+                fake.pv.save_key(name, key)
+        assert not fake.requests and not fake.notices
+        S.update(listen_stt_engine="cloud", stt_services={"groq": False})       # ключ есть, разрешения нет
+        assert not router.connected() and router.transcribe(TONE, "f7").service == "local" and not fake.requests
+        # язык не из разрешённых — второй запрос с первым разрешённым; тишина — пустой ответ без повтора
+        S.update(stt_services={"groq": True})
+        fake.replies["groq"] = [(200, fake.ok("groq", "что", "ru")), (200, fake.ok("groq", "що")), (200, fake.ok("groq", "", "ru"))]
+        assert router.transcribe(TONE, "f7")[:2] == ([(0.0, 0.9, "що")], "uk") and fake.fields()["language"] == "uk"
+        fake.asked()
+        assert router.transcribe(TONE, "f7").segments == [] and fake.asked() == ["groq"]
+
+
+@test
+def test_speech_usage():
+    """Учёт лимитов: файл, смена ключа, сутки по Тихоокеанскому времени с переводом часов."""
+    from datetime import datetime, timezone
+    from app.speech.services import usage
+
+    def utc(*a):
+        return datetime(*a, tzinfo=timezone.utc).timestamp()
+    for now, start, end in (
+            ((2026, 12, 23, 7, 59), (2026, 12, 22, 8), (2026, 12, 23, 8)), ((2026, 12, 23, 8, 0), (2026, 12, 23, 8), (2026, 12, 24, 8)),
+            ((2026, 7, 1, 6, 59), (2026, 6, 30, 7), (2026, 7, 1, 7)), ((2026, 7, 1, 7, 0), (2026, 7, 1, 7), (2026, 7, 2, 7)),
+            ((2027, 3, 14, 12, 0), (2027, 3, 14, 8), (2027, 3, 15, 7)),       # весна: сутки 23 часа
+            ((2027, 11, 7, 12, 0), (2027, 11, 7, 7), (2027, 11, 8, 8)),       # осень: 25 часов
+            ((2027, 1, 1, 3, 0), (2026, 12, 31, 8), (2027, 1, 1, 8))):
+        assert usage.day_bounds("pacific", utc(*now)) == (utc(*start), utc(*end)), now
+    assert usage.day_bounds("utc", utc(2026, 12, 23, 23, 59)) == (utc(2026, 12, 23), utc(2026, 12, 24))
+    with FakeCloud(now=utc(2026, 12, 23, 12)) as fake:
+        groq, google = fake.router.service("groq"), fake.router.service("google")
+        seen = []
+        fake.open_url, real = lambda *a: (seen.append(json.load(open(usage.PATH))["groq"]["log"]), real(*a))[1], fake.open_url
+        fake.pv.open_url = fake.open_url
+        fake.router.transcribe(TONE, "f7", "uk")
+        assert seen == [[[fake.now, 10.0]]], "запись — до отправки"
+        raw = open(usage.PATH, encoding="utf-8").read()
+        assert "gsk_" not in raw and not os.path.exists(usage.PATH + ".tmp")
+        usage.forget()                                          # перезапуск: счёт на месте
+        assert usage.status(groq)["left"] == 99 and usage.status(groq)["limit"].what == "requests"
+        assert usage.status(google)["left"] == 300 and usage.status(google)["until"] == utc(2026, 12, 24, 8)
+        fake.pv.save_key("groq", "")                            # убрали и вернули тот же ключ — счёт продолжается
+        assert usage.status(groq)["left"] == 100
+        fake.pv.save_key("groq", "gsk_test")
+        assert usage.status(groq)["left"] == 99
+        fake.pv.save_key("groq", "gsk_other")                   # новый ключ — с нуля
+        assert usage.status(groq)["left"] == 100
+        for bad in ("{", "[]", '{"groq": {"log": 5}}', '{"groq": 1}'):       # испорченный файл — с нуля
+            with open(usage.PATH, "w", encoding="utf-8") as f:
+                f.write(bad)
+            usage.forget()
+            assert usage.status(groq)["left"] == 100 and fake.router.transcribe(TONE, "f7", "uk").service == "groq", bad
+        usage.record(groq, 60)
+        fake.now -= 3 * 86400                                   # часы перевели назад: записи «из будущего» не мешают
+        assert usage.status(groq)["left"] == 100 and usage.blocked(groq, "lecture", 60) is None
+    old = os.path.join(TMP, "old_groq.json")                    # прежняя настройка «Groq» — облако с одним Groq
+    with open(old, "w", encoding="utf-8") as f:
+        json.dump({"listen_stt_engine": "groq", "mic_stt_engine": "groq"}, f)
+    s = Settings(old)
+    assert (s.listen_stt_engine, s.stt_services, s.mic_stt_engine) == ("cloud", {"groq": True}, "groq") and DEFAULTS["stt_services"] == {}
 
 
 class FakeLocal:
@@ -602,24 +940,23 @@ class FakeLocal:
 
     def transcribe(self, audio, language=None, **kw):
         from types import SimpleNamespace
-        return [SimpleNamespace(text=" локально")], SimpleNamespace(language=language)
+        return [SimpleNamespace(start=0.0, end=0.5, text=" локально")], SimpleNamespace(language=language)
 
     def detect_language(self, audio=None, **kw):
         return "uk", 0.9, [("uk", 0.9)]
 
 
 @test
-def test_groq_fallback():
-    """Groq отказал → тот же кусок распознаёт компьютер; модель грузится один раз и только при надобности."""
+def test_cloud_fallback():
+    """F7 и команды: облако отказало → тот же кусок распознаёт компьютер; модель грузится один раз и только при надобности."""
     import contextlib
     import io
-    from app.ai import providers as pv
     from app.speech import stt, stt_groq
     loads, real = [], (stt.load_whisper, stt.model_cached, stt.whisper_device, stt.download_with_progress)
     stt.load_whisper = lambda name, device, cpu_threads=0: (loads.append(name), (FakeLocal(), "процессор"))[1]
     stt.model_cached = lambda name: name in ("small", "large-v3-turbo")
     stt.whisper_device = lambda: "cpu"
-    stt.download_with_progress = lambda *a: (_ for _ in ()).throw(AssertionError("с Groq модели качать нельзя"))
+    stt.download_with_progress = lambda *a: (_ for _ in ()).throw(AssertionError("с облаком модели качать нельзя"))
     log = io.StringIO()
 
     def notices(q):
@@ -631,74 +968,73 @@ def test_groq_fallback():
         return out
 
     try:
-        with FakeGroq() as fake, contextlib.redirect_stdout(log):
-            S.update(listen_stt_engine="groq", mic_stt_engine="groq", listen_whisper_model="large-v3-turbo",
-                     language="uk")
+        with FakeCloud("groq") as fake, contextlib.redirect_stdout(log):
+            S.update(mic_stt_engine="groq", listen_whisper_model="large-v3-turbo", language="uk")
             q, models = queue.Queue(), stt.Models()
             lt = stt.ListenTranscriber(q, models)
-            assert lt._recognize(TONE) == ("привіт", "uk", None) and not loads and lt.where == "Groq (облако)"
+            lt.hotwords = "потік, ядро"
+            assert lt._recognize(TONE) == ("привіт", "uk", None) and not loads and lt.where == "облако"
+            assert fake.fields()["prompt"] == "потік, ядро" and lt.cloud_info() == "Groq · облако"
+            fake.asked()
+            fake.replies["groq"] = [(429, {}, {"retry-after": "7"})]
+            for asked in (["groq"], []):                # одно сообщение, на паузе не беспокоим
+                assert lt._recognize(TONE) == ("локально", "uk", None) and fake.asked() == asked
+            assert [n for n in notices(q) if "Лимиты" in n] and loads == ["large-v3-turbo"]
+            fake.now += 8
+            assert lt._recognize(TONE)[0] == "привіт" and not notices(q)
+            real_segs, lt._transcribe = lt._transcribe, lambda *a, **kw: ([], "", "сломалось")
+            fake.replies["groq"] = [LOST]
+            assert lt._recognize(TONE) == ("", "", "сломалось")        # и компьютер не смог — ошибка, а не тишина
+            lt._transcribe = real_segs
+            fake.clear()
 
-            def again(reply, expect):
-                """Отказ → локальный ответ и одно сообщение; во время паузы Groq не беспокоим."""
-                fake.replies = [reply]
-                n = len(fake.requests)
-                assert lt._recognize(TONE)[0] == "локально" and len(fake.requests) == n + 1
-                assert lt._recognize(TONE)[0] == "локально" and len(fake.requests) == n + 1, "на паузе Groq не спрашиваем"
-                assert notices(q) == [expect]
-
-            again((429, {"error": {"message": "Rate limit"}}, {"retry-after": "7"}), stt_groq.LIMIT)
-            left = stt_groq._pause["until"] - time.monotonic()
-            assert 5 < left <= 7, left
-            stt_groq._pause["until"] = 0                # пауза прошла — снова Groq
-            assert lt._recognize(TONE)[0] == "привіт"
-            again((503, b"<html>", {}), stt_groq.DOWN)
-            stt_groq.clear_pause()
-            assert lt._recognize(TONE)[0] == "привіт"
-            again((200, "не json".encode(), {}), stt_groq.DOWN)
-            stt_groq.clear_pause()
-            again((401, {"error": {"message": "Invalid API Key gsk_test"}}, {}), stt_groq.BAD_KEY)
-            pv.save_key("groq", "gsk_new")              # новый ключ снимает паузу сразу
-            assert lt._recognize(TONE)[0] == "привіт" and fake.auth == "Bearer gsk_new"
-            stt_groq.URL = "http://127.0.0.1:9/x"       # нет связи
-            assert lt._recognize(TONE)[0] == "локально" and notices(q) == [stt_groq.DOWN]
-            stt_groq.URL = fake.url
-            stt_groq.clear_pause()
-            n = len(fake.requests)
-            for bad, msg in (("", stt_groq.NO_KEY), ("gsk_ключ\n1", stt_groq.BAD_KEY)):
-                pv.save_key("groq", bad)
-                assert lt._recognize(TONE)[0] == "локально" and notices(q) == [msg]
-            assert len(fake.requests) == n and loads == ["large-v3-turbo"], loads
-
-            # «Сравнить»: Groq рядом с локальной; отказ — ошибкой, а не подменой
-            pv.save_key("groq", "gsk_test")
+            # «Сравнить»: подключённые сервисы рядом с локальной; отказ — ошибкой, а не подменой
             rows = []
-            lt.compare(TONE, ["groq", "large-v3-turbo"], lambda *a: rows.append(a))
-            assert [(r[0], r[1], r[3]) for r in rows] == [("groq", "привіт", None), ("large-v3-turbo", "локально", None)]
-            pv.save_key("groq", "")
-            lt.compare(TONE, ["groq"], lambda *a: rows.append(a))
-            assert rows[-1][1] == "" and "нет ключа" in rows[-1][3]
-            pv.save_key("groq", "gsk_test")
+            S.update(stt_services={"groq": True, "google": True, "cloudflare": True, "deepgram": True})
+            fake.replies["deepgram"] = [(500, {})]
+            lt.compare(TONE, ["groq", "google", "cloudflare", "deepgram", "large-v3-turbo"], lambda *a: rows.append(a))
+            assert [(r[0], r[1]) for r in rows] == [("groq", "привіт"), ("google", "привіт"), ("cloudflare", "привіт"), ("deepgram", ""),
+                                                   ("large-v3-turbo", "локально")] and "500" in rows[3][3]
+            S.update(stt_services={"groq": True})
+            fake.asked()
+            lt.compare(TONE, ["google"], lambda *a: rows.append(a))
+            assert rows[-1][1] == "" and rows[-1][3] and not fake.asked(), "выключенному сервису звук не уходит"
 
             # команды: фильтр тишины здесь лишний (гудок — не речь), проверяем маршрут
+            n = len(loads)
+            assert stt_groq.command_text(np.zeros(32000, np.float32), "uk", "", ["uk"]) == "" and not fake.asked()
             real_cut, stt_groq.cut_silence = stt_groq.cut_silence, lambda a, p=None: a
             try:
                 tr = stt.Transcriber(queue.Queue(), q, models, threading.Event())
-                assert tr.transcribe(TONE) == "привіт" and models.mic is None
-                assert fake.requests[-1]["prompt"] == stt.WAKE_PROMPT
-                fake.replies = [(500, {}, {})]
-                assert tr.transcribe(TONE) == "локально" and loads[-1] == "small" and len(loads) == 2
-                stt_groq.clear_pause()
+                S.update(stt_services={})               # у команд своя настройка
+                assert tr.transcribe(TONE) == "привіт" and models.mic is None and tr.where == "Groq (облако)"
+                assert fake.fields()["prompt"] == stt.WAKE_PROMPT
+                S.update(language="auto")
+                fake.replies["groq"] = [(200, fake.ok("groq", "что", "ru")), (200, fake.ok("groq", "що"))]
+                assert tr.transcribe(TONE) == "що" and fake.fields()["language"] == "uk"
+                S.update(language="uk")
+                notices(q)
+                for reply, msg in (((500, {}), stt_groq.DOWN), ((429, {}), stt_groq.LIMITED), ((401, {}), stt_groq.BAD_KEY)):
+                    fake.replies["groq"] = [reply]
+                    fake.asked()
+                    assert tr.transcribe(TONE) == "локально" and tr.transcribe(TONE) == "локально" and fake.asked() == ["groq"]
+                    assert notices(q) == [msg] and loads[n:] == ["small"]
+                    fake.clear()
+                fake.pv.save_key("groq", "")
+                assert tr.transcribe(TONE) == "локально" and notices(q) == [stt_groq.NO_KEY] and not fake.asked()
+                fake.pv.save_key("groq", "gsk_test")
                 tr.request_model("large-v3-turbo")      # с Groq другую модель заранее не грузим
-                assert len(loads) == 2 and tr._stale
+                assert len(loads) == n + 1 and tr._stale
                 assert tr.transcribe(TONE) == "привіт"
                 S.update(mic_stt_engine="local")        # вернулись на компьютер — в облако больше ничего
-                n = len(fake.requests)
-                assert tr.transcribe(TONE) == "локально" and len(fake.requests) == n
+                fake.asked()
+                assert tr.transcribe(TONE) == "локально" and not fake.asked()
             finally:
                 stt_groq.cut_silence = real_cut
 
-            # поток целиком: с Groq при запуске ничего не грузится, ответ приходит обычным событием
-            q = queue.Queue()
+            # поток целиком: с облаком при запуске ничего не грузится, ответ приходит обычным событием
+            S.update(stt_services={"groq": True})
+            q, n = queue.Queue(), len(loads)
             lt = stt.ListenTranscriber(q, models)
             models.mic_ready.set()
             lt.start()
@@ -707,7 +1043,11 @@ def test_groq_fallback():
             while time.time() < t_end and not (seen and seen[-1][0] == "listen_text"):
                 seen.append(q.get(timeout=10))
             assert seen[0][:2] == ("listen_model", "ready") and seen[-1][1:4] == (5, "привіт", "uk"), seen
-            assert lt.model is None and len(loads) == 2
+            assert lt.model is None and len(loads) == n
+            lt.engine_changed()                         # ничего не поменялось — молчим
+            S.update(stt_services={"groq": True, "google": True})
+            lt.engine_changed()
+            assert [m[:2] for m in q.queue] == [("listen_model", "upgraded")] and "Groq, Google" in q.get()[2]
         assert "gsk_" not in log.getvalue(), "ключ попал в журнал"
         assert "отправка + распознавание" in log.getvalue()
     finally:
@@ -2650,7 +2990,7 @@ def test_ui_pair_recording():
 def test_ui_settings():
     if not UI:
         return "пропущен (нужен --ui)"
-    from app.speech import stt_groq
+    from app.speech.services import router, usage
     from app.ui.ui_settings import SettingsWindow, TABS
     from app.ui.ui_welcome import WelcomeWindow
     from app.config import DEFAULTS
@@ -2661,7 +3001,7 @@ def test_ui_settings():
     def flat(items):
         for i in items:
             yield i
-            yield from flat(i["items"]) if i["t"] in ("fold", "more") else ()
+            yield from flat(i.get("items", ())) if i["t"] in ("fold", "more", "card") else ()
     try:
         win = fake_page(SettingsWindow)(app)
         app.settings_win = win
@@ -2693,7 +3033,7 @@ def test_ui_settings():
         assert len(shown) > 300 and not left, (len(shown), left[:10])
         # каждую настройку можно поменять в окне (кроме служебных)
         hidden = {"pos_x", "pos_y", "width", "height", "welcome_seen", "hide_hint_seen", "backend", "provider",
-                  "listen_stt_engine", "listen_whisper_model", "history_max", "mic_threshold_mult", "api_model",
+                  "stt_services", "listen_whisper_model", "history_max", "mic_threshold_mult", "api_model",
                   "provider_model", "provider_listen_model", "provider_vision", "provider_base_url", "provider_saved",
                   "font_size", "math_fontset"}      # последние два — для окон Tk
         lost = {k for k in DEFAULTS if k not in seen} - hidden
@@ -2710,19 +3050,76 @@ def test_ui_settings():
         win.set_value("prompt_system", default_system_prompt())
         assert S.prompt_system == ""
         S.reset("answer_length", "alpha", "mic_threshold_mult", "wake_words")
-        # распознавание: Groq включается и проверяется
-        S.update(listen_stt_engine="groq", mic_stt_engine="groq")
-        pump(app, 0.3)
-        assert app.listen_tr.engine_changes == 1 and app.transcriber.engine_changes == 1
-        S.reset("listen_stt_engine", "mic_stt_engine")
-        win.open_tab("speech")
-        real_check, stt_groq.check = stt_groq.check, lambda: (0.64, "")
-        try:
-            win.act("groq_check")
+        # распознавание: облачные сервисы — ключ, разрешение, проверка, остаток лимита
+        def card(sid):
+            win.open_tab("speech")
+            return [i for i in win.last("page")["items"] if i.get("id") == "svc_" + sid][0]
+        with FakeCloud("google") as fake:
+            from app import i18n
+            S.update(stt_services={})
+            for name in fake.KEYS:
+                fake.pv.save_key(name, "")
+            pump(app, 0.3)
+            app.listen_tr.engine_changes = 0
+            assert "Google" in card("google")["items"][0]["text"] or "люди" in card("google")["items"][0]["text"]
+            assert [b[0] for b in card("cloudflare")["btns"]] == ["svc_key"]
+            win.act("svc_key", "cloudflare")
+            assert [i["key"] for i in card("cloudflare")["items"] if i["t"] == "text"] == ["_key:cloudflare", "_key:cloudflare_account"]
+            win.set_value("_key:cloudflare", " cf_test ")
+            assert len([i for i in card("cloudflare")["items"] if i["t"] == "text"]) == 2       # ждём второе поле
+            win.set_value("_key:cloudflare_account", "ab" * 16)
+            c = card("cloudflare")
+            assert [i["value"] for i in c["items"] if i["t"] == "toggle"] == [False] and not c["on"], "ключ — ещё не разрешение"
+            assert "ab" * 16 not in json.dumps(win.last("page")) and "cf_test" not in json.dumps(win.last("page"))
+            win.set_value("_svc", ["cloudflare", True])
+            pump(app, 0.3)
+            assert S.stt_services == {"cloudflare": True} and card("cloudflare")["on"] and app.listen_tr.engine_changes
+            assert "Осталось 214 из 214 мин на сутки" in card("cloudflare")["note"], card("cloudflare")["note"]
+            win.act("svc_check", "cloudflare")
             pump(app, 0.5)
-            assert "0,6 с" in win.msg["groq"][0], win.msg
-        finally:
-            stt_groq.check = real_check
+            assert "Cloudflare ответил за" in win.msg["svc_cloudflare"][0] and fake.asked() == ["cloudflare"]
+            fake.replies["cloudflare"] = [(401, {"errors": [{"code": 10000, "message": "bad cf_test"}]})]
+            win.act("svc_check", "cloudflare")
+            pump(app, 0.5)
+            assert "не подходит" in win.msg["svc_cloudflare"][0] and "cf_test" not in win.msg["svc_cloudflare"][0]
+            assert "сервис выключен" in card("cloudflare")["note"]
+            fake.pv.save_key("groq", "gsk_test")
+            usage.refused(router.service("groq"), ("f7",), router.Refusal("limit", until=fake.now + 60))
+            assert "Лимит закончился, обновится" in card("groq")["note"]
+            i18n.load("en")
+            left = russian_left(t for sid in ("google", "groq", "cloudflare", "deepgram") for i in [card(sid)]
+                                for t in [i["note"]] + [x.get(k) for x in i["items"] for k in ("text", "label", "hint")] if t)
+            i18n.load("ru")
+            assert not left, left
+            # «Сравнить»: вопрос F7 или кусок записанной пары
+            from app.db import memory
+            lec = memory.start_lecture(memory.add_subject("Физика"))
+            path = os.path.join(memory.audio_dir(lec), "a.wav")
+            from app.speech.audio import save_wav
+            save_wav(path, TONE)
+            memory.add_chunk(lec, 60000, path, 1000)
+            memory.finish_lecture(lec)
+            S.update(stt_services={"cloudflare": True, "groq": True})
+            win.open_tab("speech")
+            win.set_value("_cmp_src", str(lec))
+            part = [i for i in flat(win.last("page")["items"]) if i.get("key") == "_cmp_part"][0]
+            assert part["opts"] == [[path, "1:00"]] and part["value"] == path
+            got, real = [], getattr(type(app.listen_tr), "compare", None)
+            type(app.listen_tr).compare = lambda self, audio, names, report: (got.append((names[0], len(audio))), report(names[0], "текст", 1.0, None, 1.0))
+            win.cmp_on = {"cloudflare", "groq"}
+            win.act("compare")
+            pump(app, 0.5)
+            assert got == [("cloudflare", 16000), ("groq", 16000)], got
+            assert [i["quote"] for i in flat(win.last("page")["items"]) if i.get("quote")] == ["текст", "текст"]
+            if real is None:
+                del type(app.listen_tr).compare
+            else:
+                type(app.listen_tr).compare = real
+            memory.delete_lecture(lec)
+        S.update(mic_stt_engine="groq")
+        pump(app, 0.3)
+        assert app.transcriber.engine_changes == 1
+        S.reset("mic_stt_engine")
         app._handle(("stt_notice", "Groq недоступен"))
         assert app.web.last("sys")["text"] == "Groq недоступен"
         # модели ИИ: выбор сервиса
