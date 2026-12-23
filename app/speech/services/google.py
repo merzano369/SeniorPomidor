@@ -9,6 +9,7 @@ import json
 import re
 
 from ...config import S
+from .live_google import GoogleLive
 from .base import BAD, KEY, LIMIT, MONEY, RATE, Refusal, Service, to_wav, words_to_segments
 from . import usage
 from .usage import MINUTE, PACIFIC, Limit
@@ -40,6 +41,8 @@ class Google(Service):
     url = "https://aistudio.google.com/apikey"
     warning = ("На бесплатном плане Google может использовать звук для улучшения своих продуктов, его могут "
                "просматривать люди")
+
+    live, live_own_limit = GoogleLive, True     # у моделі наживо свої 50 000 токенів на хвилину
 
     def __init__(self):
         self.terms_or_times = False     # сервис отказался давать время слов вместе с терминами — до перезапуска не просим
@@ -99,4 +102,5 @@ class Google(Service):
         return words_to_segments(words, text) or [(0, len(audio) / RATE, text)], language or lang
 
 
+GoogleLive.LOCALES = LOCALES
 service = Google()

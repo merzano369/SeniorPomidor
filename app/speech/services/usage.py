@@ -15,7 +15,7 @@ from typing import NamedTuple
 from ...config import WORKDIR
 
 PATH = os.path.join(WORKDIR, "stt_usage.json")
-UTC, PACIFIC = "utc", "pacific"     # «окно» лимита — календарные сутки; число — последние N секунд
+UTC, PACIFIC, MONTH = "utc", "pacific", "month"     # «окно» лимита — календарные сутки или месяц; число — последние N секунд
 MINUTE, HOUR, DAY = 60, 3600, 86400
 KEEP = 25 * HOUR                    # самые длинные сутки (перевод часов); старше не нужно
 LECTURE_SHARE = 0.95                # пара уходит к следующему сервису, не дожидаясь отказа
@@ -29,6 +29,7 @@ class Limit(NamedTuple):
     amount: float
     window: object          # секунды, UTC или PACIFIC
     reserve: float = 0      # сколько пара оставляет для F7
+    ends: float = 0         # для MONTH: когда лимит обновится (сказал сам сервис)
 
 
 clock = time.time
@@ -112,14 +113,32 @@ def day_bounds(zone, now):
     return _pacific_midnight(day), _pacific_midnight(day + one)
 
 
+def month_bounds(ends, now):
+    """→ (начало текущего месяца лимита, начало следующего): обновляется в одно и то же число, ends — одно из обновлений."""
+    d = datetime.datetime.fromtimestamp(ends, datetime.timezone.utc)
+
+    def at(n):
+        year, month = divmod(d.year * 12 + d.month - 1 + n, 12)
+        last = (datetime.date(year + month // 11, (month + 1) % 12 + 1, 1) - datetime.timedelta(days=1)).day
+        return d.replace(year=year, month=month + 1, day=min(d.day, last)).timestamp()
+    n = 0
+    while at(n) <= now:
+        n += 1
+    while at(n - 1) > now:
+        n -= 1
+    return at(n - 1), at(n)
+
+
 # ---------------------------------------------------------------- счёт
 
-def record(service, seconds):
-    """Запрос сейчас уйдёт. Короткий звук считается так, как его считает сервис (min_seconds)."""
+def record(service, seconds, live=False):
+    """Запрос сейчас уйдёт. Короткий звук считается так, как его считает сервис (min_seconds). live — звук наживо:
+    если у него свой лимит, в счёт обычного он не идёт."""
     with _lock:
         e, now = _of(service), clock()
         seconds = max(float(seconds), service.min_seconds)
-        e["log"] = [x for x in e["log"] if now - KEEP < x[0] <= now + MINUTE] + [[now, seconds]]
+        if not (live and service.live_own_limit):
+            e["log"] = [x for x in e["log"] if now - service.keep < x[0] <= now + MINUTE] + [[now, seconds]]
         e["total"] += seconds
         _save()
 
@@ -133,9 +152,15 @@ def learn(service, **facts):
             _save()
 
 
+def known(service):
+    with _lock:
+        return dict(_of(service)["known"])
+
+
 def _used(limit, log, now):
     """→ (сколько потрачено, [(время, цена)], когда обновится целиком или None)."""
-    start, end = (now - limit.window, None) if not isinstance(limit.window, str) else day_bounds(limit.window, now)
+    start, end = ((now - limit.window, None) if not isinstance(limit.window, str) else
+                  month_bounds(limit.ends, now) if limit.window == MONTH else day_bounds(limit.window, now))
     items = [(t, 1 if limit.what == "requests" else s) for t, s in log if start < t <= now + MINUTE]
     return sum(c for _, c in items), items, end
 

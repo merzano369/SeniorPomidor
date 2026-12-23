@@ -10,8 +10,9 @@ LOCAL = "local"     # распознаёт сам компьютер (stt.py)
 
 # Кого спрашивать и в каком порядке. Cloudflare перед Groq: модель та же, лимит на сутки больше, а Groq остаётся для F7
 ORDER = {
+    "live": ("google", "elevenlabs", "deepgram"),       # F7, пока человек говорит (app/speech/live.py); не вышло — строка "f7"
     "lecture": ("google", "cloudflare", "groq", "deepgram"),    # дальше — компьютер, но порциями: это делает расшифровка пары
-    "f7": ("groq", "google", "deepgram", LOCAL),
+    "f7": ("groq", "google", LOCAL),
 }
 
 

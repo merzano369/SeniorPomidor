@@ -6,6 +6,7 @@ mip_opt_out — звук не остаётся у Deepgram для обучени
 import urllib.parse
 
 from ...config import S
+from .live_deepgram import DeepgramLive
 from .base import RATE, Service, cut_prompt, to_wav
 
 URL = "https://api.deepgram.com/v1/listen"
@@ -19,6 +20,7 @@ class Deepgram(Service):
     about = "Nova-3, разовый кредит $200 вместо лимита"
     keys = (("deepgram", "Ключ Deepgram"),)
     url = "https://console.deepgram.com"
+    live = DeepgramLive
 
     def model(self):
         return "nova-3"

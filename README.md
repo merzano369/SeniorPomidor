@@ -160,7 +160,7 @@ invisibility”) to see your screen the way others see it.
 1. When a question comes up in a lecture, video or call, press **F7**. The recording also includes the **2 seconds before you
    pressed it**: the program always keeps about the last 2 minutes of sound in memory (and sends it nowhere).
 2. When the question ends, press **F7** again. Recording goes on for **1 more second** and stops.
-3. The whole piece is recognized by an accurate model and sent to Claude together with a screenshot. The answer is one or two
+3. The whole piece is recognized by an accurate model (or, with cloud services, while the person is still speaking) and sent to Claude together with a screenshot. The answer is one or two
    simple sentences and, if needed, 2–3 short points with details.
 
 - While recording, the window switches to the “Listen” tab by itself: it shows the time and a live sound wave, so you can see
@@ -231,7 +231,8 @@ Without an NVIDIA graphics card, cloud services recognize F7 questions faster. O
 | Service | Model | Without paying | Key |
 |---|---|---|---|
 | Groq | Whisper large-v3 | 100 requests and 2 hours of sound a day | console.groq.com/keys |
-| Google | Gemini Transcribe 1 | 300 requests a day | aistudio.google.com |
+| Google | Gemini Transcribe 1, Transcribe Live 1 | 300 requests a day, live separately | aistudio.google.com |
+| ElevenLabs | Scribe v3 Live | 2.5 hours a month | elevenlabs.io |
 | Deepgram | Nova-3 | one-time $200 credit | console.deepgram.com |
 | Cloudflare | Whisper large-v3-turbo | about 3.5 hours of sound a day | dash.cloudflare.com (token and Account ID) |
 
@@ -241,8 +242,9 @@ Without an NVIDIA graphics card, cloud services recognize F7 questions faster. O
    “Model comparison and graphics card”) puts the services next to local models on your last F7 question or on a piece of a recorded
    class.
 
-F7 asks Groq, then Google, then Deepgram. If a service does not respond or its limit runs out, the next one gets the same piece, and
-your computer comes last. Cloudflare is a spare for class transcription, which is not ready yet; for now it works only in “Compare
+With Google, ElevenLabs or Deepgram on, an F7 question is recognized while the person is still speaking: the recording strip shows the
+words, and the text is ready almost right after the second press. The order is Google, ElevenLabs, Deepgram. If that fails, the recorded
+piece goes to Groq, then Google, and your computer comes last. There are no connections until you press F7. Cloudflare is a spare for class transcription, which is not ready yet; for now it works only in “Compare
 models”. For “Claude, …” commands Groq is turned on separately: then every phrase from the microphone goes to the cloud, and the
 request limit runs out faster.
 
@@ -281,12 +283,12 @@ switching headphones, laptop sleep and a program crash. Transcribing it and maki
 ## Privacy
 
 Your voice and computer sound are recognized locally and go nowhere, unless you turn on cloud recognition yourself: then
-recordings are sent only to the services you turned on (the recorded question for F7, every phrase from the microphone for commands —
-to Groq), with the language and terms from your materials. Claude, or the
-provider you chose, gets only the recognized text of the question, the screenshot and your materials, and only when you address
-“Claude”, type a question or press F7. The log (`workspace\overlay.log`, only on your computer) contains service messages, the
-text of “Claude, …” commands and recognized F7 questions, without the answers and without other speech from the microphone. Keys
-and tokens are never shown.
+recordings are sent only to the services you turned on (for F7, the question from 2 seconds before the first press to 1 second
+after the second one; for commands, every phrase from the microphone, to Groq), with the language and terms from your materials.
+Claude, or the provider you chose, gets only the recognized text of the question, the screenshot and your materials, and only when
+you address “Claude”, type a question or press F7. The log (`workspace\overlay.log`, only on your computer) contains service
+messages and the text of “Claude, …” commands. For F7 questions it has only the service and the time: no question text, no answers,
+no other speech from the microphone. Keys and tokens are never shown.
 
 ## For developers
 

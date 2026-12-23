@@ -23,7 +23,8 @@ from ..system.hotkeys import HotkeyManager, display as key_display, ACTIONS as H
 from ..materials import Materials, extract_material, material_terms
 from ..ai.prompts import system_prompt, listen_prompt, analyze_prompt, HINT_FOLLOWUP, MATERIALS_INTRO, FILE_IMAGE_RULE
 from ..system.screen import grab_screen, encode_image
-from ..speech import stt
+from ..speech import live, stt
+from ..speech.services import router
 from ..ai import providers
 from .. import commands
 from .. import history
@@ -63,6 +64,8 @@ def theme_vars(theme):
                 "fill-low": f"rgba({ink},.1)" if dark else f"rgba({ink},.055)",
                 "line": f"rgba({ink},.12)", "scrim": "rgba(15,17,20,.4)" if dark else "rgba(24,27,34,.25)"})
     return out
+
+PREVIEW = 160       # сколько последних знаков услышанного показать в полоске записи
 
 
 def data_url(img, side, quality=82):
@@ -524,11 +527,13 @@ class App:
         if self.rec:
             el = int(time.time() - self.rec["press"])
             lvl = self._listen_level()
-            self.web.send("rec", {"on": True, "time": f"{el // 60}:{el % 60:02d}", "level": lvl}, key="rec")
+            say = self.rec["live"].preview if self.rec["live"] else ""
+            self.web.send("rec", {"on": True, "time": f"{el // 60}:{el % 60:02d}", "level": lvl, "say": say[-PREVIEW:]}, key="rec")
             self._rec_shown = True
         elif "tail" in stages:
             lvl = self._listen_level()
-            self.web.send("rec", {"on": True, "tail": True, "time": "", "level": lvl}, key="rec")
+            say = next((j["live"].preview for j in self.listen_jobs.values() if j["stage"] == "tail" and j["live"]), "")
+            self.web.send("rec", {"on": True, "tail": True, "time": "", "level": lvl, "say": say[-PREVIEW:]}, key="rec")
             self._rec_shown = True
         elif self._rec_shown:
             self._rec_shown = False
@@ -657,6 +662,8 @@ class App:
             self.listen_cancel()
         elif kind == "listen_text":
             self.on_listen_text(*msg[1:])
+        elif kind == "live_end":
+            self.on_live_end(msg[1])
         elif kind == "listen_model":
             self.on_listen_model(msg[1], msg[2])
         elif kind == "stt_notice":     # облачный сервис выключился или распознаёт компьютер
@@ -980,6 +987,8 @@ class App:
         self.listen_seq += 1
         self.rec = {"id": self.listen_seq, "t0": now - S.listen_pre_seconds, "press": now, "moment": self.pair.moment()}
         self.listen_pause.set()
+        self._live_start(self.rec)
+        self.rec["tried"] = bool(self.rec["live"])
         if self.cli:
             self._ensure_listen_session()  # Claude прогревается, пока идёт запись
         self.show()
@@ -991,8 +1000,11 @@ class App:
         job, self.rec = self.rec, None
         if not job:
             return
-        job["t1"] = time.time() + S.listen_post_seconds
+        job["press2"] = time.time()
+        job["t1"] = job["press2"] + S.listen_post_seconds
         job["stage"] = "tail"
+        if job["live"]:
+            job["live"].finish(job["t1"])
         self.listen_jobs[job["id"]] = job
         self.root.after(int(S.listen_post_seconds * 1000) + 60, lambda: self._listen_cut(job["id"]))
         self._refresh_status()
@@ -1152,6 +1164,7 @@ class App:
     def listen_cancel(self):
         if not self.rec:
             return
+        self._live_drop(self.rec, "отменили")
         self.rec = None
         self._listen_update_pause()
         self.toast("Запись вопроса отменена", "close")
@@ -1166,6 +1179,7 @@ class App:
         audio, rate, dev = src.segment(job["t0"], job["t1"]) if src else (None, 0, "")
         if audio is None or len(audio) < rate * 0.3:
             self.listen_jobs.pop(job_id, None)
+            self._live_drop(job, "звука не было")
             self._listen_update_pause()
             self._write([(("Микрофон за эти секунды ничего не записал. Проверь его в настройках → «Распознавание речи».\n"
                            if S.listen_source == "mic" else
@@ -1178,8 +1192,54 @@ class App:
         prepared = prepare_audio(audio, rate)
         self.last_f7_audio = prepared
         threading.Thread(target=self._save_last_f7, args=(prepared,), daemon=True).start()
-        self.listen_tr.q.put((job_id, prepared))
+        job["audio"] = prepared
+        q = job["live"]
+        if q and q.device != dev:           # самым громким оказалось другое устройство: наживо слушали не то
+            self._live_drop(job, "вопрос звучал на другом устройстве")
+        if job["live"]:
+            wait = max(job["press2"] + live.WAIT_TEXT, job["t1"] + live.WAIT_AFTER_END) - time.time()
+            self.root.after(max(0, int(wait * 1000)), lambda: self._listen_plain(job_id))
+            if q.over:
+                self.on_live_end(job_id)
+        else:
+            self._listen_plain(job_id)
         self._refresh_status()
+
+    # --- распознавание, пока человек ещё говорит (app/speech/live.py); записанный кусок — запасной путь
+    def _live_start(self, job):
+        src = self.listener if S.listen_source == "mic" else self.sysaudio
+        job["live"] = live.ask(src, job["t0"], self.listen_tr.hotwords, lambda: self.ui_q.put(("live_end", job["id"]))) if src else None
+
+    @staticmethod
+    def _live_drop(job, why):
+        q, job["live"] = job["live"], None
+        if q:
+            if not q.over:
+                print("[F7] распознавание наживо остановлено:", why)
+            q.cancel()
+
+    def on_live_end(self, job_id):
+        job = self.listen_jobs.get(job_id)
+        if not job or not job["live"] or job["stage"] == "tail":    # tail: какое устройство громче, станет ясно в _listen_cut
+            return
+        q = job["live"]
+        if q.text:
+            self.on_listen_text(job_id, q.text, q.lang, time.time() - job["t1"], service=q.service)
+            return
+        job["live"] = None
+        if job.get("plain") is True:
+            return                          # записанный кусок уже распознаётся
+        if job.get("plain"):                # он уже распознан, но пусто или с ошибкой — ждали только этого
+            self.on_listen_text(job_id, *job["plain"])
+        else:
+            self._listen_plain(job_id)
+
+    def _listen_plain(self, job_id):
+        """Распознать записанный кусок обычным способом. Кто ответит первым, тот и прав."""
+        job = self.listen_jobs.get(job_id)
+        if job and not job.get("plain"):
+            job["plain"] = True
+            self.listen_tr.q.put((job_id, job["audio"]))
 
     @staticmethod
     def _save_last_f7(audio):
@@ -1188,17 +1248,29 @@ class App:
         except Exception as e:
             print("[F7] не удалось сохранить запись для сравнения моделей:", e)
 
-    def on_listen_text(self, job_id, text, lang, secs, err=None):
-        job = self.listen_jobs.pop(job_id, None)
-        self._listen_update_pause()
-        if job is None:
+    def on_listen_text(self, job_id, text, lang, secs, err=None, service=None):
+        job = self.listen_jobs.get(job_id)
+        if job is None:                     # второй ответ на тот же вопрос
             return
+        if not service and job["live"] and (err or not (text or "").strip()):
+            job["plain"] = (text, lang, secs, err)      # наживо ещё может получиться
+            return
+        self.listen_jobs.pop(job_id)
+        self._live_drop(job, "записанный кусок распознан раньше")
+        self._listen_update_pause()
         if err:
             self._write([(phrase("Звук компьютера: {err}", err=err), ("err",))])
             self._idle()
             return
         text = (text or "").strip()
-        print(f"[F7] {job['dur']:.1f} с звука («{job['dev']}»), язык {lang or '?'}, распознано за {secs:.1f} с: {text}")
+        waited = time.time() - job["press2"]
+        if service:
+            router.live_answered(service, waited)
+            spare = "запасной путь запускали, но наживо вышло быстрее" if job.get("plain") else "запасной путь не понадобился"
+        else:
+            spare = "сработал запасной путь" if job["tried"] else "наживо не пробовали"
+        print(f"[F7] {job['dur']:.1f} с звука («{job['dev']}»), язык {lang or '?'}, {service.id + ' наживо' if service else 'записанный кусок'}: текст через "
+              f"{waited:.2f} с после нажатия, {spare}, {len(text)} знаков")
         if not text or is_junk(text):
             self._write([("В записи не нашлось речи.\n", ("meta",))])
             self._idle()
@@ -1834,6 +1906,9 @@ class App:
         try:
             print("[выход] закрываю оверлей")
             self.pair.stop("leave")
+            for job in [self.rec, *self.listen_jobs.values()]:
+                if job:
+                    self._live_drop(job, "выход")
             if self.listen_session:
                 self.listen_session.stop()
             if self.tray:

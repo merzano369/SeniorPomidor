@@ -334,6 +334,13 @@ class Listener(threading.Thread):
             return None, 0, ""
         return np.concatenate(parts).astype(np.float32), self.SR, self.device_name
 
+    def loudest(self, t0, t1):
+        """Для распознавания F7 наживо — как у SystemAudio; микрофон один."""
+        return (self.device_name, self.SR) if self.device_name else None
+
+    def since(self, name, rate, after):
+        return [(t, b) for t, b in list(self.ring) if t > after]
+
 
 # ---------------------------------------------------------------- звук компьютера (F7)
 
@@ -513,6 +520,24 @@ class SystemAudio:
                     n += len(a)
                 out.append((clean_loopback_name(d["name"]), (acc / n) ** 0.5 if n else 0.0))
         return out
+
+    def loudest(self, t0, t1, level=1e-3):
+        """Самое громкое устройство за отрезок → (имя, частота); все тише level — None."""
+        best, name = level, None
+        with self.lock:
+            for d in self.devices:
+                loud = max((float(np.sqrt(np.mean(a * a))) for t, a in d["chunks"] if t0 < t <= t1 and len(a)), default=0.0)
+                if loud > best:
+                    best, name = loud, (d["name"], d["rate"])
+        return name
+
+    def since(self, name, rate, after):
+        """Куски устройства, пришедшие после момента after: [(время конца, звук)]."""
+        with self.lock:
+            for d in self.devices:
+                if (d["name"], d["rate"]) == (name, rate):
+                    return [(t, a) for t, a in d["chunks"] if t > after]
+        return []
 
     def segment(self, t0, t1):
         """Звук за отрезок [t0, t1] с самого громкого устройства → (массив, частота, имя) или (None, 0, "")."""

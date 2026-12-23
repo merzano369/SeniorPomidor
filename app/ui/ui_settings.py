@@ -438,13 +438,17 @@ class SettingsWindow(PageWindow):
     def _service_items(self):
         if S.listen_stt_engine != "cloud":
             return []
-        on = router.connected("f7")
+        on, now = router.connected("f7"), router.connected("live")
         able = on or [s for s in router.services() if s.id in ORDER["f7"]]
         hint = phrase("{key} распознаёт первый свободный: {names}. Закончился лимит — следующий, последним — компьютер." if on else
                       "Вопросы {key} пока распознаёт компьютер. Чтобы распознавало облако, добавь "
                       "ключ и включи «Отправлять сюда звук» хотя бы у одного: {names}.",
                       key=key_display(S.hotkey_listen), names=", ".join(s.title for s in able))
-        return [note(hint, cls="" if on else "warn")] + [self._service_card(s) for s in router.services()]
+        if now:     # два шага: пока говорят и, если не вышло, по записи
+            hint = join(" ", [phrase("Пока человек говорит, вопрос сразу распознаёт {names}.", names=" → ".join(s.title for s in now)),
+                              phrase("Не получилось — распознаётся запись: {names}.",
+                                     names=" → ".join([*(s.title for s in on), phrase("компьютер")]))])
+        return [note(hint, cls="" if on or now else "warn")] + [self._service_card(s) for s in router.services()]
 
     def _service_card(self, s):
         ready, box, opened = s.has_key(), "svc_" + s.id, "key_" + s.id in self.opened
@@ -458,9 +462,15 @@ class SettingsWindow(PageWindow):
                       for name, label in s.keys]
             items.append(btns(("open", "Где взять ключ", "quiet", s.url)))
         items += [self.said(box)] if box in self.msg else []
-        return {"t": "card", "id": box, "title": s.title, "on": ready and router.enabled(s), "note": join(" · ", [s.about, self._service_left(s)]),
+        return {"t": "card", "id": box, "title": s.title, "on": ready and router.enabled(s), "note": join(" · ", [x for x in (s.about, self._service_left(s), self._live_time(s)) if x]),
                 "btns": ([["svc_check", "Проверить", "", s.id]] if ready else []) +
                 [["svc_key", "Сменить ключ" if ready else "Добавить ключ", "", s.id]], "items": items}
+
+    @staticmethod
+    def _live_time(s):
+        """За сколько после второго нажатия F7 приходил текст (последние вопросы)."""
+        secs = router.live_time(s) if s.live and s.has_key() else None
+        return phrase("Текст готов в среднем за {n} с", n=stt.comma(round(secs, 1))) if secs is not None else ""
 
     @staticmethod
     def _service_left(s):
@@ -472,12 +482,18 @@ class SettingsWindow(PageWindow):
             return ("Ключ не подошёл, сервис выключен. Вставь другой ключ" if st["off"] == usage.KEY else
                     "Кредит закончился, сервис выключен. Пополни счёт и нажми «Проверить»")
         t, now = time.localtime(st["until"]), time.localtime()
-        when = phrase("в {time}" if t.tm_yday == now.tm_yday else "завтра в {time}", time=time.strftime("%H:%M", t))
+        if st["until"] - time.time() > 2 * usage.DAY:
+            when = time.strftime("%d.%m", t)
+        else:
+            when = phrase("в {time}" if t.tm_yday == now.tm_yday else "завтра в {time}", time=time.strftime("%H:%M", t))
         if st["blocked"]:
             return phrase("Лимит закончился, обновится {when}", when=when)
         lim = st["limit"]
         if lim is None:
             return phrase("Распознано через программу: {n} мин", n=stt.comma(st["minutes"]))
+        if lim.window == usage.MONTH:
+            return phrase("Осталось {left} из {total} мин на месяц, обновится {when}", left=int(st["left"] / 60), total=int(lim.amount / 60),
+                          when=when)
         k = 60 if lim.what == "seconds" else 1
         left = phrase({("requests", False): "Осталось {left} из {total} запросов на сутки",
                        ("seconds", False): "Осталось {left} из {total} мин на сутки",
@@ -521,13 +537,14 @@ class SettingsWindow(PageWindow):
     # --- сравнение моделей
     def _cmp_names(self):
         """→ [(имя для compare, подпись)]: подключённые сервисы и скачанные модели."""
-        return [(s.id, phrase("{name} (облако)", name=s.title)) for s in router.connected()] + \
+        return [(stt.LIVE + s.id, phrase("{name} (пока звучит)", name=s.title)) for s in router.connected("live")] + \
+               [(s.id, phrase("{name} (облако)", name=s.title)) for s in router.connected() if not s.live_only] + \
                [(n, n) for n in stt.MODEL_NAMES if stt.model_cached(n)]
 
     def _compare_items(self):
         names = self._cmp_names()
         if self.cmp_on is None:
-            self.cmp_on = {n for n, _ in names if n in self._in_use()} | {s.id for s in router.connected()}
+            self.cmp_on = {n for n, _ in names if n in self._in_use()} | {s.id for s in router.connected()} | {stt.LIVE + s.id for s in router.connected("live")}
         try:
             lectures = [r for r in memory.past_lectures() if r["duration_ms"]][:CMP_LECTURES]
         except memory.LectureError as e:
