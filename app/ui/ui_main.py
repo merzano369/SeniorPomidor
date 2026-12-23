@@ -229,6 +229,7 @@ class App:
         self.listen_tr = stt.ListenTranscriber(self.ui_q, self.models)
         self.listen_tr.hotwords = self._hotwords()
         self.listen_tr.start()
+        self.pair.start_stt()
         self.sysaudio = SystemAudio(self.ui_q)
         self.sysaudio.start()
         self.hk = HotkeyManager(lambda ev: self.ui_q.put((ev,)), esc_active=lambda: self.rec is not None)
@@ -1025,13 +1026,14 @@ class App:
 
     def listen_ui(self, action, value=None):
         """Кнопки вкладки «Слушать»: action и value присылает web/pair.js, показать состояние — self.web.send("pair", {…}).
-        Запись пары — ui_pair.py; здесь — прошлые пары и готовый конспект (note_…, данные — app/db/memory.py). Расшифровывать
-        и делать конспект пока некому: их кнопки честно об этом говорят."""
+        Запись пары и расшифровка — ui_pair.py; здесь — прошлые пары и готовый конспект (note_…, данные — app/db/memory.py).
+        Делать конспект пока некому: его кнопка честно об этом говорит."""
         if self.pair.act(action, value):
             return
         if action == "note":
             return self.note_open(int(value))
         if action == "back":
+            self.pair.text = None
             return self.note_close()
         fn = {"copy": self.note_copy, "save": self.note_save, "folder": self.pick_notes_folder,
               "reveal": self.note_reveal}.get(action)
@@ -1050,8 +1052,13 @@ class App:
             return
         if rows:
             self.web.send("pair", {"past": [
-                {"id": str(r["id"]), "title": ": ".join(x for x in (r["subject"], r["title"]) if x) or phrase("Без названия"),
-                 "date": r["started_at"][:10], "secs": r["duration_ms"] // 1000, "note": r["note"], "saved": r["saved"]} for r in rows]})
+                {"id": str(r["id"]), "title": self.pair_title(r), "date": r["started_at"][:10], "secs": r["duration_ms"] // 1000,
+                 "note": r["note"], "saved": r["saved"], "text": r["text_ms"] > 0,
+                 "wait": [r["text_ms"] // 60000, max(1, round(r["duration_ms"] / 60000))] if r["queue"] else None} for r in rows]})
+
+    @staticmethod
+    def pair_title(lecture):
+        return ": ".join(x for x in (lecture["subject"], lecture["title"]) if x) or phrase("Без названия")
 
     def note_open(self, lecture_id):
         try:
@@ -1809,6 +1816,8 @@ class App:
             self.sysaudio.start()
         if changed & {"listen_hint", "materials_hotwords"} and self.listen_tr:
             self.listen_tr.hotwords = self._hotwords()
+        if self.pair.stt:
+            self.pair.stt.settings_changed()
         if "theme" in changed:
             self.retheme()
         if self.settings_win is not None and not self.settings_win.closed:

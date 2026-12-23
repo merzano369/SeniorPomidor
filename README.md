@@ -242,8 +242,8 @@ Without an NVIDIA graphics card, cloud services recognize F7 questions faster. O
    class.
 
 F7 asks Groq, then Google, then Deepgram. If a service does not respond or its limit runs out, the next one gets the same piece, and
-your computer comes last. Cloudflare is a spare for class transcription, which is not ready yet; for now it works only in “Compare
-models”. For “Claude, …” commands Groq is turned on separately: then every phrase from the microphone goes to the cloud, and the
+your computer comes last. A recorded class is transcribed by the same enabled services, in a different order: Google, Cloudflare, Groq,
+Deepgram. For “Claude, …” commands Groq is turned on separately: then every phrase from the microphone goes to the cloud, and the
 request limit runs out faster.
 
 On the free plan Google may use the sound to improve its products, and people may review it.
@@ -271,8 +271,14 @@ the list of saved files; your chats and F7 hints are kept there too. There is se
 the database itself sends nothing anywhere.
 
 The “Class” section records the computer sound during a class (never the microphone): start, pause, finish. The sound is kept in
-`workspace\lectures`, about 180 MB per class; it is not sent anywhere and is never deleted automatically. The recording survives
-switching headphones, laptop sleep and a program crash. Transcribing it and making notes are still in development.
+`workspace\lectures`, about 180 MB per class. The recording survives switching headphones, laptop sleep and a program crash.
+
+The class turns into text by itself: paragraphs appear while it is still being recorded, and clicking a class in the list opens the
+finished transcript. The cloud services you enabled in the settings do the work: they get only the sound without pauses, the language
+and your terms. When the limits run out or the internet is gone for more than three minutes, your computer transcribes the class itself
+without getting in the way of F7 (or waits — you choose in the settings). Transcribed sound is deleted after 3 days (settings →
+“Speech recognition” → “Class recording”); sound that has not been transcribed is never deleted automatically. Making notes is still in
+development.
 
 - Diagram of the tables: [`senior-pomidor-er.mmd`](app/db/senior-pomidor-er.mmd) (GitHub shows it as a picture).
 - Tables: [`memory_schema.sql`](app/db/memory_schema.sql), functions: [`memory.py`](app/db/memory.py), search:
@@ -281,7 +287,7 @@ switching headphones, laptop sleep and a program crash. Transcribing it and maki
 ## Privacy
 
 Your voice and computer sound are recognized locally and go nowhere, unless you turn on cloud recognition yourself: then
-recordings are sent only to the services you turned on (the recorded question for F7, every phrase from the microphone for commands —
+recordings are sent only to the services you turned on (the recorded question for F7, the sound of a recorded class without pauses, every phrase from the microphone for commands —
 to Groq), with the language and terms from your materials. Claude, or the
 provider you chose, gets only the recognized text of the question, the screenshot and your materials, and only when you address
 “Claude”, type a question or press F7. The log (`workspace\overlay.log`, only on your computer) contains service messages, the

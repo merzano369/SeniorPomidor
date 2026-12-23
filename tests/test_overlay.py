@@ -9,6 +9,7 @@
 Рабочая папка — временная (SENIOR_POMIDOR_WORKDIR): настоящие настройки и материалы не трогаются.
 Микрофон, звук компьютера, перехват клавиш и Claude в тестах окон заменены заглушками."""
 
+import datetime
 import io
 import json
 import os
@@ -2086,6 +2087,26 @@ def test_recorder_devices():
 
 
 @test
+def test_recorder_live_silence():
+    """Викладач мовчить, але Zoom далі надсилає нулі: пристрій живий, заново його не відкриваємо - інакше зник би початок фрази."""
+    pauses = [(20 + 40 * k, 20 + 40 * k + 3 + k % 5) for k in range(44)]        # паузи від 3 до 7 секунд
+    quiet = lambda t: any(a <= t < b for a, b in pauses)
+    talk = lambda t: 0.0 * t if quiet(t[0]) else 0.2 * np.sin(2 * np.pi * 440 * t)
+    with fast_disk("rec_zeros"):
+        s = Studio(Speaker("Навушники", 16000, talk))
+        s.run(1800)
+        s.do("finish")
+        assert not s.audio.opened, s.audio.opened
+        near(heard_at(s.sound()), [(a, b) for a, b in zip([0] + [b for _, b in pauses], [a for a, _ in pauses] + [1800])])
+    # нулі йдуть довго: перемкнули навушники, а старий пристрій лишився живим - відкриваємо через 30 с, далі - раз на 30 с
+    with fast_disk("rec_zeros_long"):
+        s = Studio(Speaker("Навушники", 16000, lambda t: 0.0 * t if t[0] >= 40 else 0.2 * np.sin(2 * np.pi * 440 * t)))
+        s.run(105)
+        first, second = s.audio.opened
+        assert 1070 <= first < 1072 and 29.9 <= second - first < 32, s.audio.opened
+
+
+@test
 def test_recorder_pause_sleep():
     """Пауза й сон у час пари не входять; 2 хвилини тиші - попередження, 20 - пауза; Windows просимо не спати лише під час запису."""
     from app.db import memory
@@ -2223,6 +2244,479 @@ def test_recorder_crash():
         recorder.recover(lec)
         assert recorder.next_start(lec) == got * 16 + 16
         return f"втрачено {(at - got) / 1000:.1f} с"
+
+
+# ---------------------------------------------------------------- розшифровка пари (app/speech/lecture_stt.py)
+
+def loud_spans(audio, level=0.02):
+    """Підставний фільтр тишини: мова - там, де голосно (паузи до 0,5 с не рахуються)."""
+    out = []
+    for a, b in heard_at(audio, level):
+        if out and a * 16000 - out[-1][1] < 8000:
+            out[-1] = (out[-1][0], int(b * 16000))
+        else:
+            out.append((int(a * 16000), int(b * 16000)))
+    return out
+
+
+def said(audio):
+    """Що «чує» підставне розпізнавання: гучність уривка - номер слова. -> [(початок, кінець, «слово 7»)]"""
+    return [(a, b, f"слово {round(float(np.abs(audio[int(a * 16000):int(b * 16000)]).max()) * 100) - 10}") for a, b in heard_at(audio)]
+
+
+class Desk:
+    """Стіл працівника: пари у своїй базі, підставні хмара, модель F7 і годинник. step() викликаємо самі."""
+
+    def __init__(self):
+        from app.speech import lecture_stt
+        from types import SimpleNamespace as Obj
+        self.now, self.live, self.told, self.asked, self.local = 1_800_000_000.0, None, [], [], []
+        self.busy, self.cloud, self.word = threading.Event(), None, 0
+        self.tr = Obj(model=None, model_name="large-v3", lock=threading.Lock(), hotwords="ключ, нормалізація", loads=0,
+                      load_model=self.load_model, recognize_part=self.recognize)
+        self.mod = lecture_stt
+        self.new()
+
+    def new(self):
+        """Програму запустили заново."""
+        self.w = self.mod.LectureTranscriber(self.tr, self.busy, lambda: self.live, lambda: True, lambda *a: self.told.append(a),
+                                             now=lambda: self.now, sleep=self.sleep)
+
+    def sleep(self, secs):
+        self.now += secs
+        time.sleep(0.001)
+
+    def load_model(self):
+        self.tr.loads += 1
+        self.tr.model = object()
+
+    def recognize(self, sound, language):
+        assert self.tr.lock.locked() and not self.busy.is_set()
+        self.local.append((len(sound) / 16000, language))
+        return [t for _, _, t in said(sound)], language or "uk"
+
+    def transcribe(self, audio, purpose, language=None, terms=()):
+        from app.speech.services import router
+        assert purpose == "lecture" and [t.strip() for t in terms] == ["ключ", "нормалізація"]
+        out = self.cloud(audio) if self.cloud else router.Unavailable("none")
+        if isinstance(out, BaseException):
+            raise out
+        self.asked.append((len(audio) / 16000, language))
+        return router.Result(said(audio) if out is True else out, language or "uk", "google", "transcribe-1")
+
+    def lecture(self, chunks=1, secs=50, status="finished", spans=None):
+        """Нова пара: у кожному шматку - два слова, 2-12 с і 30-40 с. Номери слів ідуть підряд через усі пари."""
+        from app.db import memory
+        lec = memory.start_lecture()
+        for _ in range(chunks):
+            self.chunk(lec, secs, spans)
+        {"finished": memory.finish_lecture, "paused": memory.pause_lecture, "recording": lambda i: None}[status](lec)
+        return lec
+
+    def chunk(self, lec, secs=50, spans=None):
+        from app.db import memory
+        from app.speech.recorder import wav_header
+        a = np.zeros(int(secs * 16000), np.float32)
+        for b, e in ((2, 12), (30, 40)) if spans is None else spans:
+            self.word += 1
+            n = int(b * 16000), int(e * 16000)
+            a[n[0]:n[1]] = (0.1 + self.word / 100) * np.sign(np.sin(np.arange(n[1] - n[0]) * 0.3) + 1e-9)
+        start = memory.lecture(lec)["duration_ms"]
+        path = os.path.join(memory.audio_dir(lec), f"{start:09d}.wav")
+        with open(path, "wb") as f:
+            f.write(wav_header(len(a)) + (a * 32767).round().astype("<i2").tobytes())
+        return memory.add_chunk(lec, start, path, int(secs * 1000)), path
+
+    def run(self, steps=200):
+        """До порожньої черги (або доки працівник не почне чекати); -> скільки разів він чекав."""
+        for _ in range(steps):
+            wait = self.w.step()
+            if wait:
+                return wait
+        raise AssertionError("черга не закінчилася")
+
+    def texts(self, lec):
+        from app.db import memory
+        return [c["text"] for c in memory.transcript(lec)]
+
+
+@contextmanager
+def desk(name):
+    from app.db import memory
+    from app.speech import lecture_stt, stt
+    from app.speech.services import router
+    real = memory.LECTURES_DIR, router.transcribe, lecture_stt.speech, stt.model_cached, stt.whisper_device
+    with own_memory(name) as memory.LECTURES_DIR:
+        d = Desk()
+        router.transcribe, lecture_stt.speech = d.transcribe, loud_spans
+        stt.model_cached, stt.whisper_device = lambda n: d.cached, lambda: "cuda"
+        d.cached = True
+        try:
+            yield d
+        finally:
+            memory.LECTURES_DIR, router.transcribe, lecture_stt.speech, stt.model_cached, stt.whisper_device = real
+            S.reset("lecture_limit", "lecture_keep_audio", "listen_language")
+
+
+def words(*pairs):
+    return [f"слово {a} слово {b}" for a, b in pairs]
+
+
+@test
+def test_lecture_stt_groups():
+    """Три шматки в одному запиті: кожен текст - у своєму шматку, і на межі теж; пара, яка пишеться, - перша й чекає повної групи."""
+    from app.db import memory
+    from app.speech import lecture_stt
+    with desk("stt_groups") as d:
+        d.cloud = lambda a: True
+        old, now = d.lecture(4), d.lecture(2, status="recording")
+        d.live = now
+        assert d.run() == lecture_stt.IDLE                          # у живої пари лише два шматки - узялася старша
+        assert d.texts(old) == words((1, 2), (3, 4), (5, 6), (7, 8)) and d.texts(now) == [None, None]
+        # 3 шматки по 20 с мови, 0,2 с між уривками, 0,5 с між шматками; четвертий - окремо
+        assert [round(s, 1) for s, _ in d.asked] == [61.6, 20.2], d.asked
+        another = d.lecture(1)
+        d.chunk(now)
+        writing = memory.add_chunk(now, 150_000, os.path.join(memory.audio_dir(now), "live.wav"))      # цей ще пишеться
+        d.w.step()
+        assert d.texts(now)[:3] == words((9, 10), (11, 12), (15, 16)) and d.texts(another) == [None]
+        d.run()
+        assert d.texts(now)[3] is None and d.texts(another) == words((13, 14))              # того, що пишеться, не чіпаємо
+        rows = raw(memory.DB_PATH, "SELECT DISTINCT model FROM transcript")
+        assert [tuple(r) for r in rows] == [("google transcribe-1",)], rows
+        # пауза: бере скільки є (файлу одного з двох шматків немає)
+        d.live = None
+        memory.pause_lecture(now)
+        memory.set_chunk_duration(writing, 50_000)
+        d.chunk(now, spans=[(1, 3)])
+        assert d.run() == lecture_stt.IDLE and d.texts(now)[3:] == ["", f"слово {d.word}"]
+        # сервіс дав один сегмент на весь запит: перепитуємо по одному й надалі більше не склеюємо
+        d.asked.clear()
+        d.cloud = lambda a: [(0.0, len(a) / 16000, " ".join(t for _, _, t in said(a)))]
+        long = d.lecture(4)
+        d.run()
+        first = d.word - 7
+        assert d.texts(long) == words(*[(first + i, first + i + 1) for i in range(0, 8, 2)]) and len(d.asked) == 5, d.asked
+    # межа: сегмент через стик - шматку, де його середина; у тиші між шматками - ближчому
+    a = np.ones(16000 * 10, np.float32)
+    j = lecture_stt.Joined([("а", a, [(0, 160000)]), ("б", a, [(0, 32000), (64000, 160000)]), ("в", a, [(0, 160000)])])
+    assert [(round(b, 1), round(e, 1), k) for b, e, k in j.marks] == [(0, 10, "а"), (10.5, 18.7, "б"), (19.2, 29.2, "в")]
+    got = j.texts([(0, 3, "раз"), (9, 11, "на межі зліва"), (9.8, 11.4, "на межі справа"), (18, 18.8, "два"), (19, 19.3, "три"), (28, 30, "кінець")])
+    assert got == {"а": "раз на межі зліва", "б": "на межі справа два", "в": "три кінець"}, got
+    assert lecture_stt.clean(["Дякую.", " Це  ключ. "]) and lecture_stt.clean(["Продолжение следует..."]) == ""
+
+
+@test
+def test_lecture_stt_portions():
+    """Порції для комп'ютера: до 28 секунд мови, ріжуться лише на паузах, нічого не губиться."""
+    from app.speech.lecture_stt import portions
+    sr = 16000
+    spans = [(0, 10 * sr), (11 * sr, 21 * sr), (22 * sr, 30 * sr), (31 * sr, 71 * sr), (72 * sr, 73 * sr)]
+    got = portions(spans)
+    assert [s for p in got for s in p] == spans and [len(p) for p in got] == [2, 1, 1, 1], got
+
+
+@test
+def test_lecture_stt_files():
+    """Тиша, зниклий, порожній, обірваний і зіпсований файл, пара, видалена посеред роботи: черга не стоїть, звук на місці."""
+    from app.db import memory
+    from app.speech import lecture_stt, recorder
+    with desk("stt_files") as d:
+        d.cloud = lambda a: True
+        lec = d.lecture(1, spans=[])                                # тиша
+        gone, empty, torn, locked = (d.chunk(lec) for _ in range(4))
+        last = d.chunk(lec)
+        os.remove(gone[1])
+        open(empty[1], "wb").write(recorder.wav_header(0))
+        with open(torn[1], "r+b") as f:                             # заголовок не дописався
+            f.write(b"\0" * recorder.HEADER)
+        os.remove(locked[1])
+        os.makedirs(locked[1])                                      # є, але не читається
+        d.run()
+        assert d.texts(lec) == ["", "", "", *words((5, 6)), None, *words((9, 10))], d.texts(lec)
+        assert len(d.asked) == 1 and memory.past_lectures()[0]["queue"] == 1      # за тишу запитів немає
+        models = [r[0] for r in raw(memory.DB_PATH, "SELECT model FROM transcript ORDER BY chunk_id")]
+        assert models == ["none"] * 3 + ["google transcribe-1"] * 2, models
+        # після запуску - ще раз; файл став нормальним, і пара потрапила в пошук
+        assert not raw(memory.DB_PATH, "SELECT rowid FROM search")
+        os.rmdir(locked[1])
+        shutil.copy(last[1], locked[1])
+        d.new()
+        d.run()
+        assert d.texts(lec)[4] == words((9, 10))[0] and raw(memory.DB_PATH, "SELECT rowid FROM search")
+        # пару видалили, поки її розпізнавали, а номер шматка одразу дістався новій парі: чужий текст у неї не потрапив
+        lost = d.lecture(1)
+        def swap(audio):
+            memory.delete_lecture(lost)
+            time.sleep(1.1)                                         # тека пари названа за секундою початку
+            d.cloud = lambda a: True
+            d.fresh = d.lecture(1)
+            return True
+        d.cloud = swap
+        told = len(d.told)
+        assert d.w.step() == 0 and d.texts(d.fresh) == [None] and len(d.told) == told
+        assert d.fresh == lost
+        d.run()
+        assert d.texts(d.fresh) == words((d.word - 1, d.word))
+        # база не записала: розпізнане не губиться і не розпізнається вдруге
+        busy, real, asked = d.lecture(1), memory.save_transcripts, len(d.asked)
+        def broken(*a):
+            raise memory.LectureError("зайнята")
+        memory.save_transcripts = broken
+        try:
+            assert lecture_says(d.w.step) == "зайнята"
+        finally:
+            memory.save_transcripts = real
+        d.run()
+        assert d.texts(busy)[0] and len(d.asked) == asked + 1
+        # помилка програми на одному шматку не зупиняє решту
+        odd = d.lecture(1)
+        d.cloud = lambda a: ValueError("ключ gsk_secret")
+        for _ in range(3):
+            assert d.w.step() == 1.0
+        d.cloud = lambda a: True
+        after = d.lecture(1)
+        assert d.run() == lecture_stt.IDLE and d.texts(odd) == [None] and d.texts(after)[0]
+
+
+@test
+def test_lecture_stt_f7_first():
+    """F7 під час розпізнавання на комп'ютері: нова порція не починається, доки F7 працює, потім усе триває без втрат."""
+    with desk("stt_f7") as d:
+        lec = d.lecture(1, secs=75, spans=[(1, 21), (23, 43), (45, 65)])        # три порції
+        real, order, waited = d.tr.recognize_part, [], []
+
+        def recognize(sound, language):
+            order.append("порція")
+            if len(order) == 1:                                     # F7 натиснули посеред першої порції - вона дороблюється
+                d.busy.set()
+            return real(sound, language) if len(order) > 1 else ([t for _, _, t in said(sound)], "uk")
+        d.tr.recognize_part = recognize
+
+        def sleep(secs):
+            waited.append(secs)
+            assert not d.tr.lock.locked() and order == ["порція"]    # модель вільна для F7
+            if len(waited) == 20:
+                d.busy.clear()
+        d.w.sleep = sleep
+        d.run()
+        d.w.sleep = d.sleep
+        assert d.texts(lec) == ["слово 1 слово 2 слово 3"] and len(order) == 3 and len(waited) == 20, (d.texts(lec), order)
+        # F7 натиснули саме тоді, коли працівник чекав на модель: він її віддає
+        lec = d.lecture(1, spans=[(1, 5)])
+        d.tr.recognize_part = real
+        d.tr.lock.acquire()
+        t = threading.Thread(target=d.run)
+        t.start()
+        time.sleep(0.1)
+        d.busy.set()
+        d.tr.lock.release()
+        time.sleep(0.1)
+        assert d.texts(lec) == [None] and not d.tr.lock.locked()
+        d.busy.clear()
+        t.join(5)
+        assert d.texts(lec) == ["слово 4"]
+
+
+@test
+def test_lecture_stt_restart():
+    """Перезапуск посеред черги: усе дороблено, двічі нічого не розпізнано й не записано."""
+    from app.db import memory
+    with desk("stt_restart") as d:
+        d.cloud = lambda a: True
+        lec = d.lecture(7)
+        d.w.step()
+        half = raw(memory.DB_PATH, "SELECT chunk_id, text, created_at FROM transcript")
+        assert len(half) == 3 and memory.past_lectures()[0]["queue"] == 4 and memory.past_lectures()[0]["text_ms"] == 150_000
+        d.new()                                                     # вийшли між запитами
+        d.cloud = lambda a: SystemExit()                            # і ще раз - посеред запиту
+        try:
+            d.w.step()
+        except SystemExit:
+            pass
+        d.cloud = lambda a: True
+        d.new()
+        d.run()
+        assert d.texts(lec) == words(*[(i, i + 1) for i in range(1, 15, 2)]) and len(d.asked) == 3
+        assert raw(memory.DB_PATH, "SELECT chunk_id, text, created_at FROM transcript")[:3] == half
+        assert memory.past_lectures()[0]["queue"] == 0 and len(raw(memory.DB_PATH, "SELECT rowid FROM search")) == 7
+
+
+@test
+def test_lecture_stt_cloud_away():
+    """Хмара не може: інтернет - 3 хвилини чекаємо; ліміти - комп'ютер або чекати, одне повідомлення за пару; моделі немає - чекати."""
+    from app.speech.services.router import Unavailable
+    with desk("stt_away") as d:
+        # інтернет зник на 2 хвилини: модель не вантажиться, повідомлень немає
+        lec = d.lecture(2)
+        t0 = d.now
+        d.cloud = lambda a: Unavailable("offline", d.now + 30) if d.now < t0 + 120 else True
+        while None in d.texts(lec):
+            d.now += d.w.step()
+        assert not d.tr.loads and not d.told[:-1] and 120 <= d.now - t0 < 160 and len(d.asked) == 1
+        # ліміт на хвилину: теж перечекати мовчки; але якщо він не відпускає, на комп'ютер
+        lec, t0 = d.lecture(1), d.now
+        d.cloud = lambda a: Unavailable("limit", d.now + 60) if d.now < t0 + 60 else True
+        while None in d.texts(lec):
+            d.now += d.w.step()
+        assert not d.tr.loads and len(d.asked) == 2 and not [x for x in d.told if x[0] == "notice"]
+        # зник надовго: через 3 хвилини - на комп'ютері; з'явився - назад у хмару
+        lec, t0 = d.lecture(3), d.now
+        d.cloud = lambda a: Unavailable("offline", d.now + 30)
+        while None in d.texts(lec)[:1]:
+            d.now += d.w.step()
+        assert 180 <= d.now - t0 < 240 and d.tr.loads == 1 and [x[0] for x in d.told] == ["saved"] * 3
+        d.now += 60
+        d.cloud, asked = lambda a: True, len(d.asked)
+        d.run()
+        assert None not in d.texts(lec) and len(d.asked) == asked + 1
+        # ліміти: на комп'ютері по одному шматку, повідомлення одне; поновилися посеред пари - решта знову в хмарі
+        d.told.clear()
+        d.local.clear()
+        lec, back = d.lecture(5), d.now + 5000
+        d.cloud = lambda a: Unavailable("limit", back) if d.now < back else True
+        for _ in range(3):
+            assert d.w.step() == 0
+        assert [t is None for t in d.texts(lec)] == [False, False, True, True, True] and len(d.local) == 2
+        d.now = back
+        d.run()
+        assert None not in d.texts(lec) and len(d.local) == 2
+        assert [str(x[2]) for x in d.told if x[0] == "notice"] == ["Лимиты закончились, дальше распознаю на компьютере"]
+        # «Чекати»: на комп'ютері - нічого, у повідомленні час
+        S.update(lecture_limit="wait")
+        d.told.clear()
+        lec, back = d.lecture(2), d.now + 5000
+        for _ in range(5):
+            d.now += d.w.step()
+        said_, = [x[2] for x in d.told if x[0] == "notice"]
+        assert time.strftime("%H:%M", time.localtime(back)) in said_ and d.texts(lec) == [None, None] and len(d.local) == 2
+        # хмару вимкнули зовсім - чекати нічого, розпізнає комп'ютер
+        d.cloud = None
+        d.w.settings_changed()
+        d.run()
+        assert None not in d.texts(lec) and len(d.local) == 4
+        # моделі на диску немає: сама вона не завантажується
+        S.update(lecture_limit="local")
+        d.tr.model, d.cached, d.tr.loads, back = None, False, 0, d.now + 5000
+        d.told.clear()
+        d.new()
+        d.cloud = lambda a: Unavailable("limit", back) if d.now < back else True
+        lec = d.lecture(1)
+        for _ in range(3):
+            d.now += d.w.step()
+        assert d.texts(lec) == [None] and not d.tr.loads and "продолжу" in d.told[0][2]
+        # завантажили про запас - працює одразу; звук, якого хмара не приймає, теж дістається комп'ютеру
+        d.cached = True
+        d.run()
+        assert d.texts(lec)[0] and d.tr.loads == 1
+        d.now, bad = back + 1, d.lecture(1)
+        d.cloud = lambda a: Unavailable("bad")
+        d.run()
+        assert d.texts(bad)[0] and len(d.asked) == asked + 2
+        assert [x[0] for x in d.told].count("notice") == 1
+
+
+@test
+def test_lecture_stt_services():
+    """Справжній вибір сервісів: Google закінчився посеред пари - Cloudflare, Groq до резерву F7, Deepgram, комп'ютер; ліміт
+    поновився - знову Google. Усі шматки є, повторів немає."""
+    from app.db import memory
+    from app.speech.services import router, usage
+    from app.speech.services.base import Refusal
+    choose = router.transcribe
+    with desk("stt_services") as d, FakeCloud():
+        router.transcribe, d.now = choose, 1_781_524_800.0
+        usage.clock = lambda: d.now
+        asked, tomorrow = [], d.now + 8 * 3600
+        left = {"google": 2, "cloudflare": 1, "deepgram": 1}        # стільки запитів витримає, далі - відмова
+
+        def replace(s):
+            def transcribe(audio, language, terms):
+                usage.record(s, len(audio) / 16000)
+                if d.now < tomorrow and s.id in left:
+                    if not left[s.id]:
+                        raise Refusal("money") if s.id == "deepgram" else Refusal("limit", "", tomorrow)
+                    left[s.id] -= 1
+                asked.append(s.id)
+                return said(audio), language or "uk"
+            s.transcribe = transcribe
+        groq = router.service("groq")
+        usage.record(groq, 1580)                                    # за годину парі можна 1650: вміститься один запит
+        for s in router.services():
+            replace(s)
+        try:
+            lec = d.lecture(20)
+            for _ in range(12):
+                assert d.w.step() == 0
+                if len(d.local) == 2:
+                    break
+            assert asked == ["google", "google", "cloudflare", "groq", "deepgram"] and d.texts(lec).index(None) == 17, (asked, d.texts(lec))
+            assert router.transcribe(np.zeros(16000, np.float32), "f7").service == "groq"     # резерв Groq лишився для F7
+            d.now = tomorrow
+            d.run()
+            assert asked[6:] == ["google"] and len(d.local) == 2, asked
+        finally:
+            for s in router.services():
+                del s.transcribe
+        assert d.texts(lec) == words(*[(i, i + 1) for i in range(1, 41, 2)])
+        models = [r[0].split()[0] for r in raw(memory.DB_PATH, "SELECT model FROM transcript ORDER BY chunk_id")]
+        assert models == ["google"] * 6 + ["cloudflare"] * 3 + ["groq"] * 3 + ["deepgram"] * 3 + ["local"] * 2 + ["google"] * 3, models
+        assert [x[0] for x in d.told].count("notice") == 1
+
+
+@test
+def test_lecture_stt_language():
+    """Мова: вибрана - одразу; «Авто» - за першими трьома запитами, лише з дозволених, далі явно; у кожної пари своя."""
+    from app.speech.services import router
+    with desk("stt_lang") as d:
+        answers = iter(["uk", "de", "uk"])
+        heard = []
+
+        def transcribe(audio, purpose, language=None, terms=()):
+            heard.append(language)
+            return router.Result(said(audio), language or next(answers), "google", "x")
+        router.transcribe = transcribe
+        d.lecture(15)
+        d.run()
+        assert heard == [None] * 3 + ["uk"] * 2, heard
+        answers = iter(["en"] * 3)
+        d.lecture(12)
+        d.run()
+        assert heard[5:] == [None] * 3 + ["en"], heard
+        S.update(listen_language="ru")
+        d.lecture(1)
+        d.run()
+        assert heard[-1] == "ru"
+
+
+@test
+def test_lecture_audio_removal():
+    """Видалення звуку: чотири варіанти; нерозшифрований, незавершеної пари і чужий файл лишаються завжди."""
+    from app.db import memory
+    for keep, left in (("0", 0), ("3", 1), ("7", 2), ("always", 3)):
+        with desk("stt_keep_" + keep) as d:
+            S.update(lecture_keep_audio="always")
+            d.cloud = lambda a: True
+            lec, live = d.lecture(3), d.lecture(1, status="paused")
+            d.run()
+            for n, days in enumerate((1, 5, 10)):
+                at = (datetime.datetime.now() - datetime.timedelta(days=days)).isoformat(timespec="seconds")
+                raw(memory.DB_PATH, "UPDATE transcript SET created_at = ? WHERE chunk_id = (SELECT id FROM chunk WHERE lecture_id = ? "
+                                    "ORDER BY start_ms LIMIT 1 OFFSET ?)", at, lec, n)
+            raw(memory.DB_PATH, "UPDATE transcript SET created_at = '2020-01-01T00:00:00' WHERE chunk_id IN (SELECT id FROM chunk WHERE lecture_id = ?)", live)
+            _, path = d.chunk(lec)
+            outside = os.path.join(TMP, f"чужий_{keep}.wav")
+            open(outside, "wb").close()
+            foreign = d.lecture(1)
+            raw(memory.DB_PATH, "INSERT INTO transcript SELECT id, 'x', 'm', '2020-01-01T00:00:00' FROM chunk WHERE lecture_id = ?", foreign)
+            raw(memory.DB_PATH, "UPDATE chunk SET audio_path = ? WHERE lecture_id = ?", os.path.relpath(outside, memory.LECTURES_DIR), foreign)
+            S.update(lecture_keep_audio=keep)
+            d.w.clean_audio()
+            files = [r[0] for r in raw(memory.DB_PATH, "SELECT audio_path FROM chunk WHERE lecture_id = ? ORDER BY start_ms", lec)]
+            assert [f is not None for f in files] == [True] * left + [False] * (3 - left) + [True], (keep, files)
+            assert len([f for f in os.listdir(memory.audio_dir(lec))]) == left + 1 and os.path.isfile(path)
+            assert len(os.listdir(memory.audio_dir(live))) == 1 and os.path.isfile(outside)
+            assert None not in d.texts(lec)[:3]                      # текст лишається
 
 
 @test
@@ -2987,6 +3481,91 @@ def test_ui_pair_recording():
 
 
 @test
+def test_ui_pair_text():
+    """Розшифровка у вікні: абзаци живої пари й «до якої секунди», прогрес у минулих парах, екран тексту, запитання про модель."""
+    if not UI:
+        return "пропущен (нужен --ui)"
+    from app.db import memory
+    from app.speech import stt
+    with desk("ui_text") as d:
+        d.cloud = lambda a: True
+        half, ready = d.lecture(3), d.lecture(2)
+        for lec, n in ((half, 1), (ready, 2)):
+            for c in memory.pending_chunks(lec)[:n]:
+                memory.save_transcript(c["id"], f"текст {c['start_ms']}", "m")
+        app = make_app()
+        web, web.sent[:] = app.web, []
+        app.pair.stt.ready = lambda: False                          # справжній потік у тесті не працює, лише його повідомлення
+        w = app.pair.stt
+        try:
+            app._send_past()
+            past = {p["id"]: p for p in web.last("pair")["past"]}
+            assert past[str(half)]["wait"] == [0, 2] and past[str(half)]["text"] and past[str(ready)]["wait"] is None
+            # текст пари: абзаци з часом, копіювання, назад; розшифровка доходить - екран оновлюється
+            app.listen_ui("transcript", str(half))
+            shown = web.last("pair")
+            assert shown["stage"] == "text" and shown["lines"] == [{"t": 0, "text": "текст 0"}] and shown["secs"] == 150
+            memory.save_transcript(memory.pending_chunks(half)[0]["id"], "другий", "m")
+            w.tell("saved", half, None)
+            pump(app, 0.2)
+            assert [x["text"] for x in web.last("pair")["lines"]] == ["текст 0", "другий"]
+            app.listen_ui("copy")
+            assert web.last("pair") == {"copied": True}
+            assert app.root.clipboard_get() == "Без названия\n\n00:00  текст 0\n\n00:50  другий"
+            app.listen_ui("back")
+            assert app.pair.text is None and web.all("pair")[-2]["stage"] == "before"
+            # від готового конспекту - до розшифровки тієї самої пари
+            memory.save_note(ready, "sonnet", [{"section": "Терміни", "heading": "Ключ"}])
+            app.listen_ui("note", str(ready))
+            app.listen_ui("transcript")
+            assert web.last("pair")["stage"] == "text" and len(web.last("pair")["lines"]) == 2 and app.note is None
+            app.listen_ui("back")
+            # перша пара без моделі: запис іде, а запитання - один раз
+            d.cached, got = False, []
+            app.sysaudio.default_name = ""
+            app.listen_ui("start")
+            pump(app, 0.4)
+            assert app.pair.live and "скачать модель" in web.last("ask_model")["text"] and S.lecture_model_asked
+            real, stt.download_with_progress = stt.download_with_progress, lambda name, report: got.append(name)
+            try:
+                app.listen_ui("model")
+                pump(app, 0.3)
+            finally:
+                stt.download_with_progress = real
+            assert got == [stt.listen_model_name("cuda")] and "скачана" in web.last("toast")["text"], got
+            # живі абзаци: порожніх немає, done - до першого пропуску; щосекундний стан їх не обнуляє
+            lec = app.pair.rec.lecture_id
+            app.pair.rec.command("pause")
+            pump(app, 0.4)
+            start = memory.lecture(lec)["duration_ms"]
+            ids = [memory.add_chunk(lec, start + 50_000 * i, os.path.join(memory.audio_dir(lec), f"x{i}.wav"), 50_000) for i in range(4)]
+            for i, text in ((0, "перший"), (1, ""), (3, "четвертий")):
+                memory.save_transcript(ids[i], text, "m")
+            for c in memory.pending_chunks(lec):
+                if c["id"] not in ids:
+                    memory.save_transcript(c["id"], "", "m")
+            w.tell("saved", lec, None)
+            pump(app, 0.2)
+            live = web.last("pair")
+            assert [x["text"] for x in live["lines"]] == ["перший", "четвертий"] and live["done"] == (start + 100_000) // 1000, live
+            app.pair.show()
+            assert not {"lines", "done"} & set(web.last("pair"))
+            w.tell("notice", lec, "Лимиты закончились, дальше распознаю на компьютере")
+            pump(app, 0.1)
+            assert "Лимиты" in web.last("toast")["text"]
+            app.listen_ui("finish")
+            pump(app, 0.5)
+            app.listen_ui("start")
+            pump(app, 0.3)
+            assert len(web.all("ask_model")) == 1 and web.all("pair")[-1] is not None
+            assert next(p for p in reversed(web.all("pair")) if "lines" in p)["lines"] == []
+        finally:
+            app.pair.stop("leave")
+            app.root.destroy()
+            S.reset("lecture_model_asked")
+
+
+@test
 def test_ui_settings():
     if not UI:
         return "пропущен (нужен --ui)"
@@ -3035,7 +3614,8 @@ def test_ui_settings():
         hidden = {"pos_x", "pos_y", "width", "height", "welcome_seen", "hide_hint_seen", "backend", "provider",
                   "stt_services", "listen_whisper_model", "history_max", "mic_threshold_mult", "api_model",
                   "provider_model", "provider_listen_model", "provider_vision", "provider_base_url", "provider_saved",
-                  "font_size", "math_fontset"}      # последние два — для окон Tk
+                  "font_size", "math_fontset",      # последние два — для окон Tk
+                  "lecture_model_asked"}
         lost = {k for k in DEFAULTS if k not in seen} - hidden
         assert not lost, f"нет в окне настроек: {sorted(lost)}"
         # значения сохраняются и приводятся к нужному виду
@@ -3347,6 +3927,38 @@ def test_web_window():
             js("document.querySelector('#sect [data-sect=pair]').click()")
             res["past_back"] = wait(lambda: js("PAIR.stage") == "before" and n(".past[data-do=note]") == 1)
             memory.delete_lecture(lec)
+            # розшифровка наживо: читаєш старе - нові абзаци не збивають; дивишся на останній - видно й новий
+            lines = lambda k: [{"t": 60 * i, "text": f"абзац {i} " * 30} for i in range(k)]
+            app.web.send("pair", {**listen_demo.SCREENS["live"], "about": [], "lines": lines(20)})
+            wait(lambda: n("#pair .pline") == 20)
+            js("$('pair').scrollTop = 300")
+            app.web.send("pair", {"lines": lines(22), "done": 1320})
+            wait(lambda: n("#pair .pline") == 22)
+            res["text_kept"] = js("Math.round($('pair').scrollTop)")
+            js("$('pair').scrollTop = 1e6")
+            app.web.send("pair", {"lines": lines(24), "done": 1440})
+            wait(lambda: n("#pair .pline") == 24)
+            res["text_follow"] = js("Math.round($('pair').scrollHeight - $('pair').clientHeight - $('pair').scrollTop)")
+            # минула пара без конспекту: картка відкриває розшифровку, «Пара» - назад
+            old = memory.start_lecture()
+            chunk, _ = new_chunk(old, 0, "Первинний ключ")
+            memory.set_chunk_duration(chunk, 60_000)
+            memory.finish_lecture(old)
+            waiting = memory.start_lecture()
+            new_chunk(waiting, 0)
+            memory.set_chunk_duration(memory.pending_chunks(waiting)[0]["id"], 4_800_000)
+            memory.finish_lecture(waiting)
+            app.ui_q.put(("call", app.note_close))
+            res["text_wait"] = wait(lambda: js("(document.querySelector('.past .done.wait') || {}).textContent") == "Transcribing: 0 of 80 min") and n(".past[data-do]") == 1
+            js("document.querySelector('.past[data-do=transcript]').click()")
+            res["text_open"] = wait(lambda: js("PAIR.stage") == "text" and js("document.querySelector('.ptext .pline .a').textContent") == "Первинний ключ")
+            js("document.querySelector('#sect [data-sect=pair]').click()")
+            res["text_back"] = wait(lambda: js("PAIR.stage") == "before")
+            for x in (old, waiting):
+                memory.delete_lecture(x)
+            app.web.send("ask_model", {"text": "z"})
+            res["ask_model"] = wait(lambda: js("$('modal').classList.contains('on') && $('modalTitle').textContent + '|' + $('modalNo').textContent + '|' + $('modalYes').textContent") == "Download a backup model?|No, thanks|Download")
+            js("$('modalNo').click()")
             app.ui_q.put(("call", lambda: S.reset("notes_folder")))
             js("setTab('ask')")
             # узкое и низкое окно: в шапке ничего не налезает друг на друга, вбок ничего не вылезает (с длинными словами)
@@ -3445,10 +4057,10 @@ def test_web_window():
     assert res["say"], "«Скажи:» должно быть отдельным блоком"
     assert res["say_sect"] == "false,false,true,false", res["say_sect"]
     bars = {"before": "start,F7", "live": "about,F7", "recording": "about,F7", "paused": "about,F7", "silence": "pause,silence_ok", "writing": "transcript", "ready": "copy,save", "saved": "copy,save",
-            "save_error": "copy,save"}
+            "save_error": "copy,save", "text": "copy"}
     for name, (blocks, bar, left, native, fits) in res["pair"].items():
-        assert blocks >= (1 if name in ("recording", "paused") else 3) and bar == bars[name] and left == [] and native == 0 and fits, (name, res["pair"][name])
-    assert res["pair_clicked"] == ["start", "about", "pause", "about", "about", "transcript", "copy", "copy", "copy"], res["pair_clicked"]
+        assert blocks >= (1 if name in ("recording", "paused") else 2 if name == "text" else 3) and bar == bars[name] and left == [] and native == 0 and fits, (name, res["pair"][name])
+    assert res["pair_clicked"] == ["start", "about", "pause", "about", "about", "transcript", "copy", "copy", "copy", "copy"], res["pair_clicked"]
     assert res["subj_list"] == (3, [], 0), res["subj_list"]
     assert res["asleep"] == ("The laptop was asleep for 12 minutes. That time is not in the recording.|Resume|Finish the class", []), res["asleep"]
     assert res["alt_f4"], "Alt+F4 во время записи должен спрашивать, а не закрывать"
@@ -3456,6 +4068,8 @@ def test_web_window():
                                                   ("quit", "wizard"), ("start", "force")], res["answers"]
     assert res["note_ready"] and res["note_copied"] and res["note_saved"] and res["note_error"] and res["note_left"] == [], res
     assert res["past"] and res["past_open"] and res["past_heads"] == "Topics,Formulas,Review questions" and res["past_back"], res
+    assert res["text_kept"] == 300 and res["text_follow"] <= 1, (res["text_kept"], res["text_follow"])
+    assert res["text_wait"] and res["text_open"] and res["text_back"] and res["ask_model"], res
     assert set(res["crowd"].values()) == {"false,0,true"} and res["squeezed"] and res["relaxed"], (res["crowd"], res["squeezed"], res["relaxed"])
     assert res["pick_open"] and res["pick_in"] and set(res["pick_left"]) <= {"Запитати", "Слухати"} and res["picked"] and res["pick_closed"] and res["pick_find"] == 11, res
     assert res["pair_time"] and res["pair_quit"] and res["pair_dot"], res

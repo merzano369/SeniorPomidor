@@ -1,10 +1,11 @@
 // Senior Pomidor — вкладка «Слушать»: разделы «Подсказки» (F7) и «Пара» (запись пары и конспект), кнопки внизу.
 // Здесь только вид. Состояние пары присылает программа — событие "pair" (можно только изменившиеся поля):
-//   stage     before | live | writing | ready      что показывать
+//   stage     before | live | writing | ready | text      что показывать; text — расшифровка прошлой пары (doc.title и lines)
 //   subject, subjects[]                            выбранный предмет и список для выбора
 //   secs                                           сколько записано, секунд
 //   levels[]  0…1                                  громкость звука (до записи)
-//   past[]    {id, title, date: "ГГГГ-ММ-ДД", secs, note, saved}     прошлые пары; note — конспект есть, saved — он сохранён в файл
+//   past[]    {id, title, date: "ГГГГ-ММ-ДД", secs, note, saved, wait, text}     прошлые пары; note — конспект есть, saved — он сохранён в
+//             файл; wait — [расшифровано, всего] минут, пока расшифровка не готова, иначе null; text — читать уже есть что
 //   paused, silent (минут без звука, 0 — звук есть), device, done (расшифровано до, секунд; 0 — расшифровки нет), note (почему
 //             запись встала на паузу сама)                                                          во время записи
 //   about[]   абзацы «О чём речь» (Markdown);  lines[] {t: секунда, text}     расшифровка
@@ -15,8 +16,9 @@
 //   badge                                          цифра у «Пара»: сколько готовых конспектов ещё не открыто
 // Нажатия уходят в программу: api("listen_ui", действие, значение) — App.listen_ui.
 // Ещё события: pair_ask {text} — запись встала сама: продолжить или завершить; ask_quit {restart} — выход из любого места, пока идёт
-// запись (restart — что запустить потом); ask_space {text} — мало места, записывать ли; notice {text} — сообщение с «Понятно».
-// Действия: start (force — и при нехватке места), subject (выбранный или новый, можно и во время записи), note (id пары — открыть или сделать конспект), back (от конспекта к прошлым парам), all, pause, resume, finish, about, silence_ok, parts, transcript, folder, save, copy, reveal (показать в папке),
+// запись (restart — что запустить потом); ask_space {text} — мало места, записывать ли; ask_model {text} — скачать ли модель про запас;
+// notice {text} — сообщение с «Понятно».
+// Действия: start (force — и при нехватке места), subject (выбранный или новый, можно и во время записи), note (id пары — открыть или сделать конспект), back (от конспекта к прошлым парам), all, pause, resume, finish, about, silence_ok, parts, transcript (id пары; без него — пара открытого конспекта), model (скачать модель про запас), folder, save, copy, reveal (показать в папке),
 // quit (завершить пару и выйти; значение — restart из ask_quit), fix (номер подсказки — исправить услышанное).
 "use strict";
 
@@ -60,7 +62,7 @@ function drawSect() {
 $("sect").onclick = e => {
   const b = e.target.closest("button");
   if (!b) return;
-  if (b.dataset.sect === "pair" && sect === "pair" && PAIR.stage === "ready") api("listen_ui", "back");   // ещё раз «Пара» — к прошлым парам
+  if (b.dataset.sect === "pair" && sect === "pair" && (PAIR.stage === "ready" || PAIR.stage === "text")) api("listen_ui", "back");   // ещё раз «Пара» — к прошлым парам
   else setSect(b.dataset.sect);
 };
 // подсказка готова, а человек смотрит на другое — цифра у «Подсказки»
@@ -103,6 +105,7 @@ function barHtml(empty) {
   const question = pri => `<button class="btn ${pri ? "pri grow" : ""}" data-listen ${st.tail ? "disabled" : ""}><span>${st.rec ? "Подсказать сейчас" : "Записать вопрос"}</span>${pri && empty ? "" : key}</button>`;
   if (sect === "hints") return question(true);
   if (PAIR.stage === "writing") return btn("transcript", "Читать расшифровку", "grow");
+  if (PAIR.stage === "text") return PAIR.lines.length ? btn("copy", PAIR.copied ? "Скопировано" : "Копировать", "pri grow") : "";
   if (PAIR.stage === "ready") return btn("copy", PAIR.copied ? "Скопировано" : "Копировать") + btn("save", "Сохранить конспект", "pri grow");
   if (!pairLive()) return btn("start", "Записать пару", "pri grow", "rec") + question();
   if (PAIR.silent && !PAIR.paused) return btn("pause", "Поставить на паузу", "pri grow") + btn("silence_ok", "Всё в порядке");
@@ -118,11 +121,15 @@ function setPair(p) {
   if (p.saved || p.error) $("pair").scrollTop = $("pair").scrollHeight;      // итог сохранения — под конспектом, он может быть длинным
 }
 function drawPair() {
-  const box = $("pair"), body = { before: pairBefore, live: pairNow, writing: pairWriting, ready: pairReady }[PAIR.stage];
-  if (box._stage !== PAIR.stage) { box._stage = PAIR.stage; box.scrollTop = 0; }
+  const box = $("pair"), body = { before: pairBefore, live: pairNow, writing: pairWriting, ready: pairReady, text: pairText }[PAIR.stage];
+  const same = box._stage === PAIR.stage, top = same ? box.scrollTop : 0;
+  // новый абзац расшифровки: кто сам пролистал до последнего — видит и новый, остальные остаются на своём месте (вверху — «Завершить»)
+  const follow = same && pairLive() && box.scrollHeight > box.clientHeight && top + box.clientHeight >= box.scrollHeight - 24;
+  box._stage = PAIR.stage;
   const tab = document.querySelector("#sect [data-sect=pair]");
-  if (PAIR.stage === "ready") tab.dataset.tip = tr("К прошлым парам"); else delete tab.dataset.tip;
+  if (PAIR.stage === "ready" || PAIR.stage === "text") tab.dataset.tip = tr("К прошлым парам"); else delete tab.dataset.tip;
   put(box, body());
+  box.scrollTop = follow ? box.scrollHeight : top;
   const time = $("pTime"), wave = $("pWave");
   if (time) time.textContent = clock(PAIR.secs);
   if (wave) drawWave(wave, PAIR.levels, "--ok");
@@ -130,6 +137,9 @@ function drawPair() {
 const change = (label, value, act, big, btn = "Изменить") => `<div class="pkv"><div class="g"><small>${label}</small><div class="notr ${big ? "" : "v"}">${big ? `<b>${esc(value)}</b>` : esc(value)}</div></div><button class="btn" data-do="${act}">${btn}</button></div>`;
 const md = text => `<div class="a">${renderMd(text).html}</div>`;
 const lineHtml = (l, now) => `<div class="pline"><time>${clock(l.t)}</time><div class="a g ${now ? "now" : ""}">${esc(l.text)}</div></div>`;
+
+// на парах от часа время длиннее — колонка шире
+const linesHtml = (cls, now) => `<section class="list ${cls} ${PAIR.lines.at(-1).t >= 3600 ? "long" : ""}"><h2>Расшифровка</h2>${PAIR.lines.map((l, i) => lineHtml(l, now(i))).join("")}</section>`;
 
 const subjectName = () => (PAIR.subject ? `<span class="notr">${esc(PAIR.subject)}</span>` : "<span>Выбрать предмет</span>") + ic("down");
 function pickSubject(b) {
@@ -147,8 +157,9 @@ function pairBefore() {
   const L = st.listen, heard = PAIR.levels.length > 0;
   const sound = L.error ? L.error : L.paused ? "Приостановлено" : heard ? "Слышу звук компьютера" : "Слушаю звук компьютера";
   const day = d => new Date(d + "T00:00").toLocaleDateString(document.documentElement.lang, { day: "numeric", month: "long" });
-  const past = PAIR.past.slice(0, 3).map(p => `<div class="past" ${p.note ? `data-do="note" data-v="${esc(p.id)}" role="button" tabindex="0"` : ""}><div class="g"><b class="notr">${esc(p.title)}</b><small class="notr">${esc(day(p.date))}, ${hours(p.secs)}</small></div>` +
-    (p.saved ? '<span class="done">Сохранено</span>' : p.note ? '<span class="done new">Конспект готов</span>' : `<button class="btn" data-do="note" data-v="${esc(p.id)}">Сделать конспект</button>`) + "</div>").join("");
+  const past = PAIR.past.slice(0, 3).map(p => `<div class="past" ${p.note || p.text ? `data-do="${p.note ? "note" : "transcript"}" data-v="${esc(p.id)}" role="button" tabindex="0"` : ""}><div class="g"><b class="notr">${esc(p.title)}</b><small class="notr">${esc(day(p.date))}, ${hours(p.secs)}</small></div>` +
+    (p.saved ? '<span class="done">Сохранено</span>' : p.note ? '<span class="done new">Конспект готов</span>' :
+      p.wait ? `<span class="done wait">${esc(tr("Расшифровываю: {done} из {all} мин", { done: p.wait[0], all: p.wait[1] }))}</span>` : `<button class="btn" data-do="note" data-v="${esc(p.id)}">Сделать конспект</button>`) + "</div>").join("");
   return `<section class="pbox head"><div class="prow"><span class="dot"></span><span id="pTime" class="off"></span>` +
     `<button class="btn" id="pSubj" aria-label="Предмет">${subjectName()}</button></div>` +
     `<div class="pok ${L.error || L.paused ? "warn" : ""}">${L.error || L.paused ? "" : ic("check", "s")}<small>${esc(sound)}</small>${heard && !L.paused && !L.error ? '<canvas class="wave" id="pWave"></canvas>' : ""}` +
@@ -167,7 +178,7 @@ function pairNow() {
     `<p>Проверь, не выключен ли звук пары. Если сейчас перерыв, поставь запись на паузу.</p></div></div>${change("Откуда слушаю", PAIR.device, "device", true)}</section>` +
     (last >= 0 ? `<section class="list"><h2>Последнее, что слышал</h2>${lineHtml(PAIR.lines[last])}</section>` : "");
   return head + (PAIR.about.length ? `<section class="pbox pabout"><small>О чём речь, последние 3 минуты</small>${PAIR.about.map(md).join("")}</section>` : "") +
-    (last >= 0 ? `<section class="list"><h2>Расшифровка</h2>${PAIR.lines.map((l, i) => lineHtml(l, i === last)).join("")}</section>` : "");
+    (last >= 0 ? linesHtml("", i => i === last) : "");
 }
 
 const pairTitle = title => `<div class="g"><h1>${title}</h1><small class="notr">${esc([PAIR.subject, clock(PAIR.secs)].filter(Boolean).join(", "))}</small></div>`;
@@ -178,6 +189,11 @@ function pairWriting() {
     step('<i class="now"></i>', "Пишу конспект", PAIR.now ? `<span class="notr">${esc(tr("Сейчас: {part}", { part: PAIR.now }))}</span>` : "") +
     `<div class="pbar" role="progressbar" aria-label="Конспект" aria-valuenow="${pc}" aria-valuemin="0" aria-valuemax="100"><div style="width:${pc}%"></div></div></section>` +
     `<p>Можешь перейти в другую вкладку. Когда закончу, у «Пара» появится цифра.</p>` + change("Что будет в конспекте", PAIR.parts, "parts");
+}
+
+function pairText() {
+  return `<div class="prow">${pairTitle(`<span class="notr">${esc((PAIR.doc || {}).title || "")}</span>`)}</div>` +
+    (PAIR.lines.length ? linesHtml("ptext", () => true) : "<p>В записи не нашлось речи.</p>");
 }
 
 function pairReady() {
@@ -207,6 +223,10 @@ $("pair").addEventListener("keydown", e => { if (e.target.matches(".past") && (e
 function askContinue(p) {
   setTab("listen"); setSect("pair");
   ask(p.text, () => api("listen_ui", "finish"), "Завершить пару", { title: "Запись приостановлена", no: "Продолжить", onNo: () => api("listen_ui", "resume") });
+}
+// первая пара, а модель распознавания не скачана: запись уже идёт и ответа не ждёт
+function askModel(p) {
+  ask(p.text, () => api("listen_ui", "model"), "Скачать", { title: "Скачать модель про запас?", no: "Не надо" });
 }
 // restart — программа не просто закрывается, а перезапустится (мастер, настройки)
 function askQuitPair(restart) {
