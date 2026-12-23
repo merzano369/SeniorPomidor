@@ -14,6 +14,7 @@ ORDER = {
     "lecture": ("google", "cloudflare", "groq", "deepgram"),    # дальше — компьютер, но порциями: это делает расшифровка пары
     "f7": ("groq", "google", "cloudflare", "deepgram", LOCAL),
     "mic": ("groq", "cloudflare", LOCAL),               # голосовые команды; Google и Deepgram не примут подсказку со словом-обращением
+    "tail": ("google", "groq", "cloudflare", "deepgram"),   # последние секунды пары для F7 и «О чём речь?»; компьютер слишком медленный
 }
 
 

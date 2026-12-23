@@ -165,6 +165,14 @@ def _used(limit, log, now):
     return sum(c for _, c in items), items, end
 
 
+def left(service, what, window):
+    """Сколько ещё можно отправить по этому лимиту сервиса (what и window — как в Limit)."""
+    with _lock:
+        e = _of(service)
+        lim = next(x for x in service.limits(e["known"]) if (x.what, x.window) == (what, window))
+        return lim.amount - _used(lim, e["log"], clock())[0]
+
+
 def _free_at(limit, log, need, cap, now):
     """Когда в лимит поместится ещё need; 0 — уже помещается."""
     used, items, end = _used(limit, log, now)

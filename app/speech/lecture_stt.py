@@ -8,6 +8,7 @@
   load, speech       файл шматка -> звук -> уривки мови в ньому
   Joined             уривки кількох шматків в одному запиті; пам'ятає, звідки кожен
   LectureTranscriber черга, вибір «хмара - комп'ютер - чекати», мова пари, прибирання старого звуку
+  tail, recent       найсвіжіше для F7 і «Про що мова?»: записане, чого черга ще не розпізнала, - своїм потоком і окремим запитом
 
 Шматки й пари тут розрізняються за файлом і текою: номери видалених база віддає новим.
 Час бере з now, паузи - через sleep, тому тести женуть step() самі."""
@@ -17,6 +18,7 @@ import os
 import threading
 import time
 import wave
+from typing import NamedTuple
 
 import numpy as np
 
@@ -40,6 +42,12 @@ TRIES = 3                       # стільки разів шматок мож�
 IDLE, WAIT = 5.0, 30.0          # черга порожня; чекаємо на хмару - не довше, ніж стільки за раз, с
 CLEAN_EVERY = 3600
 NO_MODEL = "none"               # у transcript.model: мови не було, нічого не розпізнавали
+TAIL_MAX = 180_000              # хвіст довший (хмара не працювала) - розпізнаються лише останні 3 хвилини, мс
+TAIL_LAG = 1000                 # запис потрапляє у файл із запізненням: стільки може бракувати наприкінці хвоста, мс
+TAIL_SETTLE = 2.0               # і не довше, ніж стільки, чекаємо, поки решта допишеться, с
+SAME_TAIL = 2000                # хвіст до майже тієї самої миті вже розпізнається - другого запиту не треба, мс
+HOLE = 1000                     # між сусідніми текстами бракує більше - там нерозшифрований шматок, мс
+SKIPPED = "[…]"
 
 
 # ---------------------------------------------------------------- звук шматка
@@ -64,6 +72,18 @@ def load(chunk):
     except OSError as e:
         print("[розшифровка] файл не читається:", e)
     return None
+
+
+def load_written(chunk):
+    """Звук шматка, який ще пишеться: усе, що є після заголовка. Лише читання - заголовок цієї миті може бути неправдивим, а load()
+    спробував би його полагодити просто під руками в записувача."""
+    try:
+        with open(chunk["audio_path"], "rb") as f:
+            f.seek(HEADER)
+            data = f.read()
+    except OSError:
+        return np.zeros(0, np.float32)
+    return np.frombuffer(data[:len(data) // 2 * 2], "<i2").astype(np.float32) / 32768
 
 
 def folder(chunk):
@@ -139,6 +159,42 @@ def clean(parts):
     return "" if is_junk(text) else text
 
 
+# ---------------------------------------------------------------- найсвіжіше
+
+class Tail:
+    """Хвіст пари до миті until_ms. ready - готовий (або не вийшов); parts - [(від, до, текст)], мс від початку пари."""
+
+    def __init__(self, lecture_id, until_ms):
+        self.lecture_id, self.until_ms = lecture_id, until_ms
+        self.parts, self.error = [], ""
+        self.ready = threading.Event()
+
+    @property
+    def text(self):
+        return " ".join(t for _, _, t in self.parts if t)
+
+
+class Recent(NamedTuple):
+    text: str                   # порожній - у цей час мовчали або нічого ще не розшифровано
+    from_ms: int                # від якої до якої миті пари цей текст; to_ms = 0 - нічого не розшифровано
+    to_ms: int
+    holes: bool = False         # усередині або на початку є нерозшифроване
+
+
+def weave(chunks, tails, from_ms, until_ms):
+    """Текст шматків із бази разом із готовими хвостами -> [(від, до, текст)] за часом."""
+    out = [(c["start_ms"], c["start_ms"] + c["duration_ms"], c["text"]) for c in chunks if c["text"] is not None]
+    for tail in sorted(tails, key=lambda t: t.until_ms):
+        for part in tail.parts:
+            over = [x for x in out if x[0] < part[1] and x[1] > part[0]]
+            missing = part[1] - part[0] - sum(min(x[1], part[1]) - max(x[0], part[0]) for x in over)
+            # шматок закрився вже після цієї миті: у ньому є й сказане потім (саме запитання F7) - коротший хвіст точніший
+            late = abs(tail.until_ms - until_ms) <= SAME_TAIL and any(x[1] > until_ms + SAME_TAIL for x in over)
+            if missing > HOLE or late:
+                out = [x for x in out if x not in over] + [part]
+    return sorted(x for x in out if x[1] > from_ms and x[0] < until_ms)
+
+
 # ---------------------------------------------------------------- працівник
 
 class LectureTranscriber(threading.Thread):
@@ -159,6 +215,7 @@ class LectureTranscriber(threading.Thread):
         self.languages = {}                     # пара -> мови перших запитів
         self.said = set()                       # пари, про які вже сказано, що ліміти закінчилися
         self.cleaned = None
+        self.tails, self.tails_lock = [], threading.Lock()      # останні хвости, новіші - в кінці
 
     def run(self):
         while True:
@@ -183,7 +240,8 @@ class LectureTranscriber(threading.Thread):
         if self.unsaved:
             return self._save(*self.unsaved)
         cloud = self.now() >= self.retry_at
-        group = self._next(GROUP if cloud and self.service not in self.untimed else 1)
+        size = GROUP if cloud and self.service not in self.untimed else 1
+        group = self._next(size, min(size, self._live_size()))
         if not group:
             return IDLE
         paths = [c["audio_path"] for c in group]
@@ -207,13 +265,20 @@ class LectureTranscriber(threading.Thread):
             return 1.0
 
     # ------------------------------------------------------------ черга
-    def _next(self, limit):
-        """Наступні сусідні шматки однієї пари. Поки пара записується, хмара чекає повної групи: так менше запитів."""
+    @staticmethod
+    def _live_size():
+        """По скільки шматків надсилати, поки пара записується: вирішує сервіс, якого зараз спитають."""
+        s = router.next_service("lecture")
+        return s.chunks() if s else 1
+
+    def _next(self, size, live_size):
+        """Наступні сусідні шматки однієї пари, не більше size; пара, яка записується, чекає повної групи з live_size."""
         live, lectures = self.live(), {}
         for c in memory.pending_chunks():
             lectures.setdefault(c["lecture_id"], []).append(c)
         for lecture_id in sorted(lectures, key=lambda i: (i != live, i)):
             run, whole = [], lecture_id != live
+            limit = size if whole else live_size
             for c in lectures[lecture_id]:
                 writing = not c["duration_ms"] and c["status"] != "finished"
                 if writing or self.fails[c["audio_path"]] >= TRIES or run and abs(run[-1]["start_ms"] + run[-1]["duration_ms"] - c["start_ms"]) > 1000:
@@ -295,6 +360,107 @@ class LectureTranscriber(threading.Thread):
         if self._language(pair) is None:
             allowed = S.listen_languages
             heard.append(language if language and (not allowed or language in allowed) else "")
+
+    # ------------------------------------------------------------ найсвіжіше: хвіст поза чергою
+    def tail(self, lecture_id, until_ms):
+        """Розпізнати все записане до until_ms, чого ще немає в базі. На чергу не чекає; -> Tail одразу, текст з'явиться згодом."""
+        with self.tails_lock:
+            for t in self.tails:
+                if t.lecture_id == lecture_id and not t.ready.is_set() and abs(t.until_ms - until_ms) <= SAME_TAIL:
+                    return t
+            t = Tail(lecture_id, until_ms)
+            self.tails = [x for x in self.tails if x.lecture_id == lecture_id][-3:] + [t]
+        threading.Thread(target=self._tail, args=(t,), daemon=True, name="lecture-tail").start()
+        return t
+
+    def _tail(self, t):
+        try:
+            self._read_tail(t)
+        except router.Unavailable as e:
+            t.error = e.reason
+        except Exception as e:                  # назва помилки без тексту: у ньому міг би бути ключ
+            t.error = type(e).__name__
+        finally:
+            if t.error:
+                print("[розшифровка] хвіст не розпізнано:", t.error)
+            t.ready.set()
+
+    def _read_tail(self, t):
+        closed, pieces, spots = [], [], {}      # closed - шматки, текст яких збережеться; spots: файл -> (від, до)
+        for c, audio, whole in self._tail_sound(t):
+            path, spans = c["audio_path"], speech(audio)
+            spots[path] = (c["from_ms"], c["from_ms"] + to_ms(len(audio)))
+            if whole:
+                closed.append(c)
+            if spans:
+                pieces.append((path, audio, spans))
+        quiet = {p: "" for p in spots if p not in {x[0] for x in pieces}}
+        t.parts = [(*spots[p], "") for p in quiet]
+        self._keep(closed, quiet, NO_MODEL)
+        if not pieces:
+            return
+        joined = Joined(pieces)
+        got = router.transcribe(joined.audio, "tail", language=self._language(os.path.dirname(pieces[0][0])),
+                                terms=(self.listen_tr.hotwords or "").split(","))
+        if joined.untimed(got.segments):        # на шматки не поділити: у базу ці шматки запише черга
+            t.parts.append((spots[pieces[0][0]][0], spots[pieces[-1][0]][1], clean([x[2] for x in got.segments])))
+            return
+        texts = joined.texts(got.segments)
+        t.parts += [(*spots[p], text) for p, text in texts.items()]
+        self._keep(closed, texts, f"{got.service} {got.model}".strip())
+
+    def _tail_sound(self, t):
+        """[(шматок, звук, чи цілий)] без тексту в базі до until_ms, не довше TAIL_MAX. from_ms - де цей звук починається."""
+        give_up = time.monotonic() + TAIL_SETTLE
+        while True:
+            chunks = [c for c in memory.pending_chunks(t.lecture_id) if c["audio_path"] and c["start_ms"] < t.until_ms]
+            last = chunks[-1] if chunks and not chunks[-1]["duration_ms"] else None
+            tip = load_written(last) if last else None
+            if last is None or last["start_ms"] + to_ms(len(tip)) >= t.until_ms - TAIL_LAG or time.monotonic() > give_up:
+                break
+            time.sleep(0.1)
+        out = []
+        for c in chunks:
+            audio, whole = (tip, False) if c is last else (load(c) if c["duration_ms"] else load_written(c), bool(c["duration_ms"]))
+            if audio is None or not len(audio):
+                continue                        # не читається: з цим розбереться черга
+            if not whole:
+                audio = audio[:(t.until_ms - c["start_ms"]) * SR // 1000]
+            skip = t.until_ms - TAIL_MAX - c["start_ms"]
+            if skip > 0:
+                audio, whole = audio[skip * SR // 1000:], False
+            if len(audio):
+                out.append(({**c, "from_ms": c["start_ms"] + max(0, skip)}, audio, whole))
+        return out
+
+    def _keep(self, chunks, texts, model):
+        """Закриті шматки хвоста - в базу. Черга тим часом могла розпізнати їх сама: останній запис замінює попередній."""
+        rows = [(c["id"], c["audio_path"], texts[c["audio_path"]]) for c in chunks if c["audio_path"] in texts]
+        if not rows:
+            return
+        try:
+            memory.save_transcripts(rows, model)
+        except memory.LectureError as e:        # хвіст і без бази потрібен тому, хто на нього чекає
+            print("[розшифровка] хвіст не зберігся:", e)
+            return
+        self.tell("saved", chunks[0]["lecture_id"], None)
+
+    def recent(self, lecture_id, until_ms, minutes):
+        """Сказане за останні minutes хвилин до миті until_ms: з бази разом із готовими хвостами. Нічого не чекає. -> Recent"""
+        from_ms = max(0, until_ms - minutes * 60_000)
+        with self.tails_lock:
+            tails = [t for t in self.tails if t.lecture_id == lecture_id and t.ready.is_set() and t.until_ms <= until_ms + SAME_TAIL]
+        found = weave(memory.transcript(lecture_id), tails, from_ms, until_ms)
+        if not found:
+            return Recent("", 0, 0, True)
+        words, holes = [], found[0][0] > from_ms + HOLE
+        for prev, x in zip([None, *found], found):
+            if prev and x[0] - prev[1] > HOLE:
+                holes = True
+                words.append(SKIPPED)
+            words.append(x[2])
+        text = " ".join(w for w in words if w) if any(x[2] for x in found) else ""
+        return Recent(text, found[0][0], min(found[-1][1], until_ms), holes)
 
     # ------------------------------------------------------------ хмара не може
     def _refused(self, e, paths):

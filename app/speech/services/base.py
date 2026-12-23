@@ -68,6 +68,10 @@ class Service:
         """→ [usage.Limit]; known — что сервис сообщил о себе раньше (usage.learn)."""
         return ()
 
+    def chunks(self):
+        """Сколько соседних кусков пары слать одним запросом, пока она записывается: чем меньше, тем свежее текст."""
+        return 1
+
     def transcribe(self, audio, language, terms):
         """audio — float32 16 кГц; language — код или None; terms — список. → ([(start, end, текст)], код языка или "").
         Не вышло — Refusal."""
