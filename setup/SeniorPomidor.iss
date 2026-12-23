@@ -86,6 +86,7 @@ Type: filesandordirs; Name: "{app}\app\__pycache__"
 Type: filesandordirs; Name: "{app}\app\db\__pycache__"
 Type: filesandordirs; Name: "{app}\app\ai\__pycache__"
 Type: filesandordirs; Name: "{app}\app\speech\__pycache__"
+Type: filesandordirs; Name: "{app}\app\speech\services\__pycache__"
 Type: filesandordirs; Name: "{app}\app\system\__pycache__"
 Type: filesandordirs; Name: "{app}\app\ui\__pycache__"
 

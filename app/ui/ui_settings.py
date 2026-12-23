@@ -12,7 +12,10 @@ import webbrowser
 
 from ..ai import ai_models, providers
 from .. import notes
-from ..speech import stt, stt_groq
+from ..db import memory
+from ..speech import stt
+from ..speech.services import ORDER, router, usage
+from ..speech.services.base import Refusal
 from ..system import winsys
 from ..speech.audio import list_input_devices, level_fraction, load_wav
 from ..ai.claude import find_claude, claude_version, check_login, explain_error
@@ -33,7 +36,12 @@ TABS = [("tone", "Тон ответа"), ("speech", "Распознавание 
         ("notes", "Конспект"), ("system", "Система")]
 
 LANG_OPTS = [("auto", "Определять автоматически")] + OPTIONS
-STT_ENGINES = [("local", "На компьютере"), ("groq", "Groq (через интернет)")]
+MIC_ENGINES = [("local", "На компьютере"), ("groq", "Groq (через интернет)")]
+STT_ENGINES = [("cloud", "Облачные сервисы"), ("local", "Только на компьютере")]
+REFUSED = {usage.LIMIT: "Ключ работает, но лимит {name} закончился: {err}", usage.MONEY: "Кредит {name} закончился: {err}",
+           usage.KEY: "Ключ {name} не подходит: {err}", usage.NET: "{name} не отвечает: {err}",
+           usage.BAD: "{name} не принял пробный звук: {err}"}
+CMP_LECTURES = 10       # из скольких последних пар можно взять кусок для «Сравнить»
 GROQ_MODELS = [("whisper-large-v3-turbo", "large-v3-turbo, быстрее"), ("whisper-large-v3", "large-v3, точнее")]
 EFFORTS = [("low", "Мало, отвечать сразу"), ("medium", "Средне"), ("high", "Много, тщательнее"),
            ("", "По умолчанию")]
@@ -120,6 +128,8 @@ class SettingsWindow(PageWindow):
         self.diag_text = ""
         self.cmp = {}
         self.cmp_on = None
+        self.cmp_src = ("f7", "")   # что сравнивать: последний вопрос F7 или (пара, файл куска)
+        self.cmp_chunks = []
         self.hw = None
         self.mics = None
         self._sent = None
@@ -210,6 +220,8 @@ class SettingsWindow(PageWindow):
         fn = getattr(self, "_set" + key, None) if key.startswith("_") else None
         if fn is not None:
             fn(value)
+        elif key.startswith("_key:"):
+            self._save_service_key(key[5:], str(value).strip())
         elif key in PROMPTS:
             txt = str(value).strip()
             S.update(**{key: "" if txt == PROMPTS[key]().strip() else txt})
@@ -296,7 +308,6 @@ class SettingsWindow(PageWindow):
         rec = stt.recommend(self.hw) if self.hw else {}
         best = rec.get("listen") or stt.listen_model_name(stt.whisper_device())
         names = [best] + [n for n in stt.MODEL_NAMES if n != best]
-        groq = bool(providers.load_key("groq"))
         sa = a.sysaudio
         outs = sa.all_names if sa else []
         out_opts = [("", "Все устройства")] + [(n, n) for n in outs]
@@ -311,21 +322,14 @@ class SettingsWindow(PageWindow):
         return [
             select("listen_source", "Что слушать", [("system", "Звук компьютера"), ("mic", "Микрофон")]),
             select("listen_language", "Язык речи", LANG_OPTS),
+            seg("listen_stt_engine", "Чем распознавать", STT_ENGINES),
+            *self._service_items(),
             head("Модель на этом компьютере", self._hw_text()),
             self._model_card(best, best),
             {"t": "fold", "id": "models", "labels": ["Показать все", "Скрыть остальные"],
              "items": [self._model_card(n, best) for n in names[1:]]},
-            head("Или через интернет"),
-            {"t": "card", "title": "Groq", "note": "Ключ сохранён. Звук вопроса уходит на сервер Groq." if groq else
-             "Ключ только для распознавания речи", "on": S.listen_stt_engine == "groq",
-             "btns": ([["groq_use", "Выбрано" if S.listen_stt_engine == "groq" else "Выбрать",
-                        "pri" if S.listen_stt_engine == "groq" else ""]] if groq else []) +
-             [["groq_key", "Сменить ключ" if groq else "Добавить ключ", ""]]},
-            *([row("text", "_groq_key", "Ключ Groq", "Берётся бесплатно на console.groq.com/keys", value="", secret=True,
-                   btn="Сохранить")] if "groq_key" in self.opened else []),
-            *([btns(("groq_check", "Проверить Groq"))] if groq else []), self.said("groq"),
             more("mic", "Голосовые команды и микрофон",
-                 seg("mic_stt_engine", "Чем распознавать команды", STT_ENGINES,
+                 seg("mic_stt_engine", "Чем распознавать команды", MIC_ENGINES,
                      "С Groq каждая фраза с микрофона уходит в интернет, можно упереться в лимит запросов"),
                  select("whisper_model", "Модель для команд", local),
                  select("language", "Язык команд", [("program", "Как язык программы")] + LANG_OPTS,
@@ -378,9 +382,8 @@ class SettingsWindow(PageWindow):
 
     def _model_card(self, name, best):
         meta = stt.model_meta(name)
-        local = S.listen_stt_engine == "local"
-        chosen = local and (stt.listen_model_name(stt.whisper_device()) if S.listen_whisper_model == "auto" else
-                            S.listen_whisper_model) == name
+        chosen = (stt.listen_model_name(stt.whisper_device()) if S.listen_whisper_model == "auto" else
+                  S.listen_whisper_model) == name
         d = self.downloading.get(name)
         card = {"t": "card", "id": "m_" + name, "title": "Whisper " + name, "tag": "Советуем" if name == best else "",
                 "on": chosen, "note": join(" · ", [meta["accuracy"], meta["speed"]]), "btns": []}
@@ -398,7 +401,7 @@ class SettingsWindow(PageWindow):
         return card
 
     def do_model_use(self, name):
-        S.update(listen_whisper_model=name, listen_stt_engine="local")
+        S.update(listen_whisper_model=name)
 
     def do_model_delete(self, name):
         try:
@@ -436,62 +439,153 @@ class SettingsWindow(PageWindow):
             self.later(done)
         threading.Thread(target=work, daemon=True, name=f"download-{name}").start()
 
-    def do_groq_use(self):
-        S.update(listen_stt_engine="groq")
+    # --- облачные сервисы
+    def _service_items(self):
+        if S.listen_stt_engine != "cloud":
+            return []
+        on = router.connected("f7")
+        able = on or [s for s in router.services() if s.id in ORDER["f7"]]
+        hint = phrase("{key} распознаёт первый свободный: {names}. Закончился лимит — следующий, последним — компьютер." if on else
+                      "Вопросы {key} пока распознаёт компьютер. Чтобы распознавало облако, добавь "
+                      "ключ и включи «Отправлять сюда звук» хотя бы у одного: {names}.",
+                      key=key_display(S.hotkey_listen), names=", ".join(s.title for s in able))
+        return [note(hint, cls="" if on else "warn")] + [self._service_card(s) for s in router.services()]
 
-    def do_groq_key(self):
-        self.opened ^= {"groq_key"}
+    def _service_card(self, s):
+        ready, box, opened = s.has_key(), "svc_" + s.id, "key_" + s.id in self.opened
+        items = [note(s.warning, cls="warn")] if s.warning else []
+        if ready:
+            items.append({"t": "toggle", "key": "_svc", "arg": s.id, "label": "Отправлять сюда звук", "hint": "",
+                          "value": router.enabled(s)})
+        if opened:
+            items += [row("text", "_key:" + name, label, "Хранится только на этом компьютере и нигде не показывается", value="",
+                          secret=True, btn="Сохранить", placeholder="Сохранено" if providers.load_key(name) else "")
+                      for name, label in s.keys]
+            items.append(btns(("open", "Где взять ключ", "quiet", s.url)))
+        items += [self.said(box)] if box in self.msg else []
+        return {"t": "card", "id": box, "title": s.title, "on": ready and router.enabled(s), "note": join(" · ", [s.about, self._service_left(s)]),
+                "btns": ([["svc_check", "Проверить", "", s.id]] if ready else []) +
+                [["svc_key", "Сменить ключ" if ready else "Добавить ключ", "", s.id]], "items": items}
 
-    def _set_groq_key(self, v):
-        providers.save_key("groq", str(v).strip())
-        self.opened.discard("groq_key")
-        self.app.ui_q.put(("settings_changed", {"api_key_saved"}))
-        self.say("groq", "Ключ сохранён." if str(v).strip() else "Ключ убран.", "ok")
+    @staticmethod
+    def _service_left(s):
+        """Сколько лимита осталось и когда он обновится."""
+        if not s.has_key():
+            return ""
+        st = usage.status(s)
+        if st["off"]:
+            return ("Ключ не подошёл, сервис выключен. Вставь другой ключ" if st["off"] == usage.KEY else
+                    "Кредит закончился, сервис выключен. Пополни счёт и нажми «Проверить»")
+        t, now = time.localtime(st["until"]), time.localtime()
+        when = phrase("в {time}" if t.tm_yday == now.tm_yday else "завтра в {time}", time=time.strftime("%H:%M", t))
+        if st["blocked"]:
+            return phrase("Лимит закончился, обновится {when}", when=when)
+        lim = st["limit"]
+        if lim is None:
+            return phrase("Распознано через программу: {n} мин", n=stt.comma(st["minutes"]))
+        k = 60 if lim.what == "seconds" else 1
+        left = phrase({("requests", False): "Осталось {left} из {total} запросов на сутки",
+                       ("seconds", False): "Осталось {left} из {total} мин на сутки",
+                       ("seconds", True): "Осталось {left} из {total} мин на час",
+                       ("requests", True): "Осталось {left} из {total} запросов на час"}[lim.what, lim.window == usage.HOUR],
+                      left=int(st["left"] / k), total=int(lim.amount / k))
+        if not st["until"]:
+            return left
+        return join(", ", [left, phrase("обновится {when}" if isinstance(lim.window, str) else "начнёт обновляться {when}", when=when)])
 
-    def do_groq_check(self):
-        self.say("groq", "Отправляю 2 секунды тестового звука…")
+    def _set_svc(self, v):
+        sid, on = v
+        S.update(stt_services={**S.stt_services, sid: bool(on)})
+
+    def do_svc_key(self, sid):
+        self.opened ^= {"key_" + sid}
+
+    def _save_service_key(self, name, value):
+        s = next(s for s in router.services() if name in dict(s.keys))
+        providers.save_key(name, value)
+        if s.has_key():
+            self.opened.discard("key_" + s.id)
+        mine = S.backend == "provider" and S.provider == name       # этим же ключом отвечает ИИ
+        self.app.ui_q.put(("settings_changed", {"api_key_saved" if mine else "stt_key_saved"}))
+        self.say("svc_" + s.id, "Ключ сохранён." if value else "Ключ убран.", "ok")
+
+    def do_svc_check(self, sid):
+        s, box = router.service(sid), "svc_" + sid
+        self.say(box, "Отправляю 2 секунды тестового звука…")
 
         def work():
             try:
-                secs, _text = stt_groq.check()
-                ok, msg = True, phrase("Groq ответил за {n} с.", n=stt.comma(secs))
+                res = phrase("{name} ответил за {n} с.", name=s.title, n=stt.comma(router.check(s))), "ok"
+            except Refusal as e:
+                res = phrase(REFUSED[e.kind], name=s.title, err=str(e)), "err"
             except Exception as e:
-                ok, msg = False, phrase("Groq не ответил: {err}", err=str(e)[:300])
-            self.later(lambda: self.say("groq", msg, "ok" if ok else "err"))
-        threading.Thread(target=work, daemon=True, name="groq-check").start()
+                res = phrase(REFUSED[usage.BAD], name=s.title, err=type(e).__name__), "err"
+            self.later(lambda: self.say(box, *res))
+        threading.Thread(target=work, daemon=True, name=f"check-{sid}").start()
 
     # --- сравнение моделей
+    def _cmp_names(self):
+        """→ [(имя для compare, подпись)]: подключённые сервисы и скачанные модели."""
+        return [(s.id, phrase("{name} (облако)", name=s.title)) for s in router.connected()] + \
+               [(n, n) for n in stt.MODEL_NAMES if stt.model_cached(n)]
+
     def _compare_items(self):
-        names = [n for n in [stt.GROQ] + stt.MODEL_NAMES if n == stt.GROQ or stt.model_cached(n)]
+        names = self._cmp_names()
         if self.cmp_on is None:
-            self.cmp_on = {n for n in names if n in self._in_use() or (n == stt.GROQ and S.listen_stt_engine == "groq")}
-        have = self.app.last_f7_audio is not None or os.path.isfile(LAST_F7_WAV)
+            self.cmp_on = {n for n, _ in names if n in self._in_use()} | {s.id for s in router.connected()}
+        try:
+            lectures = [r for r in memory.past_lectures() if r["duration_ms"]][:CMP_LECTURES]
+        except memory.LectureError as e:
+            print("[настройки] пары для сравнения:", e)
+            lectures = []
+        what, part = self.cmp_src
+        have = self.app.last_f7_audio is not None or os.path.isfile(LAST_F7_WAV) if what == "f7" else bool(part)
         k = key_display(S.hotkey_listen)
-        out = [head("Сравнить модели", phrase("Последнюю запись {key} распознают выбранные модели, и видно, какая "
-                                              "лучше",
-                                              key=k) if have
-                    else phrase("Записей пока нет. Задай вопрос клавишей {key} и возвращайся сюда", key=k))]
-        out += [{"t": "toggle", "key": "_cmp", "arg": n, "label": stt.GROQ_WHERE if n == stt.GROQ else n, "hint": "",
-                 "value": n in self.cmp_on} for n in names]
+        out = [head("Сравнить модели", "Одну и ту же запись распознают выбранные модели, и видно, какая лучше")]
+        if lectures or what != "f7":
+            out.append(row("select", "_cmp_src", "Что распознать", value=what, opts=[["f7", phrase("Последний вопрос {key}", key=k)]] + [
+                [str(r["id"]), phrase("{date}, {name}", date=".".join(reversed(r["started_at"][5:10].split("-"))),
+                                      name=r["title"] or r["subject"] or phrase("пара"))] for r in lectures]))
+        if what != "f7":
+            out.append(row("select", "_cmp_part", "Какой кусок", value=part, opts=self.cmp_chunks))
+        if not have:
+            out.append(note(phrase("Записей пока нет. Задай вопрос клавишей {key} и возвращайся сюда", key=k) if what == "f7" else
+                            "Звука этой пары нет"))
+        out += [{"t": "toggle", "key": "_cmp", "arg": n, "label": t, "hint": "", "value": n in self.cmp_on} for n, t in names]
         out += [btns(("compare", "Сравнить", "pri" if have else "off"))]
-        return out + [{"t": "card", "title": stt.GROQ_WHERE if n == stt.GROQ else n, "note": st, "quote": tx, "btns": []}
-                      for n, (st, tx) in self.cmp.items()]
+        titles = dict(names)
+        return out + [{"t": "card", "title": titles.get(n, n), "note": st, "quote": tx, "btns": []} for n, (st, tx) in self.cmp.items()]
+
+    def _set_cmp_src(self, v):
+        """Пара → её куски; сразу выбран средний: в начале пары обычно ещё собираются."""
+        self.cmp, self.cmp_chunks = {}, []
+        if v != "f7":
+            try:
+                self.cmp_chunks = [[c["audio_path"], f"{c['start_ms'] // 60000}:{c['start_ms'] // 1000 % 60:02}"]
+                                   for c in memory.recorded_chunks(int(v))]
+            except memory.LectureError as e:
+                print("[настройки] куски пары:", e)
+        self.cmp_src = (v, self.cmp_chunks[len(self.cmp_chunks) // 2][0] if self.cmp_chunks else "")
+
+    def _set_cmp_part(self, v):
+        self.cmp, self.cmp_src = {}, (self.cmp_src[0], v)
 
     def do_compare(self):
-        names = [n for n in [stt.GROQ] + stt.MODEL_NAMES if n in (self.cmp_on or ())]
-        audio = self.app.last_f7_audio
-        if audio is None and os.path.isfile(LAST_F7_WAV):
+        names = [n for n, _ in self._cmp_names() if n in (self.cmp_on or ())]
+        what, part = self.cmp_src
+        audio, path = (self.app.last_f7_audio, LAST_F7_WAV) if what == "f7" else (None, part)
+        if audio is None and os.path.isfile(path):
             try:
-                audio = load_wav(LAST_F7_WAV)
+                audio = load_wav(path)
             except Exception as e:
                 print("[настройки] запись для сравнения:", e)
         if audio is None or not names:
             return
-        self.cmp = {n: ("жду очереди…", "") for n in names}
+        cmp = self.cmp = {n: ("жду очереди…", "") for n in names}       # выбрали другую запись — старые ответы не покажутся
 
         def report(name, txt, secs, err, _total):
             res = ("ошибка", err) if err else (phrase("распознано за {n} с", n=stt.comma(secs)), txt or phrase("(пусто)"))
-            self.later(lambda: (self.cmp.__setitem__(name, res), self.refresh()))
+            self.later(lambda: (cmp.__setitem__(name, res), self.refresh()))
 
         def work():
             for n in names:
@@ -837,7 +931,7 @@ class SettingsWindow(PageWindow):
             lines.append(phrase("Модель команд: {name} ({where})",
                                 name=mic or '—', where=app.transcriber.where if app.transcriber else ''))
             if app.listen_tr:
-                f7 = S.groq_stt_model if S.listen_stt_engine == stt.GROQ else app.listen_tr.model_name
+                f7 = ", ".join(s.title for s in router.connected("f7")) or app.listen_tr.model_name
                 lines.append(phrase("Модель {key}: {name} ({where})",
                                     key=key_display(S.hotkey_listen), name=f7 or '—', where=app.listen_tr.where))
             cached = [phrase("{name} ({size})", name=n, size=stt.fmt_size(stt.model_disk_size(n))) for n in stt.MODEL_NAMES if stt.model_cached(n)]

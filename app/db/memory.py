@@ -334,6 +334,14 @@ def pending_chunks(lecture_id=None):
     return rows
 
 
+def recorded_chunks(lecture_id):
+    """Дописані шматки пари, для яких є звук: [{id, start_ms, duration_ms, audio_path}] за часом."""
+    with _db() as db:
+        rows = _rows(db.execute("""SELECT id, start_ms, duration_ms, audio_path FROM chunk
+            WHERE lecture_id = ? AND duration_ms > 0 AND audio_path IS NOT NULL ORDER BY start_ms""", (lecture_id,)))
+    return [{**r, "audio_path": os.path.join(LECTURES_DIR, r["audio_path"])} for r in rows]
+
+
 def save_transcript(chunk_id, text, model):
     """Текст шматка; повторний виклик замінює його. З останнім шматком завершеної пари оновлюється пошук."""
     save_transcripts([(chunk_id, None, text)], model)

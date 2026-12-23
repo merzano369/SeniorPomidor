@@ -84,7 +84,8 @@ DEFAULTS = {
     "max_image_side": 1568,
 
     # --- вопрос со звука компьютера (F7) ---
-    "listen_stt_engine": "local",     # "local" — на компьютере; "groq" — в облаке Groq (app/speech/stt_groq.py)
+    "listen_stt_engine": "local",     # "local" — только на компьютере; "cloud" — облачные сервисы (app/speech/services)
+    "stt_services": {},               # каким сервисам можно отправлять звук: {"groq": True}
     "groq_stt_model": "whisper-large-v3-turbo",  # whisper-large-v3-turbo / whisper-large-v3
     "listen_whisper_model": "auto",   # "auto": с видеокартой — large-v3, без неё — large-v3-turbo
     "listen_language": "auto",        # auto / ru / uk / en
@@ -201,6 +202,8 @@ class Settings:
                 data = {}
         if "text_px" not in data and isinstance(data.get("font_size"), (int, float)):
             data["text_px"] = data["font_size"] * 4 / 3     # до версии 3.0 размер текста задавался в пунктах
+        if data.get("listen_stt_engine") == "groq":         # раньше облаком был только Groq
+            data.update(listen_stt_engine="cloud", stt_services={"groq": True})
         with self._lock:
             vals = dict(DEFAULTS)
             for k, v in data.items():
@@ -265,7 +268,7 @@ RANGES = {
 }
 CHOICES = {
     "backend": ("subscription", "api", "provider"), "provider_vision": ("auto", "yes", "no"), "theme": ("dark", "midnight", "black", "warm", "light", "paper"), "monitor": ("mouse", "primary", "all"),
-    "mic_stt_engine": ("local", "groq"), "listen_stt_engine": ("local", "groq"),
+    "mic_stt_engine": ("local", "groq"), "listen_stt_engine": ("local", "cloud"),
     "groq_stt_model": ("whisper-large-v3-turbo", "whisper-large-v3"),
     "lecture_limit": ("local", "wait"), "lecture_keep_audio": ("0", "3", "7", "always"),
     "answer_length": ("short", "normal", "long"), "answer_tone": ("friendly", "neutral", "formal"),

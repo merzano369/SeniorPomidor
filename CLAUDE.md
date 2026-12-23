@@ -109,12 +109,27 @@
     `model_cached`/`download_with_progress`/`delete_model`, `hardware_info` (nvidia-smi), `recommend`,
     видеокарта (`setup_gpu(report)`, `gpu_selftest`, `gpu_libs_setup`), `load_whisper` под `_LOAD_LOCK`,
     `Transcriber` (микрофон, `request_model`), `ListenTranscriber` (F7, `request_model`, `compare`).
-  - `stt_groq.py` — распознавание в облаке Groq (`S.listen_stt_engine` / `S.mic_stt_engine` = "groq", по умолчанию
-    "local"; модель `S.groq_stt_model`): `GroqWhisper` с интерфейсом faster-whisper (multipart на urllib, WAV в памяти,
-    тишина вырезается локально — `vad_filter` в Groq не уходит), ключ — `providers.load_key("groq")`. Отказ →
-    `GroqError.notice` + общая пауза `_pause` (429 — по retry-after, сеть/5xx — 30 с, ключ — 10 мин или до нового
-    ключа), тот же кусок распознаёт локальная модель (`stt.CloudFirst`, `_load_local`/`_local_model` — лениво).
-    Язык определяется тем же запросом (без `pick_language` — иначе два запроса на вопрос).
+  - `services/` — **облачное распознавание (F7 и расшифровка пары)**. Остальная программа зовёт только
+    `router.transcribe(audio, purpose, language=None, terms=())` → `Result(segments [(start, end, текст)], language, service, model)`;
+    `purpose` — `"lecture"` или `"f7"`. Облако не может: `"f7"` распознаёт компьютер (`router.connect` — его подключает
+    `ListenTranscriber`), `"lecture"` получает `Unavailable` (`reason`: limit, offline, none, bad, local; `retry_at` — когда пробовать снова,
+    None — само не пройдёт); расшифровать пару на компьютере — дело того, кто её расшифровывает.
+    - `__init__.py` — `ORDER`: порядок сервисов, у каждой задачи своя строка. **Новый сервис** — файл `<id>.py` (класс от
+      `base.Service`, в конце `service = Класс()`) и его id в `ORDER`; карточка в настройках, «Сравнить», паузы и учёт появятся сами.
+      `router.service(id)` — объект сервиса, `limits(known)` — его лимиты.
+    - `base.py` — `Service` и `Refusal(kind)`: limit → пауза до обновления, money → выключен до «Проверить», key → до смены ключа,
+      net → 30 с, bad → этот звук следующему. Два разных сервиса подряд без связи — остальных не спрашиваем.
+    - `usage.py` — учёт лимитов, `workspace/stt_usage.json` (запись ДО отправки; ключа там нет, только его отпечаток). Сутки: Google —
+      по Калифорнии (перевод часов посчитан вручную: tzdata в Windows нет), Cloudflare — UTC, Groq — скользящие час и 24 часа. Пара уходит
+      дальше на 95 % и оставляет F7 запас в Groq (`Limit.reserve`); F7 останавливает только отказ самого сервиса. Паузы у пары и F7
+      раздельные, выключение — общее.
+    - Звук уходит, только если `S.listen_stt_engine == "cloud"`, есть ключ и `S.stt_services[id]` — True (ключ Gemini для ответов — ещё
+      не разрешение). В сообщения и журнал ключи и номера счетов не попадают (`Service.clean`), `ProviderError.body` не показывать.
+    - С настоящим ключом проверен только Groq; Google, Cloudflare и Deepgram — по документации и на подставных ответах.
+      Google может не дать термины и время слов вместе — тогда `terms_or_times`: остаются термины, весь кусок — один сегмент.
+  - `stt_groq.py` — только голосовые команды через Groq (`S.mic_stt_engine` = "groq", по умолчанию "local"): `command_text`, тишина
+    вырезается локально; отказ → `GroqError` + пауза в том же `usage` (задача "mic"), фразу распознаёт компьютер (`stt.CloudFirst`).
+    Модель `S.groq_stt_model` и ключ — общие с `services/groq.py`. Язык определяется тем же запросом (иначе два запроса на вопрос).
 - `app/system/` — работа с Windows:
   - `winsys.py` — Windows: `CaptureGuard` (невидимость), окно-инструмент, `SingleInstance` (мьютекс + события
     Show/Quit), известные папки, ярлыки через PowerShell/WScript.Shell, журнал (`setup_log`: tee в
@@ -170,7 +185,7 @@
 - `app/commands.py` — голосовые команды: `parse(фраза, язык)` → (действие, остаток). Слова — в файле языка (`commands`), язык —
   `S.language`: program (как язык программы) / auto (любой) / код. Новое действие — группа в `GROUPS` + слова во всех языках
   + строка в `App.command`.
-- `workspace/` — рабочая папка (настройки, материалы, журнал, инструкции Claude, `gpu_ok.txt`/`gpu_fail.txt`).
+- `workspace/` — рабочая папка (настройки, материалы, журнал, учёт лимитов распознавания `stt_usage.json`, инструкции Claude, `gpu_ok.txt`/`gpu_fail.txt`).
 - `Zip/senior_pomidor.zip` — архив для друзей (без `.venv`, `workspace`, `tests`).
 
 ## Правила кода

@@ -198,7 +198,7 @@ Saved in `workspace\settings.json` and applied immediately.
 - **Answer tone**: length, tone, language, your own wishes; under “More”: notebook-style solutions, formulas, your own
   instructions.
 - **Speech recognition**: what to listen to (computer sound or microphone), language, the model on your computer (download,
-  select, delete) or Groq online; microphone, wake words, seconds before and after F7, “Compare models”.
+  select, delete) or cloud services; microphone, wake words, seconds before and after F7, “Compare models”.
 - **AI models**: who answers — Claude by subscription, Claude by key or another service; the model, how much it thinks,
   a screenshot with each question.
 - **Appearance**: background opacity, text size, clicks passing through the window, **colors** (Graphite, Midnight, Black, Warm,
@@ -224,18 +224,29 @@ Keys are stored in `workspace\api_keys.json` on your computer and are never show
   start its server (screenshots need a model with vision, such as `llama3.2-vision`).
 - Scans and images in materials are still read by Claude Code (if it is installed).
 
-## Speech recognition through Groq
+## Speech recognition in the cloud
 
-Without an NVIDIA graphics card, F7 questions are recognized faster by the Groq cloud (the same Whisper large-v3 models). Off by
-default.
+Without an NVIDIA graphics card, cloud services recognize F7 questions faster. Off by default. You can connect one service or several:
 
-1. Settings → “Speech recognition” → “Groq” → “Add a key” → paste the key, “Save”.
-2. Click “Select” in the same place.
-3. “Check Groq” shows the response time; “Compare models” (section “Model comparison and graphics card”) puts Groq next to local
-   models on your latest recording.
+| Service | Model | Without paying | Key |
+|---|---|---|---|
+| Groq | Whisper large-v3 | 100 requests and 2 hours of sound a day | console.groq.com/keys |
+| Google | Gemini Transcribe 1 | 300 requests a day | aistudio.google.com |
+| Deepgram | Nova-3 | one-time $200 credit | console.deepgram.com |
+| Cloudflare | Whisper large-v3-turbo | about 3.5 hours of sound a day | dash.cloudflare.com (token and Account ID) |
 
-If Groq does not respond or the limit runs out, the same piece is recognized on your computer. For “Claude, …” commands Groq is
-turned on separately: then every phrase from the microphone goes to the cloud, and the request limit runs out faster.
+1. Settings → “Speech recognition” → “Cloud services”.
+2. On the service card: “Add a key” → paste the key, “Save” → turn on “Send sound here”. A key alone does not send anything.
+3. “Check” shows the response time, and the card shows how much of the limit is left and when it renews. “Compare models” (section
+   “Model comparison and graphics card”) puts the services next to local models on your last F7 question or on a piece of a recorded
+   class.
+
+F7 asks Groq, then Google, then Deepgram. If a service does not respond or its limit runs out, the next one gets the same piece, and
+your computer comes last. A recorded class is transcribed by the same enabled services, in a different order: Google, Cloudflare, Groq,
+Deepgram. For “Claude, …” commands Groq is turned on separately: then every phrase from the microphone goes to the cloud, and the
+request limit runs out faster.
+
+On the free plan Google may use the sound to improve its products, and people may review it.
 
 ## If something is wrong
 
@@ -275,8 +286,9 @@ development.
 
 ## Privacy
 
-Your voice and computer sound are recognized locally and go nowhere, unless you turn on recognition through Groq yourself: then
-recordings are sent to its server (the recorded question for F7, every phrase from the microphone for commands). Claude, or the
+Your voice and computer sound are recognized locally and go nowhere, unless you turn on cloud recognition yourself: then
+recordings are sent only to the services you turned on (the recorded question for F7, the sound of a recorded class without pauses, every phrase from the microphone for commands —
+to Groq), with the language and terms from your materials. Claude, or the
 provider you chose, gets only the recognized text of the question, the screenshot and your materials, and only when you address
 “Claude”, type a question or press F7. The log (`workspace\overlay.log`, only on your computer) contains service messages, the
 text of “Claude, …” commands and recognized F7 questions, without the answers and without other speech from the microphone. Keys
