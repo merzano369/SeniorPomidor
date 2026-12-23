@@ -1,15 +1,24 @@
 # -*- coding: utf-8 -*-
 """Розділ «Пара» в головному вікні: кнопки запису й те, що вікно про нього показує (поля й дії - на початку web/pair.js).
-Сам запис - app/speech/recorder.py. Усе тут працює в потоці логіки; Recorder повідомляє про себе через ui_q."""
+Сам запис - app/speech/recorder.py, розшифровка - app/speech/lecture_stt.py. Усе тут працює в потоці логіки; вони повідомляють про
+себе через ui_q."""
+
+import threading
 
 from ..config import S
 from ..db import memory
 from ..phrase import phrase
-from ..speech import recorder, stt
+from ..speech import lecture_stt, recorder, stt
 from ..speech.audio import clean_loopback_name
 
-NOT_YET = "Чтобы ответить, о чём речь, нужна расшифровка записи, а делать её программа пока не умеет. Сам звук записывается."
+NOT_YET = "Отвечать, о чём речь, программа пока не умеет. Запись и расшифровка идут как обычно."
 STOP_WAIT = 12                  # скільки чекати на виході, поки допишеться останній шматок, с
+
+
+def clock(secs):
+    """12:05, 1:02:05 - як у вікні."""
+    h, m, s = secs // 3600, secs // 60 % 60, secs % 60
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
 class PairControl:
@@ -21,6 +30,8 @@ class PairControl:
         self.subject = ""
         self.names = []
         self.checked = False                    # чи питали про пару, яку обірвав збій
+        self.stt = None                         # LectureTranscriber, з'являється разом із розпізнаванням F7
+        self.text = None                        # розшифровка на екрані: {"id", "title", "lines"}
 
     @property
     def live(self):
@@ -30,6 +41,24 @@ class PairControl:
         """(номер пари, мить) для запитання, поставленого під час запису; інакше (None, None)."""
         rec = self.rec
         return (rec.lecture_id, rec.at_ms()) if rec and rec.recording else (None, None)
+
+    def start_stt(self):
+        """Розшифровка записаних пар - у тлі, від запуску програми."""
+        app = self.app
+        self.stt = lecture_stt.LectureTranscriber(
+            app.listen_tr, app.listen_pause, live=lambda: self.moment()[0], ready=lambda: app.listen_model_state[0] in ("ready", "error"),
+            tell=lambda what, lecture_id, value: app.ui_q.put(("call", lambda: self._on_text(what, lecture_id, value))))
+        self.stt.start()
+
+    def _on_text(self, what, lecture_id, value):
+        if what == "notice":
+            self.app.toast(value, "info")
+        elif self.rec and self.rec.lecture_id == lecture_id:
+            self._send_text()
+        else:
+            self.app._send_past()
+            if self.text and self.text["id"] == lecture_id:
+                self.show_transcript(lecture_id)
 
     def act(self, action, value=None):
         """Натиснута кнопка -> чи вона звідси."""
@@ -45,6 +74,12 @@ class PairControl:
         elif action == "quit":
             self.stop("finish")
             self.app.leave(value)
+        elif action == "model":
+            self._download_model()
+        elif action == "transcript":
+            self.show_transcript(int(value or self.app.note["lecture_id"]))
+        elif action == "copy" and self.text:
+            self._copy_text()
         else:
             return False
         return True
@@ -73,6 +108,7 @@ class PairControl:
         self._run(rec)
         rec.command("resume")
         print("[запис пари] почато, пара", rec.lecture_id)
+        self._ask_model()
 
     def _recorder(self, lecture_id):
         def told(state):
@@ -81,8 +117,9 @@ class PairControl:
         return rec
 
     def _run(self, rec):
-        self.rec, self.state, self.asked = rec, rec.state(), 0
+        self.rec, self.state, self.asked, self.text = rec, rec.state(), 0, None
         self.show()
+        self._send_text()
         rec.start()
 
     def stop(self, how):
@@ -132,9 +169,72 @@ class PairControl:
             data = {"stage": "before", "secs": 0, "paused": False, "silent": 0, "note": "", "doc": None}
         else:
             st = self.state
-            data = {"stage": "live", "done": 0, "about": [], "lines": [], **{k: st[k] for k in ("secs", "paused", "silent", "note")},
+            data = {"stage": "live", "about": [], **{k: st[k] for k in ("secs", "paused", "silent", "note")},
                     "device": st["device"] or S.listen_device or clean_loopback_name(self.app.sysaudio.default_name)}
         self.app.web.send("pair", {**data, "subject": self.subject, "subjects": self.names})
+
+    # ------------------------------------------------------------ розшифровка
+    def _send_text(self):
+        """Розшифровка пари, яка записується: абзаци й до якої секунди все розшифровано без пропусків."""
+        try:
+            lines, done = self._lines(self.rec.lecture_id)
+        except memory.LectureError as e:
+            print("[память лекций]", e)
+            return
+        self.app.web.send("pair", {"lines": lines, "done": done})
+
+    @staticmethod
+    def _lines(lecture_id):
+        """-> (абзаци: один шматок - один абзац, секунда першого пропуску або кінця)."""
+        chunks = memory.transcript(lecture_id)
+        done = next((c["start_ms"] for c in chunks if c["text"] is None),
+                    chunks[-1]["start_ms"] + chunks[-1]["duration_ms"] if chunks else 0)
+        return [{"t": c["start_ms"] // 1000, "text": c["text"]} for c in chunks if c["text"]], done // 1000
+
+    def show_transcript(self, lecture_id):
+        """Екран «Розшифровка» минулої пари; назад - ще раз «Пара»."""
+        try:
+            lecture, (lines, _) = memory.lecture(lecture_id), self._lines(lecture_id)
+        except memory.LectureError as e:
+            self.app.toast(e.args[0], "warn")
+            return
+        if not lecture or self.rec:
+            return
+        title = self.app.pair_title(lecture)
+        self.text, self.app.note = {"id": lecture_id, "title": title, "lines": lines}, None
+        self.app.web.send("pair", {"stage": "text", "subject": lecture["subject"] or "", "secs": lecture["duration_ms"] // 1000,
+                                   "doc": {"title": title, "sections": []}, "lines": lines})
+
+    def _copy_text(self):
+        text = "\n\n".join([self.text["title"], *(f"{clock(x['t'])}  {x['text']}" for x in self.text["lines"])])
+        if self.app._to_clipboard(text):
+            self.app.web.send("pair", {"copied": True})
+        else:
+            self.app.toast("Не получилось скопировать, попробуй ещё раз", "warn")
+
+    # --- модель про запас: без інтернету або коли ліміти хмари закінчаться
+    def _ask_model(self):
+        """Один раз, під час першої пари. Запис уже йде й відповіді не чекає."""
+        name = stt.listen_model_name(stt.whisper_device())
+        if S.lecture_model_asked or stt.model_cached(name) or self.app.listen_tr.switching:
+            return
+        S.update(lecture_model_asked=True)
+        self.app.web.send("ask_model", {"text": phrase(
+            "Если интернет пропадёт или лимиты закончатся, пару распознает сам компьютер. Для этого нужно один раз скачать модель: {size}.",
+            size=stt.fmt_size(stt.model_size_bytes(name)))})
+
+    def _download_model(self):
+        name = stt.listen_model_name(stt.whisper_device())
+
+        def work():
+            try:
+                stt.download_with_progress(name, lambda p: None)
+                said = ("Модель скачана: теперь пару может распознать и сам компьютер", "check")
+            except Exception as e:
+                said = (phrase("Модель не скачалась: {err}", err=stt.short_err(e)), "warn")
+            self.app.ui_q.put(("call", lambda: self.app.toast(*said)))
+        threading.Thread(target=work, daemon=True, name="lecture-model").start()
+        self.app.toast("Модель скачивается, записи это не мешает", "info")
 
     def _load_names(self):
         try:

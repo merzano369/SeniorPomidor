@@ -33,6 +33,10 @@ class LectureError(Exception):
     """Дія з пам'яттю лекцій не вдалася; текст - готове пояснення для людини."""
 
 
+class LectureGone(LectureError):
+    """Пару видалили, поки з нею працювали."""
+
+
 # ---------------------------------------------------------------- підключення
 
 def _version(db):
@@ -213,12 +217,17 @@ def set_subject(lecture_id, subject_id):
 
 
 def _lectures(where, *args):
-    """note - конспект є; saved - його останню версію вже збережено у файл."""
+    """note - конспект є; saved - його останню версію вже збережено у файл; text_ms - скільки вже розшифровано,
+    queue - скільки шматків ще чекають розшифровки."""
     last = "(SELECT id FROM note WHERE lecture_id = l.id ORDER BY created_at DESC, id DESC LIMIT 1)"
     with _db() as db:
         rows = _rows(db.execute(f"""
             SELECT l.id, l.subject_id, s.name AS subject, l.title, l.summary, l.started_at, l.status,
                    (SELECT coalesce(max(start_ms + duration_ms), 0) FROM chunk WHERE lecture_id = l.id) AS duration_ms,
+                   (SELECT coalesce(sum(c.duration_ms), 0) FROM chunk c JOIN transcript t ON t.chunk_id = c.id
+                    WHERE c.lecture_id = l.id) AS text_ms,
+                   (SELECT count(*) FROM chunk c LEFT JOIN transcript t ON t.chunk_id = c.id
+                    WHERE c.lecture_id = l.id AND t.chunk_id IS NULL) AS queue,
                    {last} IS NOT NULL AS note, EXISTS (SELECT 1 FROM export WHERE note_id = {last}) AS saved
             FROM lecture l LEFT JOIN subject s ON s.id = l.subject_id
             WHERE {where} ORDER BY l.started_at DESC, l.id DESC""", args))
@@ -313,11 +322,11 @@ def set_chunk_duration(chunk_id, duration_ms):
 
 
 def pending_chunks(lecture_id=None):
-    """Шматки без розшифровки, старі спершу. duration_ms = 0: шматок ще пишеться або його обірвав збій."""
+    """Шматки без розшифровки, старі спершу; status - їхньої пари. duration_ms = 0: шматок ще пишеться або його обірвав збій."""
     with _db() as db:
         rows = _rows(db.execute("""
-            SELECT c.id, c.lecture_id, c.start_ms, c.duration_ms, c.audio_path
-            FROM chunk c LEFT JOIN transcript t ON t.chunk_id = c.id
+            SELECT c.id, c.lecture_id, c.start_ms, c.duration_ms, c.audio_path, l.status
+            FROM chunk c JOIN lecture l ON l.id = c.lecture_id LEFT JOIN transcript t ON t.chunk_id = c.id
             WHERE t.chunk_id IS NULL AND (:l IS NULL OR c.lecture_id = :l)
             ORDER BY c.lecture_id, c.start_ms""", {"l": lecture_id}))
     for r in rows:
@@ -327,12 +336,60 @@ def pending_chunks(lecture_id=None):
 
 def save_transcript(chunk_id, text, model):
     """Текст шматка; повторний виклик замінює його. З останнім шматком завершеної пари оновлюється пошук."""
+    save_transcripts([(chunk_id, None, text)], model)
+
+
+def save_transcripts(texts, model):
+    """[(номер шматка, audio_path, текст)], розпізнані разом: зберігаються всі або жодного. Пару тим часом видалили - LectureGone:
+    номер видаленого шматка база віддає новому, тому звіряється й файл (None - не звіряти)."""
     with _db(write=True) as db:
-        db.execute("""INSERT INTO transcript(chunk_id, text, model, created_at) VALUES (?,?,?,?)
-                      ON CONFLICT(chunk_id) DO UPDATE SET text = excluded.text, model = excluded.model,
-                                                          created_at = excluded.created_at""",
-                   (chunk_id, text, model, _now()))
-        _index_if_transcribed(db, db.execute("SELECT lecture_id FROM chunk WHERE id = ?", (chunk_id,)).fetchone()[0])
+        lectures = set()
+        for chunk_id, path, text in texts:
+            row = db.execute("SELECT lecture_id, audio_path FROM chunk WHERE id = ?", (chunk_id,)).fetchone()
+            if not row or path and row[1] != os.path.relpath(path, LECTURES_DIR):
+                raise LectureGone(phrase("Этой пары больше нет."))
+            lectures.add(row[0])
+            db.execute("""INSERT INTO transcript(chunk_id, text, model, created_at) VALUES (?,?,?,?)
+                          ON CONFLICT(chunk_id) DO UPDATE SET text = excluded.text, model = excluded.model,
+                                                              created_at = excluded.created_at""",
+                       (chunk_id, text, model, _now()))
+        for lecture_id in lectures:
+            _index_if_transcribed(db, lecture_id)
+
+
+def transcript(lecture_id):
+    """Уся пара по шматках: start_ms, duration_ms, text (None - ще в черзі)."""
+    with _db() as db:
+        return _rows(db.execute("""SELECT c.start_ms, c.duration_ms, t.text FROM chunk c LEFT JOIN transcript t ON t.chunk_id = c.id
+                                   WHERE c.lecture_id = ? ORDER BY c.start_ms""", (lecture_id,)))
+
+
+def drop_audio(days):
+    """Прибрати звук, розшифрований days днів тому або раніше, - лише завершених пар. Нерозшифрований звук не чіпається ніколи.
+    -> скільки файлів видалено; зайнятий файл лишається до наступного разу."""
+    until = (datetime.datetime.now() - datetime.timedelta(days=days)).isoformat(timespec="seconds")
+    with _db() as db:
+        old = db.execute("""SELECT c.id, c.audio_path FROM chunk c JOIN lecture l ON l.id = c.lecture_id
+                            JOIN transcript t ON t.chunk_id = c.id
+                            WHERE l.status = 'finished' AND c.audio_path IS NOT NULL AND t.created_at <= ?""", (until,)).fetchall()
+    gone, count = [], 0
+    for chunk_id, path in old:
+        path = os.path.join(LECTURES_DIR, path)
+        if not _key(path).startswith(_key(LECTURES_DIR) + os.sep):      # шлях у базі зіпсовано: чужих файлів не чіпаємо
+            continue
+        try:
+            os.remove(path)
+            count += 1
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            print("[память лекций] звук не удалился:", e)
+            continue
+        gone.append((chunk_id,))
+    if gone:
+        with _db(write=True) as db:
+            db.executemany("UPDATE chunk SET audio_path = NULL WHERE id = ?", gone)
+    return count
 
 
 def _index_if_transcribed(db, lecture_id):

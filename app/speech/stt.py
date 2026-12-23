@@ -582,6 +582,22 @@ def pick_language(model, audio, allowed, vad=None):
     return max(ok, key=lambda p: p[1])[0] if ok else None
 
 
+def loses_sound(audio, spans):
+    """Фильтр тишины оставил spans [(начало, конец)]. Выкинул ли он хотя бы полсекунды звука, который явно слышен над шумом?
+    Тогда он путает тихую или невнятную речь с тишиной, и верить ему нельзя."""
+    w = 1600  # окна по 0,1 с
+    n = len(audio) // w
+    if n < 5:
+        return False
+    covered = np.zeros(n * w, bool)
+    for a, b in spans:
+        covered[a:b] = True
+    rms = np.sqrt(np.mean(audio[: n * w].reshape(n, w).astype(np.float64) ** 2, axis=1))
+    audible = rms > max(float(np.percentile(rms, 10)) * 2, 1e-3)
+    dropped = audible & (covered.reshape(n, w).mean(axis=1) < 0.5)
+    return bool(dropped.sum() * 0.1 >= 0.3)
+
+
 GROQ = "groq"
 GROQ_WHERE = phrase("Groq (облако)")
 
@@ -1000,25 +1016,14 @@ class ListenTranscriber(CloudFirst, threading.Thread):
         self.ui_q.put(("listen_model", "upgraded", model_where(want, where)))
 
     def _vad_ok(self, audio):
-        """Можно ли доверять фильтру тишины. Если он выкидывает хотя бы полсекунды звука, который явно слышен
-        над шумом, — значит, путает тихую или невнятную речь с тишиной. Тогда распознаём всю запись без него."""
+        """Можно ли доверять фильтру тишины; нет — распознаём всю запись без него."""
         try:
             import_whisper()    # с Groq это может быть первый импорт — только под общей блокировкой
             from faster_whisper.vad import get_speech_timestamps, VadOptions
             ts = get_speech_timestamps(audio, VadOptions(**self.VAD))
         except Exception:
             return True
-        w = 1600  # окна по 0,1 с
-        n = len(audio) // w
-        if n < 5:
-            return True
-        covered = np.zeros(n * w, bool)
-        for t in ts:
-            covered[t["start"]:t["end"]] = True
-        rms = np.sqrt(np.mean(audio[: n * w].reshape(n, w).astype(np.float64) ** 2, axis=1))
-        audible = rms > max(float(np.percentile(rms, 10)) * 2, 1e-3)
-        dropped = audible & (covered.reshape(n, w).mean(axis=1) < 0.5)
-        return dropped.sum() * 0.1 < 0.3
+        return not loses_sound(audio, [(t["start"], t["end"]) for t in ts])
 
     def _transcribe(self, audio, model=None):
         """→ (текст, язык, ошибка). При сбое видеокарты — переходит на процессор и повторяет."""
@@ -1047,15 +1052,36 @@ class ListenTranscriber(CloudFirst, threading.Thread):
                 print("[stt]", err)
                 if own and attempt == 1 and self._where == "видеокарта":  # видеокарта сбоит — на процессор
                     try:
-                        self.model, self._where = load_whisper(self.model_name, "cpu", cpu_threads=self.threads)
-                        model = self.model
-                        self.ui_q.put(("listen_model", "ready", phrase("{name} · процессор (видеокарта дала сбой)",
-                                                                       name=self.model_name)))
+                        model = self._to_cpu()
                         continue
                     except Exception as e2:
                         err = phrase("ошибка распознавания: {err}", err=e2)
                 break
         return "", lang, err
+
+    def _to_cpu(self):
+        self.model, self._where = load_whisper(self.model_name, "cpu", cpu_threads=self.threads)
+        self.ui_q.put(("listen_model", "ready", phrase("{name} · процессор (видеокарта дала сбой)", name=self.model_name)))
+        return self.model
+
+    # --- расшифровка пары (lecture_stt.py) — той же моделью, между вопросами
+    def load_model(self):
+        """F7 распознаёт облако, и модель ещё не в памяти."""
+        if self.model is None:
+            self._load_local()
+
+    def recognize_part(self, audio, language):
+        """Порция речи без длинных пауз → ([текст], язык). Звать, держа lock."""
+        for attempt in (1, 2):
+            try:
+                lang = language or pick_language(self.model, audio, S.listen_languages)
+                segs, _ = self.model.transcribe(audio, language=lang, beam_size=1, vad_filter=False,
+                                                condition_on_previous_text=False, hotwords=self.hotwords or None)
+                return [s.text for s in segs], lang
+            except Exception:
+                if attempt == 2 or self._where != "видеокарта":
+                    raise
+                self._to_cpu()
 
     def compare(self, audio, names, report):
         """«Сравнить»: распознать одну запись несколькими моделями. report(имя, текст, секунды распознавания, ошибка, секунды всего).

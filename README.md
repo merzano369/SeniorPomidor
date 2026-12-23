@@ -260,8 +260,14 @@ the list of saved files; your chats and F7 hints are kept there too. There is se
 the database itself sends nothing anywhere.
 
 The “Class” section records the computer sound during a class (never the microphone): start, pause, finish. The sound is kept in
-`workspace\lectures`, about 180 MB per class; it is not sent anywhere and is never deleted automatically. The recording survives
-switching headphones, laptop sleep and a program crash. Transcribing it and making notes are still in development.
+`workspace\lectures`, about 180 MB per class. The recording survives switching headphones, laptop sleep and a program crash.
+
+The class turns into text by itself: paragraphs appear while it is still being recorded, and clicking a class in the list opens the
+finished transcript. The cloud services you enabled in the settings do the work: they get only the sound without pauses, the language
+and your terms. When the limits run out or the internet is gone for more than three minutes, your computer transcribes the class itself
+without getting in the way of F7 (or waits — you choose in the settings). Transcribed sound is deleted after 3 days (settings →
+“Speech recognition” → “Class recording”); sound that has not been transcribed is never deleted automatically. Making notes is still in
+development.
 
 - Diagram of the tables: [`senior-pomidor-er.mmd`](app/db/senior-pomidor-er.mmd) (GitHub shows it as a picture).
 - Tables: [`memory_schema.sql`](app/db/memory_schema.sql), functions: [`memory.py`](app/db/memory.py), search:
