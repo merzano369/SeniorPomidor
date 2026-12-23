@@ -233,7 +233,7 @@ function Main {
         throw "Библиотеки не поставились (код $pipCode). Чаще всего — нет интернета или его режет антивирус/прокси. Запусти установку ещё раз: она продолжит."
     }
     $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    & $VPy -c "import faster_whisper, sounddevice, mss, PIL, pynput, matplotlib, pypdf, webview, pystray, numpy" 2>$null
+    & $VPy -c "import faster_whisper, sounddevice, mss, PIL, pynput, matplotlib, pypdf, webview, pystray, numpy, websockets" 2>$null
     $ok = ($LASTEXITCODE -eq 0)
     $ErrorActionPreference = $old
     if (-not $ok) { Emit "FAIL" "imports"; throw "Библиотеки поставились не все — запусти установку ещё раз." }

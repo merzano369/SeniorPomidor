@@ -94,6 +94,7 @@ html.sq3 #tabs button { padding: 0 14px; } html.sq3 #tabs button > svg { display
 #feedListen { padding-top: 16px; } #feedListen .card { gap: 12px; } #feedListen .card + .card { margin-top: 26px; } #feedListen .card:not(.cur) .acts { margin-bottom: -22px; }
 #recb { padding: 4px 6px 4px 16px; min-height: 52px; border-radius: 20px; background: color-mix(in srgb, var(--accent) 16%, transparent); display: flex; align-items: center; gap: 12px; }
 #recTxt { font-weight: 500; white-space: nowrap; } #recT { font-family: var(--mono); font-size: 14px; } #recTxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .wave { flex: 1; min-width: 0; width: 0; height: 20px; }
+#recSay { flex: 1; min-width: 0; display: flex; justify-content: flex-end; overflow: hidden; white-space: nowrap; color: var(--muted); } #recSay > span { flex: none; min-width: 100%; }
 .heardq { display: flex; align-items: flex-start; gap: 8px; } .heardq > div { flex: 1; min-width: 0; } .heardq .ib { margin-right: -8px; }
 .heardq small, .tipc > small { display: block; font-size: 13px; line-height: 18px; color: var(--muted); }
 .heardq .qtext { margin-top: 4px; padding: 0; background: none; border-radius: 0; font-size: .93em; line-height: 1.5; color: var(--muted); } .heardq .thumb { margin-top: 8px; }

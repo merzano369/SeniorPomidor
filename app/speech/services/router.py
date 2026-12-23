@@ -165,6 +165,39 @@ def transcribe(audio, purpose, language=None, terms=()):
     return Result(_tidy(segs, len(audio) / RATE), lang or "", LOCAL, model)
 
 
+# ---------------------------------------------------------------- наживо (app/speech/live.py)
+
+TIMES = 20      # за сколько последних вопросов показывать среднее время
+
+
+def live_next(tried=()):
+    """Кому отдать вопрос наживо: первый подключённый сервис из строки "live", которого ещё не пробовали и который не на паузе."""
+    return next((s for s in connected("live") if s.id not in tried and not usage.blocked(s, "live")), None)
+
+
+def live_count(stream):
+    """Учесть звук, отправленный с прошлого раза."""
+    secs, stream.counted = (stream.sent - stream.counted) / RATE, stream.sent
+    if secs > 0:
+        usage.record(stream.service, secs, live=True)
+
+
+def live_refused(s, e):
+    _refused(s, ("live",), e)
+
+
+def live_answered(s, seconds):
+    """Текст пришёл через seconds после нажатия «закончить»."""
+    usage.answered(s, "live")
+    usage.learn(s, live_times=[*usage.known(s).get("live_times", []), round(seconds, 2)][-TIMES:])
+
+
+def live_time(s):
+    """Среднее время последних вопросов, с; None — их ещё не было."""
+    times = usage.known(s).get("live_times")
+    return sum(times) / len(times) if times else None
+
+
 def check(s):
     """«Проверить»: 2 секунды тихого гудка → сколько секунд ждали. Удачно — сервис снова в работе. Отказ — Refusal."""
     t = np.arange(RATE * 2) / RATE

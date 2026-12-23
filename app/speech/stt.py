@@ -22,6 +22,7 @@ import numpy as np
 
 from ..config import S, WORKDIR, HERE, read_text, write_text
 from ..i18n import command_language
+from . import live
 from .services import router
 from .stt_groq import DOWN, command_text, cut_silence
 from ..textfmt import strip_tail_junk
@@ -600,6 +601,7 @@ def loses_sound(audio, spans):
 
 
 GROQ = "groq"
+LIVE = "live:"      # «Сравнить»: распознавание, пока запись звучит
 GROQ_WHERE = phrase("Groq (облако)")
 CLOUD_WHERE = phrase("облако")
 
@@ -1124,11 +1126,16 @@ class ListenTranscriber(CloudFirst, threading.Thread):
 
     def compare(self, audio, names, report):
         """«Сравнить»: распознать одну запись несколькими моделями. report(имя, текст, секунды распознавания, ошибка, секунды всего).
-        Имя — модель Whisper или id подключённого облачного сервиса."""
+        Имя — модель Whisper, id подключённого облачного сервиса или "live:" + id: запись звучит для него с обычной скоростью,
+        а время — от конца записи до текста."""
         cloud = {s.id: s for s in router.connected()}
         for name in names:
             t0 = time.time()
             try:
+                if name.startswith(LIVE):
+                    text, _, secs = live.play(router.service(name[len(LIVE):]), audio, terms=self._terms())
+                    report(name, text, secs, None, time.time() - t0)
+                    continue
                 if name in cloud:
                     r = router.ask(cloud[name], self._without_pauses(audio), self._language(), self._terms())
                     report(name, self._text(r.segments), time.time() - t0, None, time.time() - t0)

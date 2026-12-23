@@ -472,6 +472,9 @@ const H = {
     $("recT").textContent = st.rec ? p.time || "" : "";
     if (p.on) { st.recLevels.push(Math.max(0, Math.min(1, p.level || 0))); st.recLevels = st.recLevels.slice(-80); } else st.recLevels = [];
     drawState();
+    // распознаём наживо — вместо «Записываю вопрос» и волны последние услышанные слова
+    const say = p.on && p.say || "";
+    $("recSay").hidden = !say; $("recTxt").hidden = $("wave").hidden = !!say; $("recSay").firstElementChild.textContent = say;
     if (p.on) drawWave($("wave"), st.recLevels, st.tail ? "--teal" : "--accent");
     if (start) toLast();
   },

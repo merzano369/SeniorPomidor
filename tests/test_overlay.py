@@ -754,7 +754,7 @@ def test_speech_refusals():
         fake.now += 31
         assert f7() == ("groq", ["groq"])
         fake.replies["google"] = [LOST]
-        assert f7((400, {})) == ("deepgram", ["groq", "google", "deepgram"])       # ответил хоть кто-то — интернет есть
+        assert f7((400, {})) == ("local", ["groq", "google"]) and f7() == ("groq", ["groq"])      # ответил хоть кто-то — интернет есть
         # неподходящий ключ не уходит в сеть
         fake.clear()
         fake.pv.save_key("groq", "gsk_ключ\n1")
@@ -861,7 +861,7 @@ def test_speech_order():
             if name != "deepgram":
                 fake.pv.save_key(name, "")
         fake.asked()
-        assert pair() == "deepgram" and router.transcribe(TONE, "f7").service == "deepgram"
+        assert pair() == "deepgram" and router.transcribe(TONE, "f7").service == "local"      # записанный вопрос — Groq, Google, компьютер
         fake.pv.save_key("deepgram", "")
         fake.asked()
         fake.notices.clear()
@@ -2740,6 +2740,11 @@ def test_system_audio_tap():
     now = time.time()
     audio, rate, name = sa.segment(now - 2, now + 1)
     assert rate == 48000 and len(audio) >= 2400 * 9 and all((a == b).all() for (_, a), b in zip(got, copies))
+    # F7 наживо читає той самий звук із пам'яті: запис пари від цього не міняється
+    from app.speech.live import Feed
+    f = Feed(sa, now - 1)
+    assert len(f.read(time.time(), final=True)) > 0 and f.device == (dev["name"], 48000)
+    assert len(got) == 9 and all((a == b).all() for (_, a), b in zip(got, copies))
     sa.paused = True                                        # прослуховування на паузі: у пам'яті - нічого, запис триває
     sa.update_keep()
     time.sleep(0.02)
@@ -2779,6 +2784,264 @@ def test_system_audio_tap():
     assert [d["name"] for d in sa.devices] == [dev["name"], "Нові [Loopback]"] and sa.devices[0]["chunks"] is dev["chunks"] and not sa.devices[1]["chunks"]
     sa.close()
     assert not sa.devices
+
+
+# ---------------------------------------------------------------- F7 наживо (підставний сервер - tests/fake_live.py)
+
+def loud_tone(t):
+    return 0.3 * np.sin(2 * np.pi * 440 * t)
+
+
+LIVE_KEYS = {"google": "gemini", "elevenlabs": "elevenlabs", "deepgram": "deepgram"}
+
+
+@contextmanager
+def live_server():
+    from fake_live import FakeLive
+    from app.ai import providers
+    from app.speech.services import elevenlabs, router, usage
+    srv = FakeLive()
+    srv.kinds = [router.service(sid) for sid in LIVE_KEYS]
+    urls, real = [s.live.URL for s in srv.kinds], elevenlabs.SUBSCRIPTION
+    for s in srv.kinds:
+        s.live.URL = srv.base + s.id
+        providers.save_key(LIVE_KEYS[s.id], "KEY-" + s.id)
+    elevenlabs.SUBSCRIPTION = srv.base.replace("ws:", "http:") + "subscription"
+
+    def forget():
+        """Чистий облік: ні пауз, ні витраченого."""
+        if os.path.exists(usage.PATH):
+            os.remove(usage.PATH)
+        usage.forget()
+    srv.forget = forget
+    forget()
+    S.update(listen_stt_engine="cloud", stt_services={sid: True for sid in LIVE_KEYS}, listen_language="uk")
+    try:
+        yield srv
+    finally:
+        for s, url in zip(srv.kinds, urls):
+            s.live.URL = url
+            providers.save_key(LIVE_KEYS[s.id], "")
+        elevenlabs.SUBSCRIPTION = real
+        S.reset("listen_stt_engine", "stt_services", "listen_language", "listen_languages")
+        forget()
+        srv.close()
+
+
+def ask_live(srv, secs=1.5, sound=loud_tone, speed=1, only=None):
+    """Одне запитання на secs секунд. → (Question, назви сервісів, проміжний текст, с від кінця до тексту, чутий сервісами звук)"""
+    from fake_live import FakePlayer
+    from app.speech import live
+    del srv.calls[:]
+    if only:
+        S.update(stt_services={only: True})
+    p = FakePlayer({"Навушники": sound}, speed)
+    q = live.ask(p, p.t0, "нормалізація, ключ", None, clock=p.now)
+    while p.now() < p.t0 + secs - 0.4 * speed:
+        time.sleep(0.01)
+    seen = q.preview
+    q.finish(p.t0 + secs)
+    t = time.time()
+    while not q.over and time.time() - t < 15:
+        time.sleep(0.005)
+    assert q.over
+    return q, srv.used(), seen, time.time() - t, [np.frombuffer(c["audio"], "<i2") / 32767 for c in srv.calls]
+
+
+@test
+def test_live_feed():
+    """Звук наживо: без клацань на стиках, тиша за годинником, один пристрій."""
+    from app.speech.live import Feed
+    from fake_live import FakePlayer
+    for rate in (48000, 44100, 16000):
+        p = FakePlayer({"A": loud_tone}, rate=rate)
+        clock = [p.t0]
+        p.now = lambda: clock[0]
+        f, out = Feed(p, p.t0 + 0.02), []
+        while clock[0] < p.t0 + 3:
+            clock[0] += 0.07
+            out.append(f.read(clock[0]))
+        out.append(f.read(p.t0 + 3.2, final=True))
+        a = np.concatenate(out)
+        assert abs(len(a) / 16000 - 3.18) < 0.06, (rate, len(a) / 16000)
+        body = a[800:int(16000 * 2.8)]
+        spec = np.abs(np.fft.rfft(body * np.hanning(len(body))))
+        spec[abs(np.fft.rfftfreq(len(body), 1 / 16000) - 440) < 20] = 0
+        assert spec.max() < 0.3 * len(body) / 4 * 0.003, (rate, spec.max())       # на стиках не клацає
+    # спершу скрізь тихо, потім заграв один із пристроїв: звук - із нього, до того - тиша, а загальна довжина - за годинником
+    p = FakePlayer({"Тихий": lambda t: 0 * t, "Гучний": lambda t: None if t[0] < 1 else loud_tone(t)})
+    clock = [p.t0]
+    p.now = lambda: clock[0]
+    f, out = Feed(p, p.t0), []
+    for _ in range(40):
+        clock[0] += 0.05
+        out.append(f.read(clock[0]))
+    out.append(f.read(clock[0], final=True))
+    a = np.concatenate(out)
+    assert f.device[0] == "Гучний" and abs(len(a) / 16000 - 2) < 0.06 and abs(np.argmax(abs(a) > 0.02) / 16000 - 1) < 0.06
+
+
+LIVE_SAID = {"google": "Що таке нормалізація?", "elevenlabs": "Що таке індекс?", "deepgram": "Що таке ключ?"}
+
+
+@test
+def test_live_services():
+    """Текст, проміжний текст і формат кожного сервісу; облік секунд і середній час."""
+    from app.speech import live
+    from app.speech.services import router, usage
+    with live_server() as srv:
+        srv.resets = int(time.time()) + 5 * 86400
+        for s in srv.kinds:
+            q, used, seen, secs, heard = ask_live(srv, only=s.id)
+            assert q.text == LIVE_SAID[s.id] and q.lang == "uk" and not q.failed and used == [s.id] and q.service is s, (q.text, used)
+            assert secs < 1.2 and abs(len(heard[0]) / 16000 - 1.5) < 0.06 and np.abs(heard[0]).max() > 0.25
+            assert s.id == "deepgram" or seen, "немає проміжного тексту"
+            assert "KEY" not in srv.calls[0]["path"] and "KEY-" + s.id in str(srv.calls[0]["headers"])
+            time.sleep(0.2)
+            assert abs(usage.status(s)["minutes"] * 60 - 1.5) < 0.1
+        google, eleven, deep = srv.kinds
+        query = srv.calls[0]["query"]       # Deepgram: паузу за кінець не вважає, мова й терміни передані
+        assert query["endpointing"] == ["false"] and query["language"] == ["uk"] and query["keyterm"] == ["нормалізація", "ключ"]
+        # Google наживо не витрачає лімітів звичайного розпізнавання; ElevenLabs рахує місяць від дня, який назвав сервіс
+        assert usage.status(google)["left"] == 300
+        st = usage.status(eleven)
+        assert abs(st["left"] - (9000 - 1.5)) < 0.1 and st["until"] == srv.resets, st
+        for t in (1.0, 2.0):
+            router.live_answered(deep, t)
+        assert router.live_time(deep) == 1.5 and router.live_time(google) is None
+        for _ in range(25):
+            router.live_answered(deep, 0.5)
+        assert router.live_time(deep) == 0.5
+        # мову визначає сервіс - із дозволених
+        S.update(listen_language="auto", listen_languages=["uk", "en"])
+        ask_live(srv, 0.6, only="google")
+        setup = srv.calls[0]["setup"]
+        assert setup["realtimeInputConfig"]["automaticActivityDetection"]["disabled"] and srv.calls[0]["started"]
+        assert setup["inputAudioTranscription"] == {"languageCodes": ["uk-UA", "en-US"], "customVocabulary": ["нормалізація", "ключ"]}
+        ask_live(srv, 0.6, only="elevenlabs")
+        assert srv.calls[0]["query"]["commit_strategy"] == ["manual"] and srv.calls[0]["query"]["secondary_languages"] == ["uk", "en"]
+        # «Порівняти»: зі звичайною швидкістю, час - від кінця запису; «Перевірити» ElevenLabs - без пауз
+        t = time.time()
+        text, lang, secs = live.play(google, 0.3 * np.ones(16000, np.float32))
+        assert text == LIVE_SAID["google"] and 0.9 < time.time() - t < 1.6 and secs < 0.5
+        t = time.time()
+        router.check(eleven)
+        assert time.time() - t < 0.8 and len(srv.calls[-1]["audio"]) == 64000
+
+
+@test
+def test_live_month():
+    """Місяць ліміту: те саме число кожного місяця, короткі місяці, рік."""
+    import datetime
+    from app.speech.services import usage
+
+    def ts(*d):
+        return datetime.datetime(*d, tzinfo=datetime.timezone.utc).timestamp()
+    ends = ts(2026, 1, 31, 10)
+    for now, want in (((2026, 1, 15), ((2025, 12, 31, 10), (2026, 1, 31, 10))), ((2026, 2, 10), ((2026, 1, 31, 10), (2026, 2, 28, 10))),
+                      ((2026, 12, 31, 11), ((2026, 12, 31, 10), (2027, 1, 31, 10))), ((2025, 11, 5), ((2025, 10, 31, 10), (2025, 11, 30, 10)))):
+        assert usage.month_bounds(ends, ts(*now)) == tuple(ts(*w) for w in want), now
+
+
+@test
+def test_live_failures():
+    """Не відкрилося, обірвалося на початку й посередині: далі за порядком, звук - від початку. Немає з ким - failed одразу."""
+    with live_server() as srv:
+        srv.plan = {"google": "early"}      # фрази готові ще до другого натискання
+        q, used, seen, secs, heard = ask_live(srv)
+        assert q.text == seen == LIVE_SAID["google"] and used == ["google"]
+        for plan in ("drop:start", "drop:middle", "status:500", "slow"):
+            srv.forget()
+            srv.plan = {"google": plan}
+            q, used, seen, secs, heard = ask_live(srv, 4 if plan == "slow" else 1.5)
+            assert q.text == LIVE_SAID["elevenlabs"] and used == ["google", "elevenlabs"], (plan, q.text, used)
+            assert abs(len(heard[-1]) / 16000 - (4 if plan == "slow" else 1.5)) < 0.06, (plan, len(heard[-1]))
+        # обірвалося після кінця або порожньо - failed одразу, далі розпізнають записаний шматок
+        srv.forget()
+        srv.plan = {"google": "drop:commit"}
+        q, used, seen, secs, heard = ask_live(srv)
+        assert q.failed and not q.text and used == ["google"] and secs < 1.2, (used, secs)
+        srv.forget()
+        srv.plan, srv.say["google"] = {}, []
+        q, used, seen, secs, heard = ask_live(srv)
+        assert q.failed and not q.text and used == ["google"]
+
+
+@test
+def test_live_limits():
+    """Google відмовив через ліміт - наступне запитання одразу в ElevenLabs; вичерпано і його - у Deepgram. «Лише на комп'ютері» -
+    жодного з'єднання."""
+    from fake_live import FakePlayer
+    from app.speech import live
+    from app.speech.services import router, usage
+    said = []
+    real, router._notice = router._notice, said.append
+    try:
+        with live_server() as srv:
+            srv.plan = {"google": "quota"}
+            assert ask_live(srv, 0.8)[1] == ["google", "elevenlabs"]
+            q, used, *_ = ask_live(srv, 0.6)
+            assert used == ["elevenlabs"] and q.text == LIVE_SAID["elevenlabs"]
+            assert not usage.blocked(srv.kinds[0], "f7"), "пауза наживо не стосується звичайного розпізнавання"
+            srv.plan["elevenlabs"] = "quota"
+            assert ask_live(srv, 0.8)[1] == ["elevenlabs", "deepgram"]
+            q, used, *_ = ask_live(srv, 0.6)
+            assert used == ["deepgram"] and q.text == LIVE_SAID["deepgram"] and not said
+            # ключ не підійшов - сервіс вимкнено для всього, про це сказано один раз; більше питати нікого
+            srv.plan["deepgram"] = "status:401"
+            q, used, *_ = ask_live(srv, 0.6)
+            assert q.failed and used == ["deepgram"] and usage.blocked(srv.kinds[2], "f7") and len(said) == 1
+            p = FakePlayer({"A": loud_tone})
+            del srv.calls[:]
+            assert live.ask(p, p.t0, "", None) is None
+            srv.forget()
+            S.update(listen_stt_engine="local")
+            assert live.ask(p, p.t0, "", None) is None
+            S.update(listen_stt_engine="cloud", stt_services={})
+            assert live.ask(p, p.t0, "", None) is None and not srv.calls
+    finally:
+        router._notice = real
+
+
+@test
+def test_live_long():
+    """Пауза 8 с нічого не обрізає; довге запитання для ElevenLabs ділиться на тихих місцях; надто довге - звичайним способом."""
+    from app.speech import live
+    with live_server() as srv:
+        for s in srv.kinds:
+            q, used, seen, secs, heard = ask_live(srv, 14, lambda t: None if 3 < t[0] < 11 else loud_tone(t), 10, s.id)
+            a = heard[0]
+            assert q.text and used == [s.id] and abs(len(a) / 16000 - 14) < 0.2, (used, len(a) / 16000)
+            loud = [np.abs(a[int(x * 16000):int((x + 1) * 16000)]).max() for x in (1, 6, 12.5)]
+            assert loud[0] > 0.25 and loud[1] < 0.01 and loud[2] > 0.25, (s.id, loud)
+        srv.say["elevenlabs"] = ["раз", "два", "три"]
+        q, used, seen, secs, heard = ask_live(srv, 50, lambda t: loud_tone(t) * (0.01 if t[0] % 10 > 9 else 1), 20, "elevenlabs")
+        assert q.text == "раз два три" and srv.calls[0]["commits"] == 3, (q.text, srv.calls[0]["commits"])
+        real, live.MAX_SECONDS = live.MAX_SECONDS, 5
+        try:
+            q, used, seen, secs, heard = ask_live(srv, 12, speed=10, only="google")
+            assert q.failed and not q.text and used == ["google"] and len(heard[0]) < 7 * 16000
+        finally:
+            live.MAX_SECONDS = real
+        time.sleep(0.3)
+        assert not any(c["open"] for c in srv.calls)
+
+
+@test
+def test_live_cancel():
+    """Скасували - з'єднання закрите одразу, навіть якщо воно ще відкривається."""
+    from fake_live import FakePlayer
+    from app.speech import live
+    with live_server() as srv:
+        for wait in (0.0, 0.5):
+            del srv.calls[:]
+            p, ended = FakePlayer({"A": loud_tone}), []
+            q = live.ask(p, p.t0, "", lambda: ended.append(1))
+            time.sleep(wait)
+            q.cancel()
+            time.sleep(0.6)
+            assert q.over and ended == [1] and not q.text and not q.failed and not any(c["open"] for c in srv.calls), (wait, srv.calls)
+            assert all(len(c["audio"]) < 32000 for c in srv.calls)
 
 
 # ---------------------------------------------------------------- окна (--ui)
@@ -3480,6 +3743,115 @@ def test_ui_pair_recording():
             recorder.Recorder.__init__.__defaults__ = (time.monotonic, winsys.keep_awake, winsys.audio_outputs, recorder.free_space)
 
 
+class LiveAudio(DummyAudio):
+    """Звук комп'ютера для F7 наживо: грає «Наушники», а найгучнішим наприкінці може виявитися інший пристрій."""
+
+    def __init__(self):
+        from fake_live import FakePlayer
+        super().__init__(None)
+        self.player, self.dev = FakePlayer({"Наушники": loud_tone}), "Наушники"
+        self.loudest, self.since = self.player.loudest, self.player.since
+
+    def segment(self, t0, t1):
+        return super().segment(t0, t1)[:2] + (self.dev,)
+
+
+@contextmanager
+def live_window():
+    """Вікно з підставними сервісами. → (app, srv, f7, cards, box); f7 - одне запитання на 0,8 с, cards(n) - картки після n-ї."""
+    from app.speech import live
+    app = make_app()
+    web, real, box = app.web, live.ask, {}
+    try:
+        app.listen_tr = Dummy()
+        app.listen_tr.hotwords, app.listen_tr.q = None, queue.Queue()
+        with live_server() as srv:
+            def ask(*a):
+                box["q"] = real(*a)
+                return box["q"]
+            live.ask = ask
+
+            def f7(plan, dev="Наушники", wait=0.0):
+                srv.plan, app.sysaudio = plan, LiveAudio()
+                srv.forget()
+                del srv.calls[:]
+                app.sysaudio.dev = dev
+                n = len(web.all("begin"))
+                app.listen_start()
+                pump(app, 0.8)
+                assert app.listen_pause.is_set() and (plan or web.last("rec")["say"] == "Що таке"), web.last("rec")
+                app.listen_finish()
+                pump(app, wait)
+                return n
+            S.update(listen_post_seconds=0.3)
+            yield app, srv, f7, lambda n: [b["question"] for b in web.all("begin")][n:], box
+    finally:
+        live.ask = real
+        S.reset("listen_post_seconds")
+        app.root.destroy()
+
+
+@test
+def test_ui_live():
+    """F7 наживо у вікні: текст готовий одразу; запізніла відповідь зайва; обрив, інший пристрій, скасування, «лише на комп'ютері»."""
+    if not UI:
+        return "пропущен (нужен --ui)"
+    with live_window() as (app, srv, f7, cards, box):
+        log = io.StringIO()
+        with redirect_stdout(log):
+            n = f7({}, wait=0.9)
+        assert cards(n) == ["Що таке нормалізація?"] and app.listen_tr.q.empty() and not app.listen_pause.is_set()
+        line = next(x for x in log.getvalue().splitlines() if x.startswith("[F7] ") and "google" in x)
+        assert "не понадобился" in line and "нормалізація" not in log.getvalue(), line
+        # відповідь через 4 с: через 1,5 с записаний шматок розпізнається звичайним способом, а запізніла відповідь зайва
+        n = f7({"google": "late:4"}, wait=1.0)
+        assert app.listen_tr.q.empty() and app.listen_pause.is_set()
+        pump(app, 0.7)
+        job, audio = app.listen_tr.q.get_nowait()
+        assert len(audio) > 16000 and app.listen_pause.is_set() and not cards(n)
+        app.ui_q.put(("listen_text", job, "записаний шматок", "uk", 1.0, None))
+        pump(app, 0.3)
+        assert cards(n) == ["записаний шматок"] and not app.listen_pause.is_set() and box["q"].over
+        pump(app, 2.6)
+        assert cards(n) == ["записаний шматок"] and app.listen_tr.q.empty()
+        # скасували; лише на комп'ютері - жодного з'єднання
+        app.listen_start()
+        pump(app, 0.4)
+        q = box["q"]
+        app.listen_cancel()
+        pump(app, 0.4)
+        assert q.over and not any(c["open"] for c in srv.calls) and not app.listen_pause.is_set()
+        S.update(listen_stt_engine="local")
+        n = f7({"google": "late:0"}, wait=0.5)
+        assert box["q"] is None and not srv.calls and app.listen_tr.q.get_nowait() and not cards(n)
+
+
+@test
+def test_ui_live_race():
+    """Дві відповіді на одне запитання - одна підказка, хоч би хто був перший."""
+    if not UI:
+        return "пропущен (нужен --ui)"
+    with live_window() as (app, srv, f7, cards, box):
+        # одночасно; записаний шматок порожній або з помилкою - чекаємо наживо
+        for text, err in (("другий", None), ("", None), ("", "не вийшло")):
+            n = f7({"google": "late:1.6"}, wait=1.6)
+            job, _ = app.listen_tr.q.get_nowait()
+            if text:
+                while not box["q"].over:
+                    time.sleep(0.01)
+            app.ui_q.put(("listen_text", job, text, "uk", 1.0, err))
+            pump(app, 0.9)
+            assert len(cards(n)) == 1 and (text or cards(n) == ["Що таке нормалізація?"]), (text, cards(n))
+            assert not app.listen_pause.is_set() and not app.listen_jobs
+        # обрив після кінця - записаний шматок одразу, не чекаючи 1,5 с; найгучнішим виявився інший пристрій - теж
+        for plan, dev in (({"google": "drop:commit"}, "Наушники"), ({}, "Колонки")):
+            n = f7(plan, dev, wait=0.75)
+            job, _ = app.listen_tr.q.get_nowait()
+            app.ui_q.put(("listen_text", job, "шматок", "uk", 1.0, None))
+            pump(app, 0.8)
+            assert cards(n) == ["шматок"] and app.listen_tr.q.empty(), (plan, dev, cards(n))
+
+
 @test
 def test_ui_pair_text():
     """Розшифровка у вікні: абзаци живої пари й «до якої секунди», прогрес у минулих парах, екран тексту, запитання про модель."""
@@ -3671,6 +4043,22 @@ def test_ui_settings():
                                 for t in [i["note"]] + [x.get(k) for x in i["items"] for k in ("text", "label", "hint")] if t)
             i18n.load("ru")
             assert not left, left
+            # наживо: ElevenLabs — месячный лимит, среднее время, порядок в подсказке, свои строки в «Сравнить»
+            from app.speech import stt
+            fake.pv.save_key("elevenlabs", "el_test")
+            eleven = router.service("elevenlabs")
+            assert "Осталось" not in card("elevenlabs")["note"] and "Текст готов" not in card("elevenlabs")["note"]
+            usage.learn(eleven, resets=fake.now + 10 * usage.DAY)
+            router.live_answered(eleven, 0.44)
+            note = card("elevenlabs")["note"]
+            assert "Осталось 150 из 150 мин на месяц, обновится " in note and "Текст готов в среднем за 0,4 с" in note, note
+            S.update(stt_services={"elevenlabs": True, "groq": True})
+            win.open_tab("speech")
+            hint = next(i["text"] for i in flat(win.last("page")["items"]) if "Пока человек говорит" in str(i.get("text")))
+            assert "распознаёт ElevenLabs" in hint and "запись: Groq → компьютер" in hint, hint
+            names = [n for n, _ in win._cmp_names()]
+            assert stt.LIVE + "elevenlabs" in names and "groq" in names and "elevenlabs" not in names, names
+            fake.pv.save_key("elevenlabs", "")
             # «Сравнить»: вопрос F7 или кусок записанной пары
             from app.db import memory
             lec = memory.start_lecture(memory.add_subject("Физика"))
@@ -3843,6 +4231,16 @@ def test_web_window():
             res["say"] = wait(lambda: n(".card .say") >= 1)
             res["say_tab"] = js("document.documentElement.classList.contains('t-listen')")
             res["say_sect"] = js("[$('hints').hidden, $('feedListen').hidden, $('hintsEmpty').hidden, $('follow').hidden].join()")
+            # F7 наживо: у смужці - останні почуті слова замість хвилі, кінець видно завжди, чужий текст не перекладається
+            app.web.send("rec", {"on": True, "time": "0:05", "level": 0.5, "say": ""})
+            wait(lambda: js("$('recb').hidden") is False)
+            res["strip"] = js("[$('recSay').hidden, $('wave').hidden, $('recTxt').textContent].join()")
+            app.web.send("rec", {"on": True, "time": "0:06", "level": 0.5, "say": "дуже довге запитання " * 7 + "Пара"})
+            res["strip_said"] = wait(lambda: js("$('recSay').hidden") is False) and js(
+                "(() => { const b = $('recSay').getBoundingClientRect(), s = $('recSay').firstElementChild, r = s.getBoundingClientRect(), w = $('recb').getBoundingClientRect();"
+                " return [s.textContent.endsWith('Пара'), r.left < b.left, Math.abs(r.right - b.right) < 2, b.right < w.right, w.height < 60, $('wave').hidden].join(); })()")
+            app.web.send("rec", {"on": False})
+            res["strip_off"] = wait(lambda: js("$('recb').hidden && $('recSay').hidden"))
             # раздел «Пара»: все экраны рисуются, переведены, нажатие доходит до программы
             clicked = []
             app.listen_ui = lambda action, value=None: clicked.append((action, value))
@@ -4047,6 +4445,7 @@ def test_web_window():
     i18n.load("ru")
     fake_cli_ask.parts = None
     assert "exc" not in res, res.get("exc")
+    assert res["strip"] == "true,false,Recording the question" and res["strip_said"] == "true,true,true,true,true,true" and res["strip_off"], (res["strip"], res["strip_said"])
     assert res["ready"], "окно не загрузилось"
     assert res["tool"], "у окна не должно быть кнопки на панели задач"
     assert res["affinity"] == winsys.WDA_EXCLUDEFROMCAPTURE, hex(res["affinity"] or 0)
