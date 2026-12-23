@@ -24,7 +24,6 @@ from ..config import S, WORKDIR, HERE, read_text, write_text
 from ..i18n import command_language
 from . import live
 from .services import router
-from .stt_groq import DOWN, command_text, cut_silence
 from ..textfmt import strip_tail_junk
 from ..system.winsys import IS_WIN, NO_WINDOW
 from ..phrase import Phrase, join, phrase
@@ -600,9 +599,19 @@ def loses_sound(audio, spans):
     return bool(dropped.sum() * 0.1 >= 0.3)
 
 
-GROQ = "groq"
+def cut_silence(audio, params=None):
+    """Вырезать паузы на своём компьютере — отправлять меньше секунд. Речи нет — пустой массив."""
+    try:
+        import_whisper()     # импорт — под общей блокировкой
+        from faster_whisper.vad import get_speech_timestamps, VadOptions
+        ts = get_speech_timestamps(audio, VadOptions(**(params or {})))
+    except Exception as e:
+        print("[распознавание] фильтр тишины не сработал, отправляю запись целиком:", e)
+        return audio
+    return np.concatenate([audio[t["start"]:t["end"]] for t in ts]) if ts else audio[:0]
+
+
 LIVE = "live:"      # «Сравнить»: распознавание, пока запись звучит
-GROQ_WHERE = phrase("Groq (облако)")
 CLOUD_WHERE = phrase("облако")
 
 
@@ -618,19 +627,41 @@ class RecognizeError(Exception):
 class CloudFirst:
     """Общее для команд и F7: пока распознаёт облако, локальная модель не грузится — только если оно откажет."""
 
-    WHERE = ""      # что показывать вместо «видеокарта» / «процессор», пока работает облако
+    PURPOSE = ""    # строка в services.ORDER
 
     def _init_cloud(self):
+        self._cloud_names = None                # кто распознаёт в облаке, когда об этом сообщали последний раз
         self._local_lock = threading.Lock()     # локальную модель готовит один поток
         self._stale = False                     # в настройках выбрали другую модель, пока работает облако
         self._where = ""
 
     def cloud(self):
+        return bool(router.connected(self.PURPOSE))
+
+    def cloud_info(self):
+        self._cloud_names = [s.title for s in router.connected(self.PURPOSE)]
+        return model_where(", ".join(self._cloud_names), CLOUD_WHERE)
+
+    def engine_changed(self):
+        """В настройках поменялось, кто распознаёт: облако или компьютер, список сервисов, ключ."""
+        before = self._cloud_names
+        if self.cloud():
+            info = self.cloud_info()
+            if self._cloud_names != before:
+                self._now_works(info)
+        elif before is not None:                # иначе и раньше распознавал компьютер
+            self._cloud_names = None
+            self._back_to_computer()
+
+    def _now_works(self, info):
+        raise NotImplementedError
+
+    def _back_to_computer(self):
         raise NotImplementedError
 
     @property
     def where(self):
-        return self.WHERE if self.cloud() else self._where
+        return CLOUD_WHERE if self.cloud() else self._where
 
     @where.setter
     def where(self, value):
@@ -647,7 +678,7 @@ class Models:
 class Transcriber(CloudFirst, threading.Thread):
     """Распознаёт фразы с микрофона (команды «Клод, …»). Модель можно сменить на ходу: request_model()."""
 
-    WHERE = GROQ_WHERE
+    PURPOSE = "mic"
 
     def __init__(self, audio_q, ui_q, models, paused):
         super().__init__(daemon=True, name="stt-mic")
@@ -656,27 +687,20 @@ class Transcriber(CloudFirst, threading.Thread):
         self.models = models
         self.paused = paused
         self.pending = None
-        self._groq_said = ""                    # о чём уже предупредили (повторяем только после удачного запроса)
         self._init_cloud()
 
-    def cloud(self):
-        return S.mic_stt_engine == GROQ
+    def _now_works(self, info):
+        self.ui_q.put(("mic_model", "ready", info))
 
-    def cloud_info(self):
-        return model_where(S.groq_stt_model, GROQ_WHERE)
-
-    def engine_changed(self):
-        """В настройках переключили «на компьютере» / «Groq»."""
-        if self.cloud():
-            self.ui_q.put(("mic_model", "ready", self.cloud_info()))
-        elif self.models.mic is not None and self.models.mic_name == S.whisper_model:
-            self.ui_q.put(("mic_model", "ready", model_where(self.models.mic_name, self._where)))
+    def _back_to_computer(self):
+        if self.models.mic is not None and self.models.mic_name == S.whisper_model:
+            self._now_works(model_where(self.models.mic_name, self._where))
         else:
             self.request_model(S.whisper_model)
 
     def request_model(self, name):
         """Сменить модель команд: качается и грузится в отдельном потоке, команды тем временем распознаёт старая."""
-        if self.cloud():    # пока работает Groq, модель не качаем — понадобится, тогда и загрузим
+        if self.cloud():    # пока работает облако, модель не качаем — понадобится, тогда и загрузим
             self._stale = name != self.models.mic_name
             return
         self.pending = name
@@ -707,7 +731,7 @@ class Transcriber(CloudFirst, threading.Thread):
         raise err
 
     def _local_model(self):
-        """Модель для команд на случай, когда Groq отказал: грузится при первой надобности. → модель или None."""
+        """Модель для команд на случай, когда облако отказало: грузится при первой надобности. → модель или None."""
         with self._local_lock:
             if self.models.mic is not None and not self._stale:
                 return self.models.mic
@@ -732,10 +756,11 @@ class Transcriber(CloudFirst, threading.Thread):
             try:
                 import_whisper()    # нужен фильтр тишины; сама модель не грузится
             except Exception as e:
-                print("[groq] фильтр тишины недоступен:", e)
+                print("[распознавание] фильтр тишины недоступен:", e)
             self.models.mic_ready.set()
-            print(f"[groq] микрофон: {S.groq_stt_model}")
-            self.ui_q.put(("mic_model", "ready", self.cloud_info()))
+            info = self.cloud_info()
+            print(f"[распознавание] микрофон: {info}")
+            self.ui_q.put(("mic_model", "ready", info))
         else:
             self._load_first()
         self.ui_q.put(("ready",))
@@ -800,29 +825,25 @@ class Transcriber(CloudFirst, threading.Thread):
         print(f"[whisper] микрофон: теперь {name} · {where}")
         self.ui_q.put(("mic_model", "ready", model_where(name, where)))
 
-    def _ask_groq(self, audio):
-        """→ текст или None, если Groq отказал (тогда распознаёт компьютер)."""
-        try:
-            text = command_text(audio, command_language(), " ".join(filter(None, (WAKE_PROMPT, S.mic_hint.strip()))),
-                                S.listen_languages)
-            self._groq_said = ""
-            return text
-        except Exception as e:
-            if not getattr(e, "paused", False):
-                print("[groq] отказ, распознаю на компьютере:", e)
-            notice = getattr(e, "notice", "") or DOWN
-            if notice != self._groq_said:
-                self._groq_said = notice
-                self.ui_q.put(("stt_notice", notice))
-            return None
-
     def transcribe(self, audio):
+        """Фраза с микрофона → текст. В облако уходит только речь, без тишины; не вышло — всю фразу распознаёт компьютер."""
+        if not self.cloud():
+            return self._on_computer(audio)
+        speech = cut_silence(audio)
+        if len(speech) < 1600:      # говорить было нечего
+            return ""
+        prompt = " ".join(filter(None, (WAKE_PROMPT, S.mic_hint.strip())))
+        try:
+            r = router.transcribe(speech, "mic", command_language(), [prompt],
+                                  local=lambda *_: ([(0, 0, self._on_computer(audio))], "", self.models.mic_name))
+        except Exception as e:
+            print("[распознавание] команда: облако не справилось, распознаю на компьютере:", repr(e))
+            return self._on_computer(audio)
+        return " ".join(text for _, _, text in r.segments)
+
+    def _on_computer(self, audio):
         model = self.models.mic
-        if self.cloud():
-            text = self._ask_groq(audio)
-            if text is not None:
-                return text
-        if self.cloud() or model is None:   # Groq отказал — или только что вернулись с него, и модель ещё грузится
+        if self.cloud() or model is None:   # облако отказало — или только что вернулись с него, и модель ещё грузится
             model = self._local_model()
             if model is None:
                 return ""
@@ -852,7 +873,7 @@ class ListenTranscriber(CloudFirst, threading.Thread):
     """Распознаёт куски звука компьютера (F7) — целиком, с контекстом. Пока качается нужная модель,
     работает на той, что уже скачана, и подменяет её без перезапуска."""
 
-    WHERE = CLOUD_WHERE
+    PURPOSE = "f7"
 
     # мягкий фильтр тишины: убирает только долгие паузы, тихую и невнятную речь оставляет
     VAD = {"threshold": 0.12, "min_silence_duration_ms": 2000, "speech_pad_ms": 800}
@@ -869,15 +890,7 @@ class ListenTranscriber(CloudFirst, threading.Thread):
         self.hotwords = None  # приложение дополняет терминами из материалов
         self.threads = max(4, (os.cpu_count() or 8) // 2)  # на процессоре — все физические ядра
         self.switching = None
-        self._cloud_names = None                # кто распознаёт в облаке, когда об этом сообщали последний раз
         router.connect(self._local_segments, lambda text: self.ui_q.put(("stt_notice", text)))
-
-    def cloud(self):
-        return bool(router.connected("f7"))
-
-    def cloud_info(self):
-        self._cloud_names = [s.title for s in router.connected("f7")]
-        return model_where(", ".join(self._cloud_names), CLOUD_WHERE)
 
     def _load(self, name, device):
         err = None
@@ -983,7 +996,7 @@ class ListenTranscriber(CloudFirst, threading.Thread):
                 upgrade = True
         if model is None and self.models.mic is not None:
             model, where, name = self.models.mic, phrase("та же, что для микрофона"), self.models.mic_name
-        if model is None and upgrade:    # команды распознаёт Groq, а для F7 ничего подходящего не скачано
+        if model is None and upgrade:    # команды распознаёт облако, а для F7 ничего подходящего не скачано
             name = next((n for n in ("base", "tiny") if model_cached(n)), want)
             try:
                 if name == want:
@@ -1005,20 +1018,13 @@ class ListenTranscriber(CloudFirst, threading.Thread):
             self.request_model(want)
         return ""
 
-    def engine_changed(self):
-        """В настройках поменялось, кто распознаёт: облако или компьютер, список сервисов, ключ."""
-        before = self._cloud_names
-        if self.cloud():
-            info = self.cloud_info()
-            if self._cloud_names != before:
-                self.ui_q.put(("listen_model", "upgraded", info))
-            return
-        if before is None:      # и раньше распознавал компьютер
-            return
-        self._cloud_names = None
+    def _now_works(self, info):
+        self.ui_q.put(("listen_model", "upgraded", info))
+
+    def _back_to_computer(self):
         want = listen_model_name(whisper_device())
         if want == self.model_name and self.model is not None:
-            self.ui_q.put(("listen_model", "upgraded", model_where(want, self._where)))
+            self._now_works(model_where(want, self._where))
         else:
             self.request_model(want)
 
@@ -1034,7 +1040,7 @@ class ListenTranscriber(CloudFirst, threading.Thread):
                          name="stt-listen-switch").start()
 
     def _upgrade(self, want, device):
-        if self.model is None:      # вернулись с Groq: вопрос, пришедший сейчас, дождётся этой же модели
+        if self.model is None:      # вернулись с облака: вопрос, пришедший сейчас, дождётся этой же модели
             with self._local_lock:
                 self._upgrade_now(want, device)
         else:
@@ -1063,7 +1069,7 @@ class ListenTranscriber(CloudFirst, threading.Thread):
     def _vad_ok(self, audio):
         """Можно ли доверять фильтру тишины; нет — распознаём всю запись без него."""
         try:
-            import_whisper()    # с Groq это может быть первый импорт — только под общей блокировкой
+            import_whisper()    # с облаком это может быть первый импорт — только под общей блокировкой
             from faster_whisper.vad import get_speech_timestamps, VadOptions
             ts = get_speech_timestamps(audio, VadOptions(**self.VAD))
         except Exception:

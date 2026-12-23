@@ -754,7 +754,11 @@ def test_speech_refusals():
         fake.now += 31
         assert f7() == ("groq", ["groq"])
         fake.replies["google"] = [LOST]
-        assert f7((400, {})) == ("local", ["groq", "google"]) and f7() == ("groq", ["groq"])      # ответил хоть кто-то — интернет есть
+        assert f7((400, {})) == ("cloudflare", ["groq", "google", "cloudflare"]) and f7() == ("groq", ["groq"])      # ответил хоть кто-то — интернет есть
+        fake.clear()
+        for sid in ("google", "cloudflare"):
+            fake.replies[sid] = [(400, {})]
+        assert f7((400, {})) == ("deepgram", ["groq", "google", "cloudflare", "deepgram"])
         # неподходящий ключ не уходит в сеть
         fake.clear()
         fake.pv.save_key("groq", "gsk_ключ\n1")
@@ -861,7 +865,10 @@ def test_speech_order():
             if name != "deepgram":
                 fake.pv.save_key(name, "")
         fake.asked()
-        assert pair() == "deepgram" and router.transcribe(TONE, "f7").service == "local"      # записанный вопрос — Groq, Google, компьютер
+        assert pair() == "deepgram" and router.transcribe(TONE, "f7").service == "deepgram"     # один ключ — облако есть и у F7
+        S.update(mic_stt_engine="cloud")
+        assert not router.connected("mic")          # а команды он не распознаёт
+        S.reset("mic_stt_engine")
         fake.pv.save_key("deepgram", "")
         fake.asked()
         fake.notices.clear()
@@ -933,7 +940,43 @@ def test_speech_usage():
     with open(old, "w", encoding="utf-8") as f:
         json.dump({"listen_stt_engine": "groq", "mic_stt_engine": "groq"}, f)
     s = Settings(old)
-    assert (s.listen_stt_engine, s.stt_services, s.mic_stt_engine) == ("cloud", {"groq": True}, "groq") and DEFAULTS["stt_services"] == {}
+    assert (s.listen_stt_engine, s.stt_services, s.mic_stt_engine) == ("cloud", {"groq": True}, "cloud") and DEFAULTS["stt_services"] == {}
+    with open(old, "w", encoding="utf-8") as f:                 # команды шли в Groq, а его самого выключили: разрешение не появляется
+        json.dump({"listen_stt_engine": "cloud", "mic_stt_engine": "groq", "stt_services": {"groq": False}}, f)
+    s = Settings(old)
+    assert (s.mic_stt_engine, s.stt_services) == ("cloud", {"groq": False}) and s.update(mic_stt_engine="groq") == set()
+
+
+@test
+def test_speech_line():
+    """«Кто сейчас распознаёт»: порядок, текущий, паузы; у команд, F7 и пары они свои."""
+    with FakeCloud("google", "groq", "cloudflare") as fake:
+        router, usage = fake.router, fake.usage
+        google, groq, cf = (router.service(s) for s in ("google", "groq", "cloudflare"))
+        S.update(mic_stt_engine="cloud")
+
+        def names(task):
+            """Кто по порядку: * — распознаёт сейчас, - — на паузе."""
+            return " ".join(sid + "*" * now + "-" * bool(stop) for sid, now, stop in router.line(task))
+        assert names("f7") == "google* groq cloudflare local" and names("lecture") == "google* cloudflare groq local"
+        assert names("mic") == "groq* cloudflare local"
+        usage.refused(groq, ("mic",), router.Refusal("limit", until=fake.now + 600))        # пауза команд — только у команд
+        assert names("mic") == "groq- cloudflare* local" and router.line("mic")[0][2] == ("limit", fake.now + 600)
+        assert names("f7") == "google* groq cloudflare local" and router.transcribe(TONE, "f7").service == "groq"
+        usage.refused(google, ("live",), router.Refusal("net"))         # наживо не может — запись распознает Groq
+        assert names("f7") == "google- groq* cloudflare local" and names("lecture").startswith("google*")
+        usage.refused(groq, ("f7",), router.Refusal("key"))             # выключенного в очереди нет; Google берёт запись
+        assert names("f7") == "google* cloudflare local" and names("mic") == "cloudflare* local"
+        for s in (google, cf):
+            usage.refused(s, ("live", "f7", "lecture", "mic"), router.Refusal("limit", until=fake.now + 600))
+        assert names("lecture") == "google- cloudflare- local*" and names("mic") == "cloudflare- local*"
+        S.update(lecture_limit="wait")
+        assert names("lecture") == "google- cloudflare-"
+        S.update(stt_services={})
+        assert names("lecture") == names("f7") == names("mic") == "local*"          # ждать некого
+        S.update(stt_services={"google": True, "groq": True}, listen_stt_engine="local")
+        assert names("f7") == names("mic") == "local*"          # «Компьютер» наверху — облака нет ни у кого
+        S.reset("lecture_limit")
 
 
 class FakeLocal:
@@ -952,7 +995,8 @@ def test_cloud_fallback():
     """F7 и команды: облако отказало → тот же кусок распознаёт компьютер; модель грузится один раз и только при надобности."""
     import contextlib
     import io
-    from app.speech import stt, stt_groq
+    from app.speech import stt
+    from app.speech.services import router
     loads, real = [], (stt.load_whisper, stt.model_cached, stt.whisper_device, stt.download_with_progress)
     stt.load_whisper = lambda name, device, cpu_threads=0: (loads.append(name), (FakeLocal(), "процессор"))[1]
     stt.model_cached = lambda name: name in ("small", "large-v3-turbo")
@@ -970,7 +1014,7 @@ def test_cloud_fallback():
 
     try:
         with FakeCloud("groq") as fake, contextlib.redirect_stdout(log):
-            S.update(mic_stt_engine="groq", listen_whisper_model="large-v3-turbo", language="uk")
+            S.update(mic_stt_engine="cloud", listen_whisper_model="large-v3-turbo", language="uk")
             q, models = queue.Queue(), stt.Models()
             lt = stt.ListenTranscriber(q, models)
             lt.hotwords = "потік, ядро"
@@ -1003,27 +1047,44 @@ def test_cloud_fallback():
 
             # команды: фильтр тишины здесь лишний (гудок — не речь), проверяем маршрут
             n = len(loads)
-            assert stt_groq.command_text(np.zeros(32000, np.float32), "uk", "", ["uk"]) == "" and not fake.asked()
-            real_cut, stt_groq.cut_silence = stt_groq.cut_silence, lambda a, p=None: a
+            tr = stt.Transcriber(queue.Queue(), q, models, threading.Event())
+            fake.asked()
+            assert tr.transcribe(np.zeros(32000, np.float32)) == "" and not fake.asked()
+            real_cut, stt.cut_silence = stt.cut_silence, lambda a, p=None: a
             try:
-                tr = stt.Transcriber(queue.Queue(), q, models, threading.Event())
-                S.update(stt_services={})               # у команд своя настройка
-                assert tr.transcribe(TONE) == "привіт" and models.mic is None and tr.where == "Groq (облако)"
-                assert fake.fields()["prompt"] == stt.WAKE_PROMPT
+                assert tr.transcribe(TONE) == "привіт" and models.mic is None and tr.where == "облако"
+                assert fake.fields()["prompt"] == stt.WAKE_PROMPT == "Это команды голосовому помощнику Клоду."
+                S.update(mic_hint="Помидор, стек")
+                assert tr.transcribe(TONE) == "привіт" and fake.fields()["prompt"] == stt.WAKE_PROMPT + " Помидор, стек"
+                S.reset("mic_hint")
                 S.update(language="auto")
                 fake.replies["groq"] = [(200, fake.ok("groq", "что", "ru")), (200, fake.ok("groq", "що"))]
                 assert tr.transcribe(TONE) == "що" and fake.fields()["language"] == "uk"
                 S.update(language="uk")
                 notices(q)
-                for reply, msg in (((500, {}), stt_groq.DOWN), ((429, {}), stt_groq.LIMITED), ((401, {}), stt_groq.BAD_KEY)):
+                for reply, msg in (((500, {}), "Нет связи с облачными"), ((429, {}), "Лимиты облачных"), ((401, {}), "Ключ Groq не подошёл")):
                     fake.replies["groq"] = [reply]
                     fake.asked()
                     assert tr.transcribe(TONE) == "локально" and tr.transcribe(TONE) == "локально" and fake.asked() == ["groq"]
-                    assert notices(q) == [msg] and loads[n:] == ["small"]
+                    said = notices(q)
+                    assert len(said) == 1 and msg in said[0] and loads[n:] == ["small"], said
+                    assert reply[0] == 401 or lt._recognize(TONE)[0] == "привіт", "пауза команд не мешает F7"
                     fake.clear()
-                fake.pv.save_key("groq", "")
-                assert tr.transcribe(TONE) == "локально" and notices(q) == [stt_groq.NO_KEY] and not fake.asked()
-                fake.pv.save_key("groq", "gsk_test")
+                # выключенный сервис голоса с микрофона не получает; следующий за Groq — Cloudflare; Google команд не распознаёт
+                for on, who in (({"groq": False}, []), ({}, []), ({"google": True}, []), ({"groq": False, "cloudflare": True}, ["cloudflare"]),
+                                ({"groq": True, "cloudflare": True}, ["groq", "cloudflare"])):
+                    S.update(stt_services=on)
+                    fake.replies["groq"] = [(429, {})]
+                    fake.asked()
+                    assert tr.transcribe(TONE) == ("привіт" if who else "локально"), on
+                    assert not who or json.loads(fake.requests[-1][1].data)["initial_prompt"] == stt.WAKE_PROMPT
+                    assert fake.asked() == who, on
+                S.update(stt_services={"groq": True}, listen_stt_engine="local")
+                assert not tr.cloud() and router.connected("mic") == []
+                S.update(listen_stt_engine="cloud")
+                fake.replies["groq"] = []
+                fake.clear()
+                notices(q)
                 tr.request_model("large-v3-turbo")      # с Groq другую модель заранее не грузим
                 assert len(loads) == n + 1 and tr._stale
                 assert tr.transcribe(TONE) == "привіт"
@@ -1031,7 +1092,7 @@ def test_cloud_fallback():
                 fake.asked()
                 assert tr.transcribe(TONE) == "локально" and not fake.asked()
             finally:
-                stt_groq.cut_silence = real_cut
+                stt.cut_silence = real_cut
 
             # поток целиком: с облаком при запуске ничего не грузится, ответ приходит обычным событием
             S.update(stt_services={"groq": True})
@@ -3952,17 +4013,31 @@ def test_ui_settings():
     def flat(items):
         for i in items:
             yield i
-            yield from flat(i.get("items", ())) if i["t"] in ("fold", "more", "card") else ()
+            yield from flat(i.get("items", ())) if i["t"] in ("fold", "more", "svcs", "svc") else ()
+
+    def page_items(win):
+        win.open_tab("speech")
+        return list(flat(win.last("page")["items"]))
     try:
         win = fake_page(SettingsWindow)(app)
         app.settings_win = win
         seen = set()
+        from app.ai import providers as keys
+        keys.save_key("groq", "gsk_test")
+        S.update(listen_stt_engine="cloud")
+        win.svc_open = "groq"
         for key, _ in TABS:
             win.open_tab(key)
             page = win.last("page")
             json.dumps(page)                             # всё, что уходит странице, — простые значения
             assert page["tab"] == key and page["items"]
             seen |= {i.get("key") for i in flat(page["items"])}
+        # «Компьютер» — ни списка сервисов, ни порядка на странице нет
+        assert {"svcs", "order"} <= {i["t"] for i in page_items(win)}
+        S.reset("listen_stt_engine")
+        assert not {"svcs", "order"} & {i["t"] for i in page_items(win)}
+        keys.save_key("groq", "")
+        win.svc_open = None
         # английская программа: ни на одной вкладке, в справке и строке состояния не остаётся русского текста
         from app import i18n
         from app.ui.ui_dialogs import help_sections
@@ -4003,61 +4078,135 @@ def test_ui_settings():
         assert S.prompt_system == ""
         S.reset("answer_length", "alpha", "mic_threshold_mult", "wake_words")
         # распознавание: облачные сервисы — ключ, разрешение, проверка, остаток лимита
-        def card(sid):
-            win.open_tab("speech")
-            return [i for i in win.last("page")["items"] if i.get("id") == "svc_" + sid][0]
+        def rows():
+            return [i for i in page_items(win) if i["t"] == "svc"]
+
+        def svc(sid):
+            return next(i for i in rows() if i["id"] == sid)
+
+        def facts(sid):
+            return {str(k): str(v) for k, v in svc(sid)["facts"]}
         with FakeCloud("google") as fake:
             from app import i18n
+            from app.speech import stt
             S.update(stt_services={})
             for name in fake.KEYS:
                 fake.pv.save_key(name, "")
             pump(app, 0.3)
-            app.listen_tr.engine_changes = 0
-            assert "Google" in card("google")["items"][0]["text"] or "люди" in card("google")["items"][0]["text"]
-            assert [b[0] for b in card("cloudflare")["btns"]] == ["svc_key"]
+            app.listen_tr.engine_changes = app.transcriber.engine_changes = 0
+            # ни одного ключа: с чего начать; предупреждение Google видно раньше поля для ключа
+            assert [(r["id"], r["dot"], r["state"], r["on"], r["open"]) for r in rows()] == [
+                (sid, "off", "Нужен ключ", None, False) for sid in ("google", "elevenlabs", "deepgram", "cloudflare", "groq")]
+            assert any("Начни с Google" in str(i.get("text")) for i in page_items(win))
+            win.act("svc", "google")
+            assert "люди" in svc("google")["warn"] and svc("google")["form"]["rights"] == "" and not svc("google")["btns"]
+            # оба поля Cloudflare — вместе; одно пустое — не сохраняется ничего; проверка сама, удачная включает
             win.act("svc_key", "cloudflare")
-            assert [i["key"] for i in card("cloudflare")["items"] if i["t"] == "text"] == ["_key:cloudflare", "_key:cloudflare_account"]
-            win.set_value("_key:cloudflare", " cf_test ")
-            assert len([i for i in card("cloudflare")["items"] if i["t"] == "text"]) == 2       # ждём второе поле
-            win.set_value("_key:cloudflare_account", "ab" * 16)
-            c = card("cloudflare")
-            assert [i["value"] for i in c["items"] if i["t"] == "toggle"] == [False] and not c["on"], "ключ — ещё не разрешение"
-            assert "ab" * 16 not in json.dumps(win.last("page")) and "cf_test" not in json.dumps(win.last("page"))
-            win.set_value("_svc", ["cloudflare", True])
-            pump(app, 0.3)
-            assert S.stt_services == {"cloudflare": True} and card("cloudflare")["on"] and app.listen_tr.engine_changes
-            assert "Осталось 214 из 214 мин на сутки" in card("cloudflare")["note"], card("cloudflare")["note"]
-            win.act("svc_check", "cloudflare")
+            assert [r["id"] for r in rows() if r["open"]] == ["cloudflare"], "развёрнут только один"
+            form = svc("cloudflare")["form"]
+            assert [f[:2] for f in form["fields"]] == [["cloudflare", "Токен"], ["cloudflare_account", "Account ID"]] and "Workers AI" in form["rights"]
+            win.set_value("_keys", ["cloudflare", {"cloudflare": " cf_test ", "cloudflare_account": ""}])
+            assert "оба поля" in svc("cloudflare")["said"][0] and not fake.pv.load_key("cloudflare") and not fake.asked()
+            win.set_value("_keys", ["cloudflare", {"cloudflare": " cf_test ", "cloudflare_account": "ab" * 16}])
+            assert not router.enabled(router.service("cloudflare")), "до проверки звук не отправляем"
             pump(app, 0.5)
-            assert "Cloudflare ответил за" in win.msg["svc_cloudflare"][0] and fake.asked() == ["cloudflare"]
-            fake.replies["cloudflare"] = [(401, {"errors": [{"code": 10000, "message": "bad cf_test"}]})]
-            win.act("svc_check", "cloudflare")
+            assert fake.asked() == ["cloudflare"] and S.stt_services == {"cloudflare": True}
+            c = svc("cloudflare")
+            assert (c["dot"], c["state"], c["on"], c["form"]) == ("ok", "Работает · 214 из 214 мин на сутки", True, None), c
+            assert "Cloudflare ответил за" in c["said"][0] and c["label"] == "Отправлять звук в Cloudflare" and rows()[0]["id"] == "cloudflare"
+            assert facts("cloudflare")["Ключ"] == "Сохранён" and facts("cloudflare")["Для чего"] == "Вопросы F7 и пары"
+            assert "ab" * 16 not in json.dumps(win.sent, default=str) and "cf_test" not in json.dumps(win.sent, default=str)
+            assert app.listen_tr.engine_changes and app.transcriber.engine_changes, "команды тоже узнают о переключателе"
+            assert not any("Начни с Google" in str(i.get("text")) for i in page_items(win))
+            # меняем только токен: Account ID остался; ключ не подошёл — развёрнут, причина простыми словами
+            fake.replies["cloudflare"] = [(401, {"errors": [{"code": 10000, "message": "bad cf_new"}]})]
+            win.act("svc_key", "cloudflare")
+            win.set_value("_keys", ["cloudflare", {"cloudflare": "cf_new", "cloudflare_account": ""}])
             pump(app, 0.5)
-            assert "не подходит" in win.msg["svc_cloudflare"][0] and "cf_test" not in win.msg["svc_cloudflare"][0]
-            assert "сервис выключен" in card("cloudflare")["note"]
-            fake.pv.save_key("groq", "gsk_test")
-            usage.refused(router.service("groq"), ("f7",), router.Refusal("limit", until=fake.now + 60))
-            assert "Лимит закончился, обновится" in card("groq")["note"]
-            i18n.load("en")
-            left = russian_left(t for sid in ("google", "groq", "cloudflare", "deepgram") for i in [card(sid)]
-                                for t in [i["note"]] + [x.get(k) for x in i["items"] for k in ("text", "label", "hint")] if t)
-            i18n.load("ru")
-            assert not left, left
-            # наживо: ElevenLabs — месячный лимит, среднее время, порядок в подсказке, свои строки в «Сравнить»
-            from app.speech import stt
+            c = svc("cloudflare")
+            assert (c["dot"], c["state"], c["open"]) == ("err", "Ключ не подошёл", True) and fake.pv.load_key("cloudflare_account") == "ab" * 16
+            assert "не принял ключ" in c["said"][0] and "Workers AI" in c["said"][0] and "cf_new" not in c["said"][0] and "HTTP" not in c["said"][0]
+            # новый ключ не подошёл — сервис сам не включается; переключатель человек трогает сам
+            fake.replies["groq"] = [(401, {})]
+            win.set_value("_keys", ["groq", {"groq": "gsk_test"}])
+            win.act("svc", "groq")
+            pump(app, 0.5)
+            assert svc("groq")["dot"] == "err" and svc("groq")["on"] is False and "groq" not in S.stt_services and svc("groq")["open"]
+            assert any(i.get("key") == "groq_stt_model" for i in svc("groq")["items"])
+            win.act("svc_check", "groq")
+            pump(app, 0.5)
+            assert (svc("groq")["dot"], svc("groq")["state"], svc("groq")["on"]) == ("off", "Выключено", False)      # «Проверить» — не разрешение
+            win.set_value("_svc", ["groq", True])
+            assert svc("groq")["state"] == "Работает · 98 из 100 запросов", svc("groq")["state"]
+            # лимит, нет связи, кредит
+            groq = router.service("groq")
+            usage.refused(groq, ("f7",), router.Refusal("limit", until=fake.now + 60))
+            assert svc("groq")["dot"] == "warn" and re.fullmatch(r"Лимит закончился, обновится в \d\d:\d\d", svc("groq")["state"])
+            assert "закончился, обновится" in facts("groq")["Лимит"]
+            line = next(i for i in page_items(win) if i["t"] == "order")["rows"][0]
+            assert line[0] == "Вопросы F7" and [x[:2] for x in line[1]] == [["Groq", False], ["Компьютер", True]] and "обновится" in line[1][0][2]
+            usage.answered(groq)
+            usage.refused(groq, ("f7",), router.Refusal("net"))
+            assert (svc("groq")["dot"], svc("groq")["state"]) == ("warn", "Не отвечает, попробую ещё раз")
+            # страница сама замечает, что пауза прошла
+            win.sent.clear()
+            fake.now += 31
+            pump(app, 1.6)
+            fresh = win.last("page")
+            assert fresh and next(i for i in flat(fresh["items"]) if i.get("id") == "groq")["dot"] == "ok"
+            usage.refused(groq, ("f7",), router.Refusal("money"))
+            assert (svc("groq")["dot"], svc("groq")["state"]) == ("err", "Кредит закончился")
+            # Google: ключ уже был введён для ответов — проверка его не включает; введён здесь впервые — включает
+            S.update(backend="provider", provider="gemini")
+            fake.pv.save_key("gemini", "AIzaOLD")
+            win.act("svc", "google")
+            assert svc("google")["on"] is False and facts("google")["Ключ"] == "Сохранён, тот же, что для ответов"
+            win.set_value("_keys", ["google", {"gemini": "AIzaTEST"}])
+            pump(app, 0.5)
+            assert "google" not in S.stt_services and "разрешение" in svc("google")["said"][0], svc("google")["said"]
+            win.act("svc_forget", "google")
+            assert svc("google")["on"] is None and not fake.pv.load_key("gemini")
+            S.reset("backend", "provider")
+            fake.replies["google"] = [LOST]                         # опечатка или нет связи, потом верный ключ — включится
+            win.set_value("_keys", ["google", {"gemini": "AIzaBAD"}])
+            pump(app, 0.5)
+            assert not S.stt_services.get("google") and "не отвечает" in svc("google")["said"][0]
+            win.set_value("_keys", ["google", {"gemini": "AIzaTEST"}])
+            pump(app, 0.5)
+            assert S.stt_services["google"] is True and facts("google")["Ключ"] == "Сохранён"
+            # переключатель тронули, пока шла проверка, — решает человек
+            win.act("svc_forget", "google")
+            win.set_value("_keys", ["google", {"gemini": "AIzaTEST"}])
+            win.set_value("_svc", ["google", False])
+            pump(app, 0.5)
+            assert S.stt_services["google"] is False
+            # ElevenLabs — месячный лимит, среднее время
             fake.pv.save_key("elevenlabs", "el_test")
+            S.update(stt_services={"elevenlabs": True, "groq": True})
             eleven = router.service("elevenlabs")
-            assert "Осталось" not in card("elevenlabs")["note"] and "Текст готов" not in card("elevenlabs")["note"]
+            win.act("svc", "elevenlabs")
+            assert svc("elevenlabs")["state"] == "Работает" and "Текст после F7" not in facts("elevenlabs")
             usage.learn(eleven, resets=fake.now + 10 * usage.DAY)
             router.live_answered(eleven, 0.44)
-            note = card("elevenlabs")["note"]
-            assert "Осталось 150 из 150 мин на месяц, обновится " in note and "Текст готов в среднем за 0,4 с" in note, note
-            S.update(stt_services={"elevenlabs": True, "groq": True})
-            win.open_tab("speech")
-            hint = next(i["text"] for i in flat(win.last("page")["items"]) if "Пока человек говорит" in str(i.get("text")))
-            assert "распознаёт ElevenLabs" in hint and "запись: Groq → компьютер" in hint, hint
-            names = [n for n, _ in win._cmp_names()]
+            assert svc("elevenlabs")["state"] == "Работает · 150 из 150 мин на месяц"
+            f = facts("elevenlabs")
+            assert f["Для чего"] == "Вопросы F7" and f["Текст после F7"] == "в среднем 0,4 с" and ", обновится " in f["Лимит"], f
+            i18n.load("en")
+            left = []
+            for sid in ("google", "groq", "cloudflare", "deepgram", "elevenlabs"):
+                win.svc_open = win.svc_form = sid
+                r = svc(sid)
+                shown = [r["state"], r["label"], r["warn"], *[x for f in r["facts"] for x in f], *[b[1] for b in r["btns"] + r["form"]["btns"]],
+                         *[x for f in r["form"]["fields"] for x in f[1:]], r["form"]["rights"], (r["said"] or [""])[0]]
+                left += russian_left(x for x in shown if x)
+            left += russian_left(x for i in page_items(win) if i["t"] == "order" for t, line in i["rows"] for x in [t] + [y for c in line for y in (c[0], c[2]) if y])
+            i18n.load("ru")
+            assert not left, left
+            names = [n for n, _, _ in win._cmp_names()]
             assert stt.LIVE + "elevenlabs" in names and "groq" in names and "elevenlabs" not in names, names
+            win.cmp_on = None
+            groups = next(i for i in page_items(win) if i["t"] == "checks")["groups"]
+            assert [g[0] for g in groups] == ["Наживо", "Готовая запись"] and groups[0][1] == [["live:elevenlabs", "ElevenLabs", True]]
             fake.pv.save_key("elevenlabs", "")
             # «Сравнить»: вопрос F7 или кусок записанной пары
             from app.db import memory
@@ -4073,23 +4222,26 @@ def test_ui_settings():
             part = [i for i in flat(win.last("page")["items"]) if i.get("key") == "_cmp_part"][0]
             assert part["opts"] == [[path, "1:00"]] and part["value"] == path
             got, real = [], getattr(type(app.listen_tr), "compare", None)
-            type(app.listen_tr).compare = lambda self, audio, names, report: (got.append((names[0], len(audio))), report(names[0], "текст", 1.0, None, 1.0))
+            type(app.listen_tr).compare = lambda self, audio, names, report: (got.append((names[0], len(audio))), report(names[0], "текст", 1.0 if names[0] == "groq" else 2.0, None, 1.0))
             win.cmp_on = {"cloudflare", "groq"}
             win.act("compare")
             pump(app, 0.5)
             assert got == [("cloudflare", 16000), ("groq", 16000)], got
-            assert [i["quote"] for i in flat(win.last("page")["items"]) if i.get("quote")] == ["текст", "текст"]
+            shown = next(i for i in page_items(win) if i["t"] == "results")["rows"]
+            assert shown == [["Cloudflare", "2,0 с", "текст", False], ["Groq", "1,0 с", "текст", True]], shown
             if real is None:
                 del type(app.listen_tr).compare
             else:
                 type(app.listen_tr).compare = real
             memory.delete_lecture(lec)
-        S.update(mic_stt_engine="groq")
+        pump(app, 0.3)
+        app.transcriber.engine_changes = 0
+        S.update(mic_stt_engine="cloud")
         pump(app, 0.3)
         assert app.transcriber.engine_changes == 1
         S.reset("mic_stt_engine")
-        app._handle(("stt_notice", "Groq недоступен"))
-        assert app.web.last("sys")["text"] == "Groq недоступен"
+        app._handle(("stt_notice", "Нет связи"))
+        assert app.web.last("sys")["text"] == "Нет связи"
         # модели ИИ: выбор сервиса
         win.open_tab("models")
         win.act("use_ai", "gemini")
@@ -4144,12 +4296,16 @@ def test_web_window():
     from app.system import winsys
     if not webwin.available():
         return "пропущен (нет pywebview)"
+    from app import i18n
+    from app.ai import providers
     from app.phrase import phrase
+    from app.speech.services import router
     from app.ui import ui_main
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     import listen_demo
     _patch_devices()
     S.update(pos_x=60, pos_y=60, width=520, height=700, ui_language="en")
+    i18n.load("en")         # предыдущая проверка могла оставить другой язык
     app = ui_main.App()
     app._quit = lambda: app.web.destroy()
     res = {}
@@ -4409,6 +4565,35 @@ def test_web_window():
             res["set_native"] = sw.win.evaluate_js("document.querySelectorAll('select, [title]').length")
             res["set_left"] = sw.win.evaluate_js(LEFT)
             res["set_guard"] = (winsys.is_tool_window(sw.hwnd), winsys.get_affinity(sw.hwnd))
+            # «Распознавание речи»: строка разворачивается, переключатель и кнопка — сами по себе; ключ уходит двумя полями сразу
+            sjs = sw.win.evaluate_js
+            real_check, router.check = router.check, lambda s: 0.5
+            providers.save_key("groq", "gsk_test")
+            app.ui_q.put(("call", lambda: (S.update(listen_stt_engine="cloud"), sw.open_tab("speech"))))
+            res["svc_rows"] = wait(lambda: sjs("document.querySelectorAll('.svc').length") == 5)
+            sjs("document.querySelector('.svc .sw').click()")
+            res["svc_switch"] = wait(lambda: S.stt_services == {"groq": True}) and sjs("document.querySelectorAll('.svc.open').length") == 0
+            res["svc_aria"] = sjs("[document.querySelector('.svc .sw').getAttribute('aria-label'), document.querySelector('.svc .who').tagName, document.querySelector('.svc .who').tabIndex].join()")
+            # строка целиком: в пустом месте и на стрелке — кнопка, на переключателе — он сам
+            res["svc_hit"] = sjs("""(() => { const t = document.querySelector('.svc .top').getBoundingClientRect(), s = document.querySelector('.svc .sw').getBoundingClientRect(), y = t.top + t.height / 2;
+                return [[t.left + 4, y], [t.right - 16, y], [s.left + 10, y]].map(p => document.elementFromPoint(...p).className).join(); })()""")
+            for i in (0, 1):
+                sjs(f"document.querySelectorAll('.svc .who')[{i}].click()")
+                res[f"svc_open{i}"] = wait(lambda: sjs("[...document.querySelectorAll('.svc')].map(x => +x.classList.contains('open')).join('')") == ("10000", "01000")[i])
+            sjs("[...document.querySelectorAll('.svc')].find(x => /Cloudflare/.test(x.textContent)).querySelector('.btn').focus(); document.activeElement.click()")
+            res["svc_form"] = wait(lambda: sjs("document.querySelectorAll('.keyform input').length") == 2 and sjs("document.activeElement.dataset.field") == "cloudflare")
+            sjs("document.querySelectorAll('.keyform input').forEach((e, i) => e.value = ['cf_test', 'acc'][i])")
+            app.ui_q.put(("call", lambda: S.update(stt_services={"groq": False})))       # страница обновилась, пока набирали
+            res["svc_typed"] = wait(lambda: sjs("document.querySelector('.svc .sw').getAttribute('aria-checked')") == "false") and \
+                sjs("[...document.querySelectorAll('.keyform input')].map(e => e.value).join()")
+            res["svc_left"] = sjs(LEFT)
+            sjs("document.querySelector('.keyform [data-keys]').click()")
+            res["svc_saved"] = wait(lambda: S.stt_services.get("cloudflare") is True) and (providers.load_key("cloudflare"), providers.load_key("cloudflare_account"))
+            res["svc_native"] = sjs("document.querySelectorAll('select, [title]').length")
+            router.check = real_check
+            for name in ("groq", "cloudflare", "cloudflare_account"):
+                providers.save_key(name, "")
+            app.ui_q.put(("call", lambda: S.reset("listen_stt_engine", "stt_services")))
             app.ui_q.put(("call", sw.close))
             res["set_closed"] = wait(lambda: sw.hwnd is None) and n("#tabs") == 1
             # призрачный режим: мышка ушла с окна — бледнеет, вернулась — нет (мышка подставная)
@@ -4441,7 +4626,6 @@ def test_web_window():
     app.run()
     for k in ("pos_x", "pos_y", "width", "height", "compact", "ui_language"):
         S.reset(k)
-    from app import i18n
     i18n.load("ru")
     fake_cli_ask.parts = None
     assert "exc" not in res, res.get("exc")
@@ -4477,6 +4661,9 @@ def test_web_window():
     assert res["en_tip"] == "Settings", res
     assert res["left"] == [] and res["set_left"] == [], (res["left"], res["set_left"])
     assert res["native"] == 0 and res["set_native"] == 0, "системные списки и подсказки видны на показе экрана"
+    svc = {k: v for k, v in res.items() if k.startswith("svc_")}
+    assert svc == {"svc_rows": True, "svc_switch": True, "svc_aria": "Send sound to Groq,BUTTON,0", "svc_hit": "who,who,sw", "svc_open0": True, "svc_open1": True,
+                   "svc_form": True, "svc_typed": "cf_test,acc", "svc_left": [], "svc_saved": ("cf_test", "acc"), "svc_native": 0}, svc
     assert res["say_tab"] and res["set_ready"] and res["set_cards"] and res["set_closed"], res
     assert res["set_guard"] == (True, winsys.WDA_EXCLUDEFROMCAPTURE), res
     return f"формул {res['katex']}, окно-полоска {res['island_h']} пикс."

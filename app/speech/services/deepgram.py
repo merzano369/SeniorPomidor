@@ -17,8 +17,8 @@ DETECTS = set("bg ca cs da de el en es et fi fr hi hu id it ja ko lt lv ms nl no
 class Deepgram(Service):
     id = "deepgram"
     title = "Deepgram"
-    about = "Nova-3, разовый кредит $200 вместо лимита"
-    keys = (("deepgram", "Ключ Deepgram"),)
+    keys = (("deepgram", "Ключ"),)
+    rights = "Ключу нужна роль Default"
     url = "https://console.deepgram.com"
     live = DeepgramLive
 

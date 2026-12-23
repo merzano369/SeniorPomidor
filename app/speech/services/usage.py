@@ -227,10 +227,11 @@ def answered(service, *purposes):
 
 
 def status(service):
-    """Для карточки в настройках: {off, limit — самый близкий к концу, left, until — когда обновится, blocked, minutes}."""
+    """Для настроек: {off, limit — самый близкий к концу, left, until — когда обновится, blocked, net — не отвечает, minutes}."""
     with _lock:
         e, now = _of(service), clock()
-        out = {"off": e["off"], "limit": None, "left": 0, "until": 0, "blocked": False, "minutes": e["total"] / 60}
+        out = {"off": e["off"], "limit": None, "left": 0, "until": 0, "blocked": False, "minutes": e["total"] / 60,
+               "net": any(k == NET and now < t <= now + KEEP for k, t in e["pause"].values())}
         share = 2
         for lim in service.limits(e["known"]):
             if lim.window == MINUTE:

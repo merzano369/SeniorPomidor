@@ -14,7 +14,7 @@ from ..ai import ai_models, providers
 from .. import notes
 from ..db import memory
 from ..speech import stt
-from ..speech.services import ORDER, router, usage
+from ..speech.services import LOCAL, ORDER, router, usage
 from ..speech.services.base import Refusal
 from ..system import winsys
 from ..speech.audio import list_input_devices, level_fraction, load_wav
@@ -28,7 +28,7 @@ from .ui_theme import THEME_NAMES
 from .webwin import PageBridge, PageWindow, SETTINGS_TITLE
 from .. import i18n
 from ..languages import OPTIONS
-from ..phrase import join, phrase
+from ..phrase import Phrase, join, phrase
 from ..textfmt import thousands
 
 TABS = [("tone", "Тон ответа"), ("speech", "Распознавание речи"), ("models", "Модели ИИ"), ("look", "Вид"),
@@ -36,11 +36,14 @@ TABS = [("tone", "Тон ответа"), ("speech", "Распознавание 
         ("notes", "Конспект"), ("system", "Система")]
 
 LANG_OPTS = [("auto", "Определять автоматически")] + OPTIONS
-MIC_ENGINES = [("local", "На компьютере"), ("groq", "Groq (через интернет)")]
-STT_ENGINES = [("cloud", "Облачные сервисы"), ("local", "Только на компьютере")]
-REFUSED = {usage.LIMIT: "Ключ работает, но лимит {name} закончился: {err}", usage.MONEY: "Кредит {name} закончился: {err}",
-           usage.KEY: "Ключ {name} не подходит: {err}", usage.NET: "{name} не отвечает: {err}",
-           usage.BAD: "{name} не принял пробный звук: {err}"}
+STT_ENGINES = [("cloud", "Облако"), ("local", "Компьютер")]
+REFUSED = {usage.LIMIT: "Ключ работает, но лимит {name} закончился.", usage.MONEY: "Кредит {name} закончился. Пополни счёт и нажми «Проверить».",
+           usage.KEY: "{name} не принял ключ. Скопируй его заново целиком.", usage.NET: "{name} не отвечает. Проверь интернет и нажми «Проверить» ещё раз.",
+           usage.BAD: "{name} не принял пробный звук. Попробуй позже."}
+LEFT = {("requests", usage.HOUR): "{left} из {total} запросов в час", ("seconds", usage.HOUR): "{left} из {total} мин в час",
+        ("requests", usage.DAY): "{left} из {total} запросов", ("seconds", usage.DAY): "{left} из {total} мин на сутки",
+        ("seconds", usage.MONTH): "{left} из {total} мин на месяц"}
+LOOK_EVERY = 1.0        # с: так часто открытая страница проверяет, что с облачными сервисами
 CMP_LECTURES = 10       # из скольких последних пар можно взять кусок для «Сравнить»
 GROQ_MODELS = [("whisper-large-v3-turbo", "large-v3-turbo, быстрее"), ("whisper-large-v3", "large-v3, точнее")]
 EFFORTS = [("low", "Мало, отвечать сразу"), ("medium", "Средне"), ("high", "Много, тщательнее"),
@@ -81,8 +84,9 @@ def text(key, label, hint="", **kw):
     return row("text", key, label, hint, value=kw.pop("value", ", ".join(v) if key in LIST_KEYS else v or ""), **kw)
 
 
-def head(title, note=""):
-    return {"t": "h", "text": title, "note": note}
+def head(title, note="", **kw):
+    """fold, labels — справа ссылка, которая раскрывает элемент fold с этим id."""
+    return {"t": "h", "text": title, "note": note, **kw}
 
 
 def note(msg, id="", cls=""):
@@ -96,6 +100,20 @@ def btns(*items):
 
 def more(id, title, *items):
     return {"t": "more", "id": id, "label": title, "items": list(items)}
+
+
+def clock(until, full=False):
+    """Когда обновится: «в 02:00»; через несколько дней — дата. full — ещё и «завтра»."""
+    t, now = time.localtime(until), time.localtime()
+    if until - time.time() > 2 * usage.DAY:
+        return time.strftime("%d.%m", t)
+    return phrase("в {time}" if t.tm_yday == now.tm_yday or not full else "завтра в {time}", time=time.strftime("%H:%M", t))
+
+
+def left_text(st):
+    lim, k = st["limit"], 60 if st["limit"].what == "seconds" else 1
+    window = lim.window if lim.window in (usage.HOUR, usage.MONTH) else usage.DAY
+    return phrase(LEFT[lim.what, window], left=int(st["left"] / k), total=int(lim.amount / k))
 
 
 class SettingsBridge(PageBridge):
@@ -130,6 +148,10 @@ class SettingsWindow(PageWindow):
         self.cmp_on = None
         self.cmp_src = ("f7", "")   # что сравнивать: последний вопрос F7 или (пара, файл куска)
         self.cmp_chunks = []
+        self.svc_open = self.svc_form = None    # развёрнутый сервис; сервис, у которого меняют ключ
+        self.svc_new = set()        # ключ впервые введён здесь: удачная проверка включает сервис
+        self.svc_checks = {}        # сервис → номер последней проверки
+        self.cloud_seen = None
         self.hw = None
         self.mics = None
         self._sent = None
@@ -199,12 +221,19 @@ class SettingsWindow(PageWindow):
         self.later(self.refresh)
 
     def _meters(self):
-        """Полоски громкости на вкладке «Распознавание речи»."""
+        """Вкладка «Распознавание речи»: полоски громкости и состояние облачных сервисов."""
+        look = 0.0
         while not self.closed:
             time.sleep(0.1)
             if self.cur != "speech" or not self.ready:
                 continue
             try:
+                if time.monotonic() >= look:
+                    look = time.monotonic() + LOOK_EVERY
+                    seen = self._cloud_items()
+                    if seen != self.cloud_seen:
+                        self.cloud_seen = seen
+                        self.later(self.refresh)
                 a = self.app
                 sa = a.sysaudio
                 lv = {"mic": level_fraction(a.listener.level) if a.listener else 0.0}
@@ -220,8 +249,6 @@ class SettingsWindow(PageWindow):
         fn = getattr(self, "_set" + key, None) if key.startswith("_") else None
         if fn is not None:
             fn(value)
-        elif key.startswith("_key:"):
-            self._save_service_key(key[5:], str(value).strip())
         elif key in PROMPTS:
             txt = str(value).strip()
             S.update(**{key: "" if txt == PROMPTS[key]().strip() else txt})
@@ -319,18 +346,22 @@ class SettingsWindow(PageWindow):
             mic_opts.append((S.mic_device, S.mic_device))
         local = [(n, n) for n in stt.MODEL_NAMES]
         levels = sa.device_levels() if sa else []
+        cloud = S.listen_stt_engine == "cloud"
         return [
             select("listen_source", "Что слушать", [("system", "Звук компьютера"), ("mic", "Микрофон")]),
             select("listen_language", "Язык речи", LANG_OPTS),
             seg("listen_stt_engine", "Чем распознавать", STT_ENGINES),
-            *self._service_items(),
-            head("Модель на этом компьютере", self._hw_text()),
+            *self._cloud_items(),
+            head("Модель на компьютере", "Запасная, когда облако недоступно" if cloud else self._hw_text(),
+                 fold="models", labels=["Показать все", "Скрыть остальные"]),
             self._model_card(best, best),
-            {"t": "fold", "id": "models", "labels": ["Показать все", "Скрыть остальные"],
-             "items": [self._model_card(n, best) for n in names[1:]]},
+            {"t": "fold", "id": "models", "items": [self._model_card(n, best) for n in names[1:]] +
+                      [seg("whisper_device", "Где распознавать", [("auto", "Видеокарта"), ("cpu", "Процессор")],
+                           join(". ", [self._hw_text(), "Меняется после перезапуска программы"]))]},
             more("mic", "Голосовые команды и микрофон",
-                 seg("mic_stt_engine", "Чем распознавать команды", MIC_ENGINES,
-                     "С Groq каждая фраза с микрофона уходит в интернет, можно упереться в лимит запросов"),
+                 *([seg("mic_stt_engine", "Чем распознавать команды", STT_ENGINES,
+                        phrase("Каждая фраза с микрофона уходит в {names}, лимит кончается быстрее",
+                               names=", ".join(router.service(sid).title for sid in ORDER["mic"] if sid != LOCAL)))] if cloud else []),
                  select("whisper_model", "Модель для команд", local),
                  select("language", "Язык команд", [("program", "Как язык программы")] + LANG_OPTS,
                         "На нём же ждём команды: «стоп», «новая задача», «скопируй код»"),
@@ -354,15 +385,11 @@ class SettingsWindow(PageWindow):
                  text("listen_hint", "Подсказки распознаванию", "Термины предмета и фамилии через запятую"),
                  text("listen_languages", "Языки для автоопределения", "Коды через запятую: ru, uk, en")),
             more("lecture", "Запись пары",
-                 seg("lecture_limit", "Когда все лимиты закончились", [("local", "Распознавать на компьютере"), ("wait", "Ждать")]),
+                 seg("lecture_limit", "Когда все лимиты закончились", [("local", "Компьютер"), ("wait", "Ждать")]),
                  select("lecture_keep_audio", "Хранить звук после расшифровки",
                         [("0", "Не хранить"), ("3", "3 дня"), ("7", "7 дней"), ("always", "Всегда")],
                         "Звук, который ещё не расшифрован, программа сама не удаляет никогда")),
-            more("stt", "Сравнение моделей и видеокарта",
-                 select("groq_stt_model", "Модель Groq", GROQ_MODELS),
-                 seg("whisper_device", "Где распознавать", [("auto", "Видеокарта"), ("cpu", "Процессор")],
-                     "Меняется после перезапуска программы"),
-                 *self._compare_items())]
+            more("stt", "Сравнить сервисы и модели", *self._compare_items())]
 
     def _hw_text(self):
         hw = self.hw
@@ -385,17 +412,19 @@ class SettingsWindow(PageWindow):
         chosen = (stt.listen_model_name(stt.whisper_device()) if S.listen_whisper_model == "auto" else
                   S.listen_whisper_model) == name
         d = self.downloading.get(name)
+        size = stt.fmt_size(stt.model_size_bytes(name))
+        about = [size] + ["выбрана"] * chosen + ([] if name == best else [meta["accuracy"], meta["speed"]])
         card = {"t": "card", "id": "m_" + name, "title": "Whisper " + name, "tag": "Советуем" if name == best else "",
-                "on": chosen, "note": join(" · ", [meta["accuracy"], meta["speed"]]), "btns": []}
+                "on": chosen, "btns": []}
         if d is not None:
             card.update(pct=d["pct"], note=d["text"] or "начинаю скачивание…")
         elif stt.model_cached(name):
-            card["btns"] = [["model_use", "Выбрано" if chosen else "Выбрать", "pri" if chosen else "", name]]
-            if name not in self._in_use():
-                card["btns"].insert(0, ["model_delete", "Удалить", "quiet", name])
+            card["note"] = join(" · ", ["Скачана"] + about)
+            card["btns"] = ([["model_delete", "Удалить", "quiet" if not chosen else "", name]] if name not in self._in_use() else []) + \
+                           ([] if chosen else [["model_use", "Выбрать", "", name]])
         else:
-            card["note"] = join(" · ", [card["note"], stt.fmt_size(stt.model_size_bytes(name))])
-            card["btns"] = [["model_download", "Скачать", "pri" if name == best else "", name]]
+            card["note"] = join(" · ", ["Не скачана"] + about)
+            card["btns"] = [["model_download", "Скачать", "pri" if name == best and S.listen_stt_engine != "cloud" else "", name]]
         if name in self.msg:
             card["err"] = self.msg[name][0]
         return card
@@ -440,116 +469,173 @@ class SettingsWindow(PageWindow):
         threading.Thread(target=work, daemon=True, name=f"download-{name}").start()
 
     # --- облачные сервисы
-    def _service_items(self):
+    def _cloud_items(self):
+        """Список сервисов и «Кто сейчас распознаёт»."""
         if S.listen_stt_engine != "cloud":
             return []
-        on, now = router.connected("f7"), router.connected("live")
-        able = on or [s for s in router.services() if s.id in ORDER["f7"]]
-        hint = phrase("{key} распознаёт первый свободный: {names}. Закончился лимит — следующий, последним — компьютер." if on else
-                      "Вопросы {key} пока распознаёт компьютер. Чтобы распознавало облако, добавь "
-                      "ключ и включи «Отправлять сюда звук» хотя бы у одного: {names}.",
-                      key=key_display(S.hotkey_listen), names=", ".join(s.title for s in able))
-        if now:     # два шага: пока говорят и, если не вышло, по записи
-            hint = join(" ", [phrase("Пока человек говорит, вопрос сразу распознаёт {names}.", names=" → ".join(s.title for s in now)),
-                              phrase("Не получилось — распознаётся запись: {names}.",
-                                     names=" → ".join([*(s.title for s in on), phrase("компьютер")]))])
-        return [note(hint, cls="" if on or now else "warn")] + [self._service_card(s) for s in router.services()]
+        with_key = [s for s in router.services() if s.has_key()]
+        rows = with_key + [s for s in router.services() if s not in with_key]
+        return [head("Облачные сервисы", "Закончился лимит у одного, работает следующий"),
+                *([] if with_key else [note("Начни с Google: одного ключа хватит и для вопросов, и для пар", "svc_first")]),
+                {"t": "svcs", "items": [self._service_row(s) for s in rows]},
+                head("Кто сейчас распознаёт"),
+                {"t": "order", "rows": [[title, [self._order_item(*x) for x in router.line(task)]] for task, title in (
+                    ("f7", phrase("Вопросы {key}", key=key_display(S.hotkey_listen))), ("lecture", "Запись пары"), ("mic", "Голосовые команды"))]}]
 
-    def _service_card(self, s):
-        ready, box, opened = s.has_key(), "svc_" + s.id, "key_" + s.id in self.opened
-        items = [note(s.warning, cls="warn")] if s.warning else []
+    @staticmethod
+    def _order_item(sid, now, stop):
+        """→ [название, распознаёт сейчас, почему пропускается]"""
+        why = "" if not stop else phrase("Лимит закончился, обновится {when}", when=clock(stop[1])) if stop[0] == usage.LIMIT else \
+            "Не отвечает, попробую ещё раз"
+        return ["Компьютер" if sid == LOCAL else router.service(sid).title, now, why]
+
+    def _service_row(self, s):
+        """Одна строка списка; развёрнута только одна."""
+        ready, box = s.has_key(), "svc_" + s.id
+        st = usage.status(s) if ready else None
+        dot, state = self._service_state(s, st)
+        out = {"t": "svc", "id": s.id, "title": s.title, "dot": dot, "state": state, "on": router.enabled(s) if ready else None,
+               "label": phrase("Отправлять звук в {name}", name=s.title), "open": self.svc_open == s.id}
+        if not out["open"]:
+            return out
+        form = not ready or self.svc_form == s.id
+        lectures = s.id in ORDER["lecture"]
+        questions = s.id in ORDER["live"] + ORDER["f7"]
+        facts = [["Для чего", phrase("Вопросы {key} и пары" if questions and lectures else "Вопросы {key}" if questions else "Пары",
+                                     key=key_display(S.hotkey_listen))]]
         if ready:
-            items.append({"t": "toggle", "key": "_svc", "arg": s.id, "label": "Отправлять сюда звук", "hint": "",
-                          "value": router.enabled(s)})
-        if opened:
-            items += [row("text", "_key:" + name, label, "Хранится только на этом компьютере и нигде не показывается", value="",
-                          secret=True, btn="Сохранить", placeholder="Сохранено" if providers.load_key(name) else "")
-                      for name, label in s.keys]
-            items.append(btns(("open", "Где взять ключ", "quiet", s.url)))
-        items += [self.said(box)] if box in self.msg else []
-        return {"t": "card", "id": box, "title": s.title, "on": ready and router.enabled(s), "note": join(" · ", [x for x in (s.about, self._service_left(s), self._live_time(s)) if x]),
-                "btns": ([["svc_check", "Проверить", "", s.id]] if ready else []) +
-                [["svc_key", "Сменить ключ" if ready else "Добавить ключ", "", s.id]], "items": items}
-
-    @staticmethod
-    def _live_time(s):
-        """За сколько после второго нажатия F7 приходил текст (последние вопросы)."""
-        secs = router.live_time(s) if s.live and s.has_key() else None
-        return phrase("Текст готов в среднем за {n} с", n=stt.comma(round(secs, 1))) if secs is not None else ""
-
-    @staticmethod
-    def _service_left(s):
-        """Сколько лимита осталось и когда он обновится."""
-        if not s.has_key():
-            return ""
-        st = usage.status(s)
-        if st["off"]:
-            return ("Ключ не подошёл, сервис выключен. Вставь другой ключ" if st["off"] == usage.KEY else
-                    "Кредит закончился, сервис выключен. Пополни счёт и нажми «Проверить»")
-        t, now = time.localtime(st["until"]), time.localtime()
-        if st["until"] - time.time() > 2 * usage.DAY:
-            when = time.strftime("%d.%m", t)
+            secs = router.live_time(s) if s.live else None
+            facts += [["Лимит", self._limit_text(st)],
+                      *([[phrase("Текст после {key}", key=key_display(S.hotkey_listen)),
+                          phrase("в среднем {n} с", n=stt.comma(round(secs, 1)))]] if secs is not None else []),
+                      ["Ключ", "Сохранён, тот же, что для ответов" if s.shared_key and self._answers(s) else "Сохранён"]]
+        items = [select("groq_stt_model", "Модель Groq", GROQ_MODELS)] if s.id == "groq" and ready else []
+        out.update(facts=facts, warn=s.warning, items=items, form=None, btns=[], said=self.msg.get(box))
+        if form:
+            out["form"] = {"url": s.url, "rights": s.rights,
+                           "btns": [["svc_key", "Не менять ключ", "", s.id], ["svc_forget", "Убрать ключ", "danger", s.id]] if ready else [],
+                           "fields": [[name, label, "Сохранён" if providers.load_key(name) else ""] for name, label in s.keys]}
         else:
-            when = phrase("в {time}" if t.tm_yday == now.tm_yday else "завтра в {time}", time=time.strftime("%H:%M", t))
+            out["btns"] = [["svc_check", "Проверить", "", s.id], ["svc_key", "Сменить ключ", "", s.id]]
+        return out
+
+    @staticmethod
+    def _answers(s):
+        """Этим же ключом сейчас отвечает ИИ."""
+        return S.backend == "provider" and S.provider in dict(s.keys)
+
+    @staticmethod
+    def _service_state(s, st):
+        """→ (точка, короткая строка). Смысл — в словах, цвет его только повторяет."""
+        if st is None:
+            return "off", "Нужен ключ"
+        if st["off"]:
+            return "err", "Ключ не подошёл" if st["off"] == usage.KEY else "Кредит закончился"
+        if not router.enabled(s):
+            return "off", "Выключено"
         if st["blocked"]:
-            return phrase("Лимит закончился, обновится {when}", when=when)
+            return "warn", phrase("Лимит закончился, обновится {when}", when=clock(st["until"]))
+        if st["net"]:
+            return "warn", "Не отвечает, попробую ещё раз"
+        return "ok", join(" · ", ["Работает"] + ([left_text(st)] if st["limit"] else []))
+
+    @staticmethod
+    def _limit_text(st):
+        """Сколько лимита осталось и когда он обновится."""
+        if st["blocked"]:
+            return phrase("закончился, обновится {when}", when=clock(st["until"], full=True))
         lim = st["limit"]
         if lim is None:
-            return phrase("Распознано через программу: {n} мин", n=stt.comma(st["minutes"]))
-        if lim.window == usage.MONTH:
-            return phrase("Осталось {left} из {total} мин на месяц, обновится {when}", left=int(st["left"] / 60), total=int(lim.amount / 60),
-                          when=when)
-        k = 60 if lim.what == "seconds" else 1
-        left = phrase({("requests", False): "Осталось {left} из {total} запросов на сутки",
-                       ("seconds", False): "Осталось {left} из {total} мин на сутки",
-                       ("seconds", True): "Осталось {left} из {total} мин на час",
-                       ("requests", True): "Осталось {left} из {total} запросов на час"}[lim.what, lim.window == usage.HOUR],
-                      left=int(st["left"] / k), total=int(lim.amount / k))
+            return phrase("распознано через программу: {n} мин", n=stt.comma(st["minutes"]))
         if not st["until"]:
-            return left
-        return join(", ", [left, phrase("обновится {when}" if isinstance(lim.window, str) else "начнёт обновляться {when}", when=when)])
+            return left_text(st)
+        return join(", ", [left_text(st), phrase("обновится {when}" if isinstance(lim.window, str) else "начнёт обновляться {when}",
+                                                 when=clock(st["until"], full=True))])
 
     def _set_svc(self, v):
         sid, on = v
+        self.svc_new.discard(sid)
+        self.svc_checks.pop(sid, None)      # идёт проверка нового ключа — человек уже решил сам
         S.update(stt_services={**S.stt_services, sid: bool(on)})
 
-    def do_svc_key(self, sid):
-        self.opened ^= {"key_" + sid}
+    def do_svc(self, sid):
+        self.svc_open, self.svc_form = None if self.svc_open == sid else sid, None
 
-    def _save_service_key(self, name, value):
-        s = next(s for s in router.services() if name in dict(s.keys))
-        providers.save_key(name, value)
-        if s.has_key():
-            self.opened.discard("key_" + s.id)
-        mine = S.backend == "provider" and S.provider == name       # этим же ключом отвечает ИИ
-        self.app.ui_q.put(("settings_changed", {"api_key_saved" if mine else "stt_key_saved"}))
-        self.say("svc_" + s.id, "Ключ сохранён." if value else "Ключ убран.", "ok")
+    def do_svc_key(self, sid):
+        self.svc_open, self.svc_form = sid, None if self.svc_form == sid else sid
+
+    def _keys_changed(self, s):
+        self.svc_form = None
+        self.app.ui_q.put(("settings_changed", {"api_key_saved" if self._answers(s) else "stt_key_saved"}))
+
+    def _set_keys(self, v):
+        """Поля ключа одного сервиса, все сразу. Пустое поле — оставить сохранённое."""
+        sid, values = v
+        s, box = router.service(sid), "svc_" + sid
+        new = {name: str(values.get(name) or "").strip() for name, _ in s.keys}
+        if not any(new.values()) or not all(new[name] or providers.load_key(name) for name in new):
+            self.say(box, "Заполни оба поля." if len(new) > 1 else "Вставь ключ в поле.", "err")
+            return
+        if not s.has_key():
+            self.svc_new.add(sid)
+        for name, key in new.items():
+            if key:
+                providers.save_key(name, key)
+        self._keys_changed(s)
+        self._check(s, enable=not s.shared_key or sid in self.svc_new)
+
+    def do_svc_forget(self, sid):
+        s = router.service(sid)
+        for name, _ in s.keys:
+            providers.save_key(name, "")
+        self._set_svc([sid, False])
+        self._keys_changed(s)
+        self.say("svc_" + sid, "Ключ убран.", "ok")
 
     def do_svc_check(self, sid):
-        s, box = router.service(sid), "svc_" + sid
+        self._check(router.service(sid))
+
+    def _check(self, s, enable=False):
+        """2 секунды тестового звука. enable — удачная проверка включает сервис."""
+        box, n = "svc_" + s.id, object()
+        self.svc_checks[s.id] = n
         self.say(box, "Отправляю 2 секунды тестового звука…")
 
         def work():
+            secs = None
             try:
-                res = phrase("{name} ответил за {n} с.", name=s.title, n=stt.comma(router.check(s))), "ok"
-            except Refusal as e:
-                res = phrase(REFUSED[e.kind], name=s.title, err=str(e)), "err"
+                secs = router.check(s)
+                res = phrase("{name} ответил за {n} с.", name=s.title, n=stt.comma(secs)), "ok"
             except Exception as e:
-                res = phrase(REFUSED[usage.BAD], name=s.title, err=type(e).__name__), "err"
-            self.later(lambda: self.say(box, *res))
-        threading.Thread(target=work, daemon=True, name=f"check-{sid}").start()
+                kind = e.kind if isinstance(e, Refusal) else usage.BAD
+                print(f"[настройки] проверка {s.id}: {kind}, {e if isinstance(e, Refusal) else type(e).__name__}")
+                own = e.args[0] if e.args and isinstance(e.args[0], Phrase) and kind == usage.KEY else ""     # ключ не дошёл до сервиса
+                res = join(" ", [phrase("Ключ не подходит: {err}.", err=own) if own else phrase(REFUSED[kind], name=s.title)] +
+                           ([phrase("{rights}.", rights=phrase(s.rights))] if kind == usage.KEY and s.rights else [])), "err"
+
+            def done():
+                last = self.svc_checks.get(s.id)        # None — переключатель тем временем трогали: человек решил сам
+                if last not in (n, None):               # проверяют уже другой ключ
+                    return
+                if secs is not None and enable and last:
+                    S.update(stt_services={**S.stt_services, s.id: True})
+                self.say(box, *(res if secs is None or router.enabled(s) else
+                                (join(" ", [res[0], "Чтобы он распознавал, включи переключатель: это разрешение отправлять звук."]), "ok")))
+            self.later(done)
+        threading.Thread(target=work, daemon=True, name=f"check-{s.id}").start()
 
     # --- сравнение моделей
     def _cmp_names(self):
-        """→ [(имя для compare, подпись)]: подключённые сервисы и скачанные модели."""
-        return [(stt.LIVE + s.id, phrase("{name} (пока звучит)", name=s.title)) for s in router.connected("live")] + \
-               [(s.id, phrase("{name} (облако)", name=s.title)) for s in router.connected() if not s.live_only] + \
-               [(n, n) for n in stt.MODEL_NAMES if stt.model_cached(n)]
+        """→ [(имя для compare, название, звучит ли запись заново)]: подключённые сервисы и скачанные модели."""
+        return [(stt.LIVE + s.id, s.title, True) for s in router.connected("live")] + \
+               [(s.id, s.title, False) for s in router.connected() if not s.live_only] + \
+               [(n, "Whisper " + n, False) for n in stt.MODEL_NAMES if stt.model_cached(n)]
 
     def _compare_items(self):
         names = self._cmp_names()
         if self.cmp_on is None:
-            self.cmp_on = {n for n, _ in names if n in self._in_use()} | {s.id for s in router.connected()} | {stt.LIVE + s.id for s in router.connected("live")}
+            models = set(stt.MODEL_NAMES) - self._in_use()
+            self.cmp_on = {n for n, _, _ in names if n not in models}
         try:
             lectures = [r for r in memory.past_lectures() if r["duration_ms"]][:CMP_LECTURES]
         except memory.LectureError as e:
@@ -558,7 +644,7 @@ class SettingsWindow(PageWindow):
         what, part = self.cmp_src
         have = self.app.last_f7_audio is not None or os.path.isfile(LAST_F7_WAV) if what == "f7" else bool(part)
         k = key_display(S.hotkey_listen)
-        out = [head("Сравнить модели", "Одну и ту же запись распознают выбранные модели, и видно, какая лучше")]
+        out = [note("Одну и ту же запись распознают все отмеченные, и видно, кто точнее и быстрее")]
         if lectures or what != "f7":
             out.append(row("select", "_cmp_src", "Что распознать", value=what, opts=[["f7", phrase("Последний вопрос {key}", key=k)]] + [
                 [str(r["id"]), phrase("{date}, {name}", date=".".join(reversed(r["started_at"][5:10].split("-"))),
@@ -568,10 +654,15 @@ class SettingsWindow(PageWindow):
         if not have:
             out.append(note(phrase("Записей пока нет. Задай вопрос клавишей {key} и возвращайся сюда", key=k) if what == "f7" else
                             "Звука этой пары нет"))
-        out += [{"t": "toggle", "key": "_cmp", "arg": n, "label": t, "hint": "", "value": n in self.cmp_on} for n, t in names]
-        out += [btns(("compare", "Сравнить", "pri" if have else "off"))]
-        titles = dict(names)
-        return out + [{"t": "card", "title": titles.get(n, n), "note": st, "quote": tx, "btns": []} for n, (st, tx) in self.cmp.items()]
+        out += [{"t": "checks", "key": "_cmp", "groups": [[title, group] for title, group in (
+                    ("Наживо", [[n, t, n in self.cmp_on] for n, t, live in names if live]),
+                    ("Готовая запись", [[n, t, n in self.cmp_on] for n, t, live in names if not live])) if group]},
+                btns(("compare", "Сравнить", "pri" if have and names else "off"))]
+        titles = {n: phrase("{name}, наживо", name=t) if live else t for n, t, live in names}
+        waiting = any(secs is None for _, _, secs in self.cmp.values())
+        good = [] if waiting else [secs for _, tx, secs in self.cmp.values() if secs and tx]
+        rows = [[titles.get(n, n), st, tx, len(good) > 1 and secs == min(good)] for n, (st, tx, secs) in self.cmp.items()]
+        return out + ([{"t": "results", "rows": rows}] if rows else [])
 
     def _set_cmp_src(self, v):
         """Пара → её куски; сразу выбран средний: в начале пары обычно ещё собираются."""
@@ -588,7 +679,7 @@ class SettingsWindow(PageWindow):
         self.cmp, self.cmp_src = {}, (self.cmp_src[0], v)
 
     def do_compare(self):
-        names = [n for n, _ in self._cmp_names() if n in (self.cmp_on or ())]
+        names = [n for n, _, _ in self._cmp_names() if n in (self.cmp_on or ())]
         what, part = self.cmp_src
         audio, path = (self.app.last_f7_audio, LAST_F7_WAV) if what == "f7" else (None, part)
         if audio is None and os.path.isfile(path):
@@ -598,10 +689,10 @@ class SettingsWindow(PageWindow):
                 print("[настройки] запись для сравнения:", e)
         if audio is None or not names:
             return
-        cmp = self.cmp = {n: ("жду очереди…", "") for n in names}       # выбрали другую запись — старые ответы не покажутся
+        cmp = self.cmp = {n: ("жду очереди…", "", None) for n in names}       # выбрали другую запись — старые ответы не покажутся
 
         def report(name, txt, secs, err, _total):
-            res = ("ошибка", err) if err else (phrase("распознано за {n} с", n=stt.comma(secs)), txt or phrase("(пусто)"))
+            res = ("не вышло", err, 0) if err else (phrase("{n} с", n=stt.comma(secs)), txt, secs) if txt else ("пусто", "", 0)
             self.later(lambda: (cmp.__setitem__(name, res), self.refresh()))
 
         def work():
@@ -944,7 +1035,7 @@ class SettingsWindow(PageWindow):
             lines.append(phrase("Распознаёт: {where} (ctranslate2 {version}, проверка видеокарты {gpu})",
                                 where=where, version=stt.ctranslate2_version(), gpu=gpu))
             lines.append(phrase("Процессор: {n} потоков, память {gb} ГБ", n=hw['cores'], gb=hw['ram_gb']))
-            mic = S.groq_stt_model if S.mic_stt_engine == stt.GROQ else app.models.mic_name
+            mic = ", ".join(s.title for s in router.connected("mic")) or app.models.mic_name
             lines.append(phrase("Модель команд: {name} ({where})",
                                 name=mic or '—', where=app.transcriber.where if app.transcriber else ''))
             if app.listen_tr:

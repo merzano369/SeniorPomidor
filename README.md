@@ -237,17 +237,18 @@ Without an NVIDIA graphics card, cloud services recognize F7 questions faster. O
 | Cloudflare | Whisper large-v3-turbo | about 3.5 hours of sound a day | dash.cloudflare.com (token and Account ID) |
 
 1. Settings → “Speech recognition” → “Cloud services”.
-2. On the service card: “Add a key” → paste the key, “Save” → turn on “Send sound here”. A key alone does not send anything.
-3. “Check” shows the response time, and the card shows how much of the limit is left and when it renews. “Compare models” (section
-   “Model comparison and graphics card”) puts the services next to local models on your last F7 question or on a piece of a recorded
+2. In the service row: “Add a key” → paste the key, “Save”. The key is checked right away, and if it works, the service turns on. If the
+   Google key was already entered for answers, turn the switch on yourself: it is your permission to send sound.
+3. “Check” shows the response time, and the row shows how much of the limit is left and when it renews. “Who recognizes now” shows the
+   order. “Compare services and models” puts the services next to local models on your last F7 question or on a piece of a recorded
    class.
 
 With Google, ElevenLabs or Deepgram on, an F7 question is recognized while the person is still speaking: the recording strip shows the
 words, and the text is ready almost right after the second press. The order is Google, ElevenLabs, Deepgram. If that fails, the recorded
-piece goes to Groq, then Google, and your computer comes last. There are no connections until you press F7. A recorded class is
-transcribed by the enabled services in a different order: Google, Cloudflare, Groq, Deepgram. For “Claude, …” commands Groq is
-turned on separately: then every phrase from the microphone goes to the cloud, and the
-request limit runs out faster.
+piece goes to Groq, Google, Cloudflare, Deepgram, and your computer comes last. There are no connections until you press F7. A recorded class is
+transcribed by the enabled services in a different order: Google, Cloudflare, Groq, Deepgram. For “Claude, …” commands the
+cloud is turned on separately (“Voice commands and microphone”): then every phrase from the microphone goes to Groq or Cloudflare, if
+they are on, and the request limit runs out faster.
 
 On the free plan Google may use the sound to improve its products, and people may review it.
 
@@ -291,7 +292,7 @@ development.
 
 Your voice and computer sound are recognized locally and go nowhere, unless you turn on cloud recognition yourself: then
 recordings are sent only to the services you turned on (for F7, the question from 2 seconds before the first press to 1 second
-after the second one; for a recorded class, its sound without pauses; for commands, every phrase from the microphone, to Groq), with the language and terms from your materials.
+after the second one; for a recorded class, its sound without pauses; for commands, every phrase from the microphone, to Groq or Cloudflare), with the language and terms from your materials.
 Claude, or the provider you chose, gets only the recognized text of the question, the screenshot and your materials, and only when
 you address “Claude”, type a question or press F7. The log (`workspace\overlay.log`, only on your computer) contains service
 messages and the text of “Claude, …” commands. For F7 questions it has only the service and the time: no question text, no answers,

@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """Кто распознаёт: по порядку ORDER, первый подключённый сервис, который может. Решение — здесь, счёт лимитов — usage.py.
 
-transcribe(audio, purpose) — единственный вход для остальной программы. purpose — "lecture" (пара) или "f7". Когда облако не
-может: "f7" распознаёт компьютер, "lecture" получает Unavailable — чем заняться дальше, решает тот, кто расшифровывает.
+transcribe(audio, purpose) — единственный вход для остальной программы. purpose — "lecture" (пара), "f7" или "mic" (голосовые
+команды). Когда облако не может: "f7" и "mic" распознаёт компьютер, "lecture" получает Unavailable — чем заняться дальше, решает
+тот, кто расшифровывает.
 
-Паузы у пары и F7 свои; ключ не подошёл или кредит кончился — сервис выключен для всех. Два разных сервиса подряд без связи —
+Паузы у пары, F7 и команд свои; ключ не подошёл или кредит кончился — сервис выключен для всех. Два разных сервиса подряд без связи —
 значит, нет интернета: остальных не спрашиваем."""
 
 import time
@@ -17,7 +18,7 @@ from ...phrase import phrase
 from . import LOCAL, ORDER, service, services, usage
 from .base import KEY, LIMIT, MONEY, NET, NET_PAUSE, RATE, Refusal
 
-__all__ = ["transcribe", "Unavailable", "Result", "connect", "connected", "enabled", "ask", "check", "service", "services"]
+__all__ = ["transcribe", "Unavailable", "Result", "connect", "connected", "enabled", "line", "ask", "check", "service", "services"]
 
 SAME_BREAK = 120        # отказы связи дальше друг от друга — уже не «подряд»
 
@@ -69,12 +70,43 @@ def enabled(s):
     return S.stt_services.get(s.id) is True
 
 
+def _cloud_on(purpose=None):
+    """У команд есть и свой выключатель; «Компьютер» наверху страницы выключает облако для всего."""
+    return S.listen_stt_engine == "cloud" and (purpose != "mic" or S.mic_stt_engine == "cloud")
+
+
 def connected(purpose=None):
     """Сервисы, которым можно отправлять звук: облако включено, есть ключ и разрешение. Паузы здесь не важны."""
-    if S.listen_stt_engine != "cloud":
+    if not _cloud_on(purpose):
         return []
     row = services() if purpose is None else [service(sid) for sid in ORDER[purpose] if sid != LOCAL]
     return [s for s in row if enabled(s) and s.has_key()]
+
+
+def _offline(purpose):
+    """До какого времени считаем, что интернета нет; 0 — есть."""
+    until, now = _net.get(purpose, ("", 0, 0))[2], usage.clock()
+    return until if now < until <= now + NET_PAUSE else 0
+
+
+def line(task):
+    """Для настроек: кто распознаёт "f7", "lecture" или "mic", по порядку → [(id, распознаёт ли сейчас, пауза)]. Пауза — (вид отказа,
+    до какого времени) или None. Выключенных (ключ не подошёл, кредит кончился) здесь нет."""
+    first = {}                                      # сервис → задача, с которой до него доходит очередь: F7 — сначала наживо
+    for purpose in ("live", "f7") if task == "f7" else (task,):
+        for s in connected(purpose):
+            first.setdefault(s, purpose)
+
+    def stop(s, purpose):
+        return usage.blocked(s, purpose) or (_offline(purpose) and (NET, _offline(purpose))) or None
+    stops = {s: stop(s, purpose) for s, purpose in first.items()}
+    working = [s for s in first if not stops[s] or stops[s][1]]
+    now = live_next() if task == "f7" else None
+    now = now or next((s for s in connected(task) if not stop(s, task)), None)
+    out = [(s.id, s is now, None if s is now else stops[s]) for s in working]
+    if task != "lecture" or S.lecture_limit == "local" or not working:      # «ждать» некого — пару распознаёт компьютер
+        out.append((LOCAL, now is None, None))
+    return out
 
 
 def _tidy(segments, length):
@@ -110,14 +142,14 @@ def _refused(s, purposes, e):
 
 def _cloud(audio, purpose, language, terms):
     """→ Result или Unavailable (исключением)."""
-    if S.listen_stt_engine != "cloud":
+    if not _cloud_on(purpose):
         raise Unavailable("local")
     waits, bad = [], False
     for s in connected(purpose):
         now = usage.clock()
-        last, when, offline = _net.get(purpose, ("", 0, 0))
-        if now < offline <= now + NET_PAUSE:
-            raise Unavailable("offline", offline)
+        last, when, _ = _net.get(purpose, ("", 0, 0))
+        if _offline(purpose):
+            raise Unavailable("offline", _offline(purpose))
         stop = usage.blocked(s, purpose, len(audio) / RATE)
         if stop:
             waits.append(stop)
@@ -140,17 +172,17 @@ def _cloud(audio, purpose, language, terms):
         _said.pop(purpose, None)
         usage.answered(s, purpose)
         return out
-    offline = _net.get(purpose, ("", 0, 0))[2]
-    if offline > usage.clock():
-        raise Unavailable("offline", offline)
+    if _offline(purpose):
+        raise Unavailable("offline", _offline(purpose))
     times = [until for _, until in waits if until]
     if times:
         raise Unavailable("limit" if any(k == LIMIT for k, _ in waits) else "offline", min(times))
     raise Unavailable("bad" if bad else "none")
 
 
-def transcribe(audio, purpose, language=None, terms=()):
-    """audio — float32, 16 кГц, моно; language — код или None (определит сервис); terms — термины списком. → Result."""
+def transcribe(audio, purpose, language=None, terms=(), local=None):
+    """audio — float32, 16 кГц, моно; language — код или None (определит сервис); terms — термины списком; local — кто распознаёт
+    на компьютере (без него — модель F7, см. connect). → Result."""
     audio = np.asarray(audio, dtype=np.float32)
     terms = list(dict.fromkeys(t.strip() for t in terms if t.strip()))
     try:
@@ -161,7 +193,7 @@ def transcribe(audio, purpose, language=None, terms=()):
         if e.reason in ON_COMPUTER and connected(purpose) and _said.get(purpose) != e.reason:
             _said[purpose] = e.reason
             _notice(ON_COMPUTER[e.reason])
-    segs, lang, model = _local(audio, language, terms)
+    segs, lang, model = (local or _local)(audio, language, terms)
     return Result(_tidy(segs, len(audio) / RATE), lang or "", LOCAL, model)
 
 
