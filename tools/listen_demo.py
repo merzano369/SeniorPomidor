@@ -25,6 +25,7 @@ BEFORE = {"stage": "before", "paused": False, "silent": 0, "badge": 0, "secs": 0
                    {"id": "3", "title": "Бази даних: ключі", "date": "2026-12-15", "secs": 5460, "note": True, "saved": False},
                    {"id": "4", "title": "Алгоритми: графи", "date": "2026-12-14", "secs": 5400, "note": True, "saved": True}]}
 LIVE = {"stage": "live", "paused": False, "note": "", "silent": 0, "badge": 0, "subject": "Бази даних", "secs": 2530, "done": 2522, "device": "Навушники",
+        "aboutNote": "", "aboutSpan": [2345, 2530], "aboutFull": True,
         "about": ["Викладач пояснює, як прибрати з таблиці зайві повтори. Кожен стовпець має залежати **від усього ключа**, а не від його частини.",
                   "Приклад: у таблиці (студент, предмет, оцінка, викладач) викладач залежить лише від предмета, тому його виносять окремо."],
         "lines": [{"t": 2495, "text": "А викладач залежить тільки від предмета. Це і є часткова залежність."},
@@ -44,8 +45,8 @@ SCREENS = {
     "before": BEFORE,
     "live": LIVE,
     "silence": {**LIVE, "silent": 2, "lines": [{"t": 2408, "text": "Зараз покажу це на прикладі."}]},
-    "recording": {**LIVE, "secs": 65, "done": 0, "about": [], "lines": []},
-    "paused": {**LIVE, "paused": True, "done": 0, "about": [], "lines": [],
+    "recording": {**LIVE, "secs": 65, "done": 0, "about": [], "aboutSpan": None, "lines": []},
+    "paused": {**LIVE, "paused": True, "done": 0, "about": [], "aboutSpan": None, "lines": [],
                "note": phrase("Звука не было {n} минут, поэтому запись сама встала на паузу", n=SILENCE_STOP)},
     "writing": {"stage": "writing", "subject": "Бази даних", "secs": 5692, "now": "терміни", "progress": .6, "parts": "Теми, терміни, формули, питання"},
     "ready": READY,

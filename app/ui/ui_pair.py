@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Розділ «Пара» в головному вікні: кнопки запису й те, що вікно про нього показує (поля й дії - на початку web/pair.js).
-Сам запис - app/speech/recorder.py, розшифровка - app/speech/lecture_stt.py. Усе тут працює в потоці логіки; вони повідомляють про
+Сам запис - app/speech/recorder.py, розшифровка - app/speech/lecture_stt.py, «Про що мова?» - ui_about.py. Усе тут працює в потоці логіки; вони повідомляють про
 себе через ui_q."""
 
 import threading
@@ -11,16 +11,10 @@ from ..db import memory
 from ..phrase import phrase
 from ..speech import lecture_stt, recorder, stt
 from ..speech.audio import clean_loopback_name
+from .ui_about import About, clock
 
-NOT_YET = "Отвечать, о чём речь, программа пока не умеет. Запись и расшифровка идут как обычно."
 CONTEXT_MINUTES = 5             # скільки останніх хвилин пари отримує модель разом із запитанням F7
 STOP_WAIT = 12                  # скільки чекати на виході, поки допишеться останній шматок, с
-
-
-def clock(secs):
-    """12:05, 1:02:05 - як у вікні."""
-    h, m, s = secs // 3600, secs // 60 % 60, secs % 60
-    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
 class PairControl:
@@ -33,6 +27,7 @@ class PairControl:
         self.names = []
         self.checked = False                    # чи питали про пару, яку обірвав збій
         self.stt = None                         # LectureTranscriber, з'являється разом із розпізнаванням F7
+        self.about = About(app, self)
         self.text = None                        # розшифровка на екрані: {"id", "title", "lines"}
 
     @property
@@ -90,7 +85,7 @@ class PairControl:
         elif action == "subject":
             self.set_subject(value)
         elif action == "about":
-            self.app.web.send("notice", {"text": phrase(NOT_YET)})
+            self.about.start()
         elif action == "quit":
             self.stop("finish")
             self.app.leave(value)
@@ -145,6 +140,7 @@ class PairControl:
     def stop(self, how):
         """Дочекатися, поки запис закриється: finish - пару завершено, leave - продовжимо після запуску. З будь-якого потоку."""
         rec, self.rec = self.rec, None
+        self.about.close()
         if rec:
             rec.command(how)
             rec.join(STOP_WAIT)
@@ -155,6 +151,7 @@ class PairControl:
         self.state = state
         if state["over"]:
             self.rec, self.subject = None, ""
+            self.about.close()
             if self.app.sys_paused:             # пристрої були відкриті лише заради запису
                 self.app.close_sound()
             self.show()
@@ -180,6 +177,7 @@ class PairControl:
         if not self.checked:
             self.checked = True
             self._offer_unfinished()
+        self.app.web.send("pair", self.about.view())
         self.show()
         if self.rec and self.asked:
             self._ask()
@@ -189,7 +187,7 @@ class PairControl:
             data = {"stage": "before", "secs": 0, "paused": False, "silent": 0, "note": "", "doc": None}
         else:
             st = self.state
-            data = {"stage": "live", "about": [], **{k: st[k] for k in ("secs", "paused", "silent", "note")},
+            data = {"stage": "live", **{k: st[k] for k in ("secs", "paused", "silent", "note")},
                     "device": st["device"] or S.listen_device or clean_loopback_name(self.app.sysaudio.default_name)}
         self.app.web.send("pair", {**data, "subject": self.subject, "subjects": self.names})
 

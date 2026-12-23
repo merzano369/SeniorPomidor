@@ -8,7 +8,9 @@
 //             файл; wait — [расшифровано, всего] минут, пока расшифровка не готова, иначе null; text — читать уже есть что
 //   paused, silent (минут без звука, 0 — звук есть), device, done (расшифровано до, секунд; 0 — расшифровки нет), note (почему
 //             запись встала на паузу сама)                                                          во время записи
-//   about[]   абзацы «О чём речь» (Markdown);  lines[] {t: секунда, text}     расшифровка
+//   about[]   абзацы «О чём речь» (Markdown); aboutSpan [с, по] — о каких секундах пары; aboutFull — это все 3 минуты; aboutNote — что
+//             происходит или почему объяснения нет
+//   lines[] {t: секунда, text}     расшифровка
 //   now, progress 0…1                              что пишется сейчас;  parts — что будет в конспекте (строка)
 //   doc       {title, sections: [{title, md}]}     готовый конспект; знак CHECK в тексте — метка «проверь» (notes.CHECK)
 //   path, saved, error                             папка и файл; saved — уже записан туда; error — почему не записался
@@ -24,7 +26,7 @@
 
 const CHECK = "\ue000";
 const PAIR = { stage: "before", subject: "", subjects: [], secs: 0, levels: [], past: [], paused: false, silent: 0, device: "", note: "",
-               done: 0, about: [], lines: [], now: "", progress: 0, parts: "", doc: null, path: "", saved: false, error: "", copied: false, badge: 0 };
+               done: 0, about: [], aboutNote: "", aboutSpan: null, aboutFull: false, lines: [], now: "", progress: 0, parts: "", doc: null, path: "", saved: false, error: "", copied: false, badge: 0 };
 const pairLive = () => PAIR.stage === "live";
 const pairDot = () => PAIR.paused ? "" : PAIR.silent ? "warn" : "rec pulse";
 const two = n => String(n).padStart(2, "0");
@@ -168,6 +170,14 @@ function pairBefore() {
     (PAIR.past.length > 3 ? '<div><button class="btn" data-do="all">Все пары</button></div>' : "");
 }
 
+function aboutHtml() {
+  const span = PAIR.aboutSpan;
+  if (!PAIR.about.length && !PAIR.aboutNote) return "";
+  return `<section class="pbox pabout"><small>${PAIR.aboutFull ? "О чём речь, последние 3 минуты" : "О чём речь"}</small>` +
+    (span ? `<small class="notr">${esc(tr("за {from}–{to}", { from: clock(span[0]), to: clock(span[1]) }))}</small>` : "") +
+    PAIR.about.map(md).join("") + (PAIR.aboutNote ? `<small class="notr" role="status">${esc(PAIR.aboutNote)}</small>` : "") + "</section>";
+}
+
 function pairNow() {
   const quiet = PAIR.silent && !PAIR.paused, last = PAIR.lines.length - 1;
   const state = PAIR.paused ? '<div class="pok"><small>Запись на паузе</small></div>' + (PAIR.note ? `<small class="notr">${esc(PAIR.note)}</small>` : "") : quiet ? '<div class="pok warn"><small>Запись идёт, но в ней тишина</small></div>' :
@@ -175,9 +185,9 @@ function pairNow() {
   const head = `<section class="pbox head"><div class="prow"><span class="dot ${pairDot()}"></span><span id="pTime"></span><button class="psub" id="pSubj" aria-label="Предмет">${subjectName()}</button>` +
     `<button class="btn" data-do="${PAIR.paused ? "resume" : "pause"}">${PAIR.paused ? "Продолжить" : "Пауза"}</button><button class="btn" data-do="finish">Завершить</button></div>${state}</section>`;
   if (quiet) return head + `<section class="pbox pwarn" role="alert"><div class="msg">${ic("warn")}<div><h1>${esc(tr(plural(PAIR.silent, "Не слышу звука уже {n} минуту", "Не слышу звука уже {n} минуты", "Не слышу звука уже {n} минут"), { n: PAIR.silent }))}</h1>` +
-    `<p>Проверь, не выключен ли звук пары. Если сейчас перерыв, поставь запись на паузу.</p></div></div>${change("Откуда слушаю", PAIR.device, "device", true)}</section>` +
+    `<p>Проверь, не выключен ли звук пары. Если сейчас перерыв, поставь запись на паузу.</p></div></div>${change("Откуда слушаю", PAIR.device, "device", true)}</section>` + aboutHtml() +
     (last >= 0 ? `<section class="list"><h2>Последнее, что слышал</h2>${lineHtml(PAIR.lines[last])}</section>` : "");
-  return head + (PAIR.about.length ? `<section class="pbox pabout"><small>О чём речь, последние 3 минуты</small>${PAIR.about.map(md).join("")}</section>` : "") +
+  return head + aboutHtml() +
     (last >= 0 ? linesHtml("", i => i === last) : "");
 }
 
