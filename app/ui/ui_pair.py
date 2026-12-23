@@ -3,6 +3,7 @@
 Сам запис - app/speech/recorder.py, розшифровка - app/speech/lecture_stt.py, «Про що мова?» - ui_about.py, конспект - ui_note.py. Усе тут працює в потоці логіки; вони повідомляють про
 себе через ui_q."""
 
+import contextlib
 import threading
 
 from ..ai.prompts import lecture_context
@@ -31,6 +32,7 @@ class PairControl:
         self.about = About(app, self)
         self.note = NoteControl(app)            # черга конспектів
         self.text = None                        # розшифровка на екрані: {"id", "title", "lines"}
+        self.all = False                        # список пар - увесь («Усі пари»), а не три останні
 
     @property
     def live(self):
@@ -100,6 +102,13 @@ class PairControl:
             self.show_transcript(int(value or self.note.shown or self.app.note["lecture_id"]))
         elif action == "copy" and self.text:
             self._copy_text()
+        elif action == "all":
+            self.all = True
+            self.show()
+        elif action == "lecture_subject":
+            self.change_subject(int(value[0]), value[1])
+        elif action == "delete":
+            self.delete(int(value))
         else:
             return False
         return True
@@ -137,7 +146,7 @@ class PairControl:
         return rec
 
     def _run(self, rec):
-        self.rec, self.state, self.asked, self.text, self.note.shown = rec, rec.state(), 0, None, None
+        self.rec, self.state, self.asked, self.text, self.note.shown, self.all = rec, rec.state(), 0, None, None, False
         self.show()
         self._send_text()
         rec.start()
@@ -194,7 +203,7 @@ class PairControl:
 
     def show(self):
         if not self.rec:
-            data = {"stage": "before", "secs": 0, "paused": False, "silent": 0, "note": "", "doc": None}
+            data = {"stage": "all" if self.all else "before", "secs": 0, "paused": False, "silent": 0, "note": "", "doc": None}
         else:
             st = self.state
             data = {"stage": "live", **{k: st[k] for k in ("secs", "paused", "silent", "note")},
@@ -233,6 +242,40 @@ class PairControl:
         self.app.web.send("pair", {"stage": "text", "subject": lecture["subject"] or "", "secs": lecture["duration_ms"] // 1000,
                                    "doc": {"title": title, "sections": []}, "lines": lines})
 
+    def back(self):
+        """На крок назад: з конспекту чи розшифровки - до списку, з якого їх відкрили; зі списку всіх пар - до останніх."""
+        if not (self.text or self.app.note or self.note.shown):
+            self.all = False
+        self.text = None
+        self.app.note_close()
+
+    # ------------------------------------------------------------ меню пари в «Усі пари»
+    def change_subject(self, lecture_id, name):
+        name = self._known(name)
+        if not name:
+            return
+        try:
+            memory.set_subject(lecture_id, memory.add_subject(name))
+        except memory.LectureError as e:
+            self.app.toast(e.args[0], "warn")
+            return
+        self._load_names()
+        self.show()
+        self.app._send_past()
+
+    def delete(self, lecture_id):
+        """Пару з усім, що про неї є; збережені файли лишаються. Її розшифровка й конспект спершу зупиняються."""
+        self.note.forget(lecture_id)
+        try:
+            with self.stt.released(lecture_id) if self.stt else contextlib.nullcontext():
+                memory.delete_lecture(lecture_id)
+        except (memory.LectureError, OSError) as e:
+            self.app.toast(e.args[0] if isinstance(e, memory.LectureError) else phrase("Пара не удалилась: {err}", err=e), "warn")
+        else:
+            self.app.toast("Пара удалена", "check")
+        self.app._send_past()
+        self.note.next()
+
     def _copy_text(self):
         text = "\n\n".join([self.text["title"], *(f"{clock(x['t'])}  {x['text']}" for x in self.text["lines"])])
         if self.app._to_clipboard(text):
@@ -270,12 +313,17 @@ class PairControl:
         except memory.LectureError as e:
             print("[память лекций]", e)
 
+    def _known(self, name):
+        """Назва без зайвих пробілів; такий предмет уже є - так, як він записаний."""
+        name = " ".join(str(name or "").split())
+        return next((n for n in self.names if n.casefold() == name.casefold()), name)
+
     def set_subject(self, name):
         """Вибраний або щойно вписаний предмет. У базу новий потрапляє лише разом із парою: описка не лишиться у списку."""
-        name = " ".join(str(name or "").split())
+        name = self._known(name)
         if not name:
             return
-        self.subject = next((n for n in self.names if n.casefold() == name.casefold()), name)
+        self.subject = name
         if self.subject not in self.names:
             self.names = sorted([*self.names, self.subject], key=str.casefold)
         if self.rec:

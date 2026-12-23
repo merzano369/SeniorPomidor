@@ -1090,8 +1090,7 @@ class App:
         if action == "cancel_note":
             return self.note_cancel()
         if action == "back":
-            self.pair.text = None
-            return self.note_close()
+            return self.pair.back()
         fn = {"copy": self.note_copy, "save": self.note_save, "folder": self.pick_notes_folder,
               "reveal": self.note_reveal, "again": self.note_again}.get(action)
         if fn and self.note:
@@ -1101,17 +1100,16 @@ class App:
 
     # --- прошлые пары и готовый конспект
     def _send_past(self):
-        """Список прошлых пар на экране «До пары»."""
+        """Список прошлых пар: экраны «До пары» и «Все пары»."""
         try:
             rows = memory.past_lectures()
         except memory.LectureError as e:
             print("[память лекций]", e)
             return
-        if rows:
-            self.web.send("pair", {"past": [
-                {"id": str(r["id"]), "title": self.pair_title(r), "date": r["started_at"][:10], "secs": r["duration_ms"] // 1000,
-                 "note": r["note"], "saved": r["saved"], "text": r["text_ms"] > 0,
-                 "wait": [r["text_ms"] // 60000, max(1, round(r["duration_ms"] / 60000))] if r["queue"] else None} for r in rows]})
+        self.web.send("pair", {"past": [
+            {"id": str(r["id"]), "title": self.pair_title(r), "subject": r["subject"] or "", "date": r["started_at"][:10],
+             "secs": r["duration_ms"] // 1000, "note": r["note"], "saved": r["saved"], "text": r["text_ms"] > 0,
+             "wait": [r["text_ms"] // 60000, max(1, round(r["duration_ms"] / 60000))] if r["queue"] else None} for r in rows]})
 
     @staticmethod
     def pair_title(lecture):

@@ -3816,25 +3816,26 @@ def test_ui_main_window():
         assert web.last("listen")["paused"]
         app.listen_toggle()
         assert not web.last("listen")["paused"]
-        assert web.last("pair")["stage"] == "before"
+        pair = lambda key: next(p[key] for p in reversed(web.all("pair")) if key in p)
+        assert pair("stage") == "before"
         app.listen_ui("save")           # конспекта ещё нет — сохранять нечего
-        assert "не работает" in web.last("toast")["text"] and web.last("pair")["stage"] == "before"
+        assert "не работает" in web.last("toast")["text"] and pair("stage") == "before"
         # готовый конспект: копируется то же, что в файле; два сохранения — два файла; нет папки — конспект остаётся
         from app import notes
         where = os.path.join(TMP, "ui_notes")
         os.makedirs(where)
         app.show_note(NOTE)
-        assert web.last("pair")["path"] == "Загрузки / " + notes.file_name(NOTE) or "(2)" in web.last("pair")["path"]
+        assert pair("path") == "Загрузки / " + notes.file_name(NOTE) or "(2)" in pair("path")
         app.set_notes_folder(where)
-        assert S.notes_folder == where and web.last("pair")["path"] == "ui_notes / " + notes.file_name(NOTE)
+        assert S.notes_folder == where and pair("path") == "ui_notes / " + notes.file_name(NOTE)
         app.listen_ui("copy")
         assert web.last("pair") == {"copied": True}
         for i in range(2):
             app.listen_ui("save")
             pump(app, 0.4)
-            assert web.last("pair")["saved"], web.last("pair")
+            assert pair("saved")
         files = sorted(os.listdir(where))
-        assert len(files) == 2 and web.last("pair")["path"].endswith("(2).md"), files
+        assert len(files) == 2 and pair("path").endswith("(2).md"), files
         assert app.root.clipboard_get() == read(os.path.join(where, files[0])) == read(os.path.join(where, files[1]))
         from app.system import winsys
         shown, real_show = [], winsys.show_in_folder
@@ -3844,12 +3845,12 @@ def test_ui_main_window():
         assert shown == [app.note_path] and os.path.isfile(shown[0])
         S.update(notes_folder=os.path.join(TMP, "пропала"))
         pump(app, 0.2)
-        assert web.last("pair")["path"].startswith("пропала / ") and not web.last("pair")["saved"]
+        assert pair("path").startswith("пропала / ") and not pair("saved")
         app.listen_ui("save")
         pump(app, 0.4)
-        assert "удалили" in web.last("pair")["error"] and app.note is NOTE
+        assert "удалили" in pair("error") and app.note is NOTE
         app.set_notes_folder(notes.default_folder())
-        assert S.notes_folder == "" and web.last("pair")["error"] == ""
+        assert S.notes_folder == "" and pair("error") == ""
         # минулі пари з бази: конспект відкривається, зберігається й позначається; немає конспекту - прямо про це сказано
         import sqlite3
         from app.db import memory
@@ -3857,7 +3858,7 @@ def test_ui_main_window():
         memory.finish_lecture(empty)
         app.set_notes_folder(where)
         app.web_ready()
-        past = lambda: {p["id"]: (p["title"], p["note"], p["saved"]) for p in web.last("pair")["past"]}
+        past = lambda: {p["id"]: (p["title"], p["note"], p["saved"]) for p in pair("past")}
         assert past() == {str(lec): ("Бази даних: Нормалізація: 2НФ / 3НФ?", True, False), str(empty): ("Без названия", False, False)}
         assert not S.notes_queue        # старі пари програма сама не чіпає
         app.listen_ui("note", str(lec))
@@ -4629,9 +4630,12 @@ class Writer:
         if isinstance(answer, Exception):
             self.out.put(("error", rid, str(answer)))
         elif answer is not None:
-            for x in answer:                                    # по одному знаку
-                self.out.put(("delta", rid, x))
-            self.out.put(("done", rid))
+            self.say(answer)
+
+    def say(self, answer):
+        for x in answer:                                        # по одному знаку
+            self.out.put(("delta", self.rid, x))
+        self.out.put(("done", self.rid))
 
     def stop(self):
         if self.on and self.rid and self.heard is None:
@@ -4908,10 +4912,13 @@ def test_ui_note():
         pump(app, 0.3)
         assert pair("stage") == "before" and pair("job") == "" and not S.notes_queue and not Writer.all[-1].on and not count()
         # кнопкою; готово: цифра, повідомлення; екран був відкритий - одразу конспект
-        Writer.answers = [ANSWER_1, ANSWER_2]
+        asked, Writer.answers = len(Writer.asked), [None, ANSWER_2]     # перша відповідь - лише після перевірки екрана
         app.listen_ui("note", str(live))
         app.listen_ui("note", str(live))
         assert pair("stage") == "writing"
+        while len(Writer.asked) == asked:
+            pump(app, 0.05)
+        Writer.all[-1].say(ANSWER_1)
         pump(app, 0.8)
         assert pair("stage") == "ready" and count() == 1 and pair("badge") == 1 and "Конспект готов" in web.last("toast")["text"] and not S.notes_queue
         app.listen_ui("seen", str(live))
@@ -4982,6 +4989,66 @@ def test_ui_note():
 
 
 @test
+def test_ui_all_pairs():
+    """«Усі пари»: назад, змінити предмет, видалити - і ту, що саме робиться; збережений файл лишається."""
+    if not UI:
+        return "пропущен (нужен --ui)"
+    from app.db import memory
+    with note_window("ui_all_pairs", ANSWER_1, ANSWER_2, ANSWER_1, None) as (app, d, pair):
+        first, second = said_lecture(LONG), said_lecture(LONG, subject=None)
+        S.update(notes_folder=tempfile.mkdtemp(dir=TMP))
+        app.listen_ui("note", str(first))
+        pump(app, 0.8)
+        app.listen_ui("all")
+        assert pair("stage") == "all" and {(p["id"], p["subject"]) for p in pair("past")} == {(str(first), "Бази даних"), (str(second), "")}
+        # конспект і розшифровка відкриваються звідси, назад - сюди ж, ще раз назад - до останніх пар
+        for action, stage in (("note", "ready"), ("transcript", "text")):
+            app.listen_ui(action, str(first))
+            assert pair("stage") == stage
+            app.listen_ui("back")
+            assert pair("stage") == "all" and not app.note and not app.pair.text
+        app.listen_ui("lecture_subject", [str(second), "  бази   даних "])
+        assert memory.lecture(second)["subject"] == "Бази даних" and len(memory.subjects()) == 1 and all(p["subject"] == "Бази даних" for p in pair("past"))
+        app.listen_ui("lecture_subject", [str(second), "Алгоритми"])
+        assert "Алгоритми" in pair("subjects") and pair("subject") == "" and pair("stage") == "all"
+        app.listen_ui("lecture_subject", [str(second), "  "])
+        assert memory.lecture(second)["subject"] == "Алгоритми"
+        # видалення: файл лишився, цифра зникла
+        app.listen_ui("note", str(first))
+        app.listen_ui("save")
+        pump(app, 0.4)
+        saved = app.note_path
+        app.listen_ui("back")
+        assert os.path.isfile(saved) and pair("badge") == 1
+        app.listen_ui("delete", str(first))
+        assert memory.lecture(first) is None and os.path.isfile(saved) and pair("badge") == 0 and [p["id"] for p in pair("past")] == [str(second)]
+        # та, конспект якої саме робиться
+        app.listen_ui("note", str(second))
+        pump(app, 0.4)
+        assert app.pair.note.job
+        folder, real = memory.audio_dir(second), memory._remove_folder
+
+        def busy(*a):
+            raise PermissionError(13, "зайнято")
+        memory._remove_folder = busy
+        try:
+            app.listen_ui("delete", str(second))
+        finally:
+            memory._remove_folder = real
+        assert memory.lecture(second) and "Звук пары не удалился" in app.web.last("toast")["text"] and not app.pair.note.job
+        app.listen_ui("delete", str(second))
+        pump(app, 0.3)
+        assert pair("past") == [] and not os.path.exists(folder) and not S.notes_queue and not raw(memory.DB_PATH, "SELECT count(*) FROM note")[0][0]
+        app.listen_ui("back")
+        assert pair("stage") == "before"
+        app.listen_ui("all")
+        app.listen_ui("start", "force")
+        pump(app, 0.3)
+        assert pair("stage") == "live" and not app.pair.all
+    S.reset("notes_folder")
+
+
+@test
 def test_ui_note_restart():
     """Програму закрито під час розшифровки, між нею й конспектом, під час конспекту, одразу після запису в базу: конспект рівно один.
     Нова пара під час конспекту попередньої. У журналі немає ні лекції, ні ключів."""
@@ -5026,10 +5093,7 @@ def test_ui_note_restart():
         pump(app, 0.5)
         new = app.pair.rec.lecture_id
         assert app.pair.live and app.pair.note.job.lecture_id == lec and list(S.notes_queue) == [str(lec), str(new)] and pair("stage") == "live"
-        w = Writer.all[-1]
-        for x in ANSWER_2:
-            w.out.put(("delta", w.rid, x))
-        w.out.put(("done", w.rid))
+        Writer.all[-1].say(ANSWER_2)
         pump(app, 0.5)
         assert count() == 2 and pair("stage") == "live" and pair("badge") == 1
         app.pair.note.add(lec)
@@ -5618,6 +5682,23 @@ def test_web_window():
             memory.finish_lecture(waiting)
             app.ui_q.put(("call", app.note_close))
             res["text_wait"] = wait(lambda: js("(document.querySelector('.past .g small + small') || {}).textContent") == "Transcribing: 0 of 80 min") and n(".past[data-do]") == 1 and n(".past .btn") == 2
+            # «Все пары»: месяцы, фильтр, меню строки, вопрос перед удалением
+            js("document.querySelector('#pair [data-do=all]').click()")
+            res["all"] = [wait(lambda: n("#pair .past") >= 2 and n("#pair [data-more]") == n("#pair .past")), js("document.querySelector('#pair .list h2').textContent"), js(LEFT)]
+            names = js("[...new Set(PAIR.past.map(p => p.subject).filter(Boolean))]")
+            js("document.getElementById('pFilter').click()")
+            res["all"] += [js("document.querySelectorAll('#menu .it').length") == len(names) + 1, None]
+            js("[...document.querySelectorAll('#menu .it')].at(-1).click()")
+            res["all"].append(wait(lambda: n("#pair .past") == js("PAIR.past.filter(p => p.subject === allSubject).length") > 0))
+            js("allSubject = ''; drawPair(); document.querySelector('#pair [data-more]').click()")
+            res["all"] += [js("[...document.querySelectorAll('#menu .it')].map(e => e.dataset.v).join()"), js(LEFT)]
+            js("document.querySelector('#menu [data-v=subject]').click()")
+            res["all"].append(wait(lambda: n("#menu.on .find input") == 1))
+            js("closeMenu(); document.querySelector('#pair [data-more]').click(); document.querySelector('#menu [data-v=delete]').click()")
+            res["all"] += [js("document.getElementById('modal').classList.contains('on') && document.getElementById('modalTxt').textContent"), js(LEFT)]
+            js("document.getElementById('modalNo').click()")
+            js("document.querySelector('#pair [data-do=back]').click()")
+            res["all"].append(wait(lambda: js("PAIR.stage") == "before"))
             # рядки пар: робиться, у черзі, не вийшло
             app.web.send("pair", {"job": str(old), "progress": 0.4, "queue": [str(waiting)], "fails": {}})
             res["note_row"] = wait(lambda: js("[...document.querySelectorAll('.past .done.wait')].map(e => e.textContent).join()") == "Transcribing: 0 of 80 min,Making the notes, 40%") \
@@ -5760,11 +5841,11 @@ def test_web_window():
     assert res["kept"] == 0 and res["down"], f"пролистанное окно не должно уезжать: {res}"
     assert res["say"], "«Скажи:» должно быть отдельным блоком"
     assert res["say_sect"] == "false,false,true,false", res["say_sect"]
-    bars = {"before": "start,F7", "live": "about,F7", "recording": "about,F7", "paused": "about,F7", "silence": "pause,silence_ok", "writing": "cancel_note,transcript", "ready": "copy,save", "saved": "copy,save",
+    bars = {"before": "start,F7", "live": "about,F7", "recording": "about,F7", "paused": "about,F7", "silence": "pause,silence_ok", "all": "start,F7", "writing": "cancel_note,transcript", "ready": "copy,save", "saved": "copy,save",
             "save_error": "copy,save", "text": "copy"}
     for name, (blocks, bar, left, native, fits) in res["pair"].items():
         assert blocks >= (1 if name in ("recording", "paused") else 2 if name == "text" else 3) and bar == bars[name] and left == [] and native == 0 and fits, (name, res["pair"][name])
-    assert res["pair_clicked"] == ["start", "about", "pause", "about", "about", "cancel_note", "copy", "copy", "copy", "copy"], res["pair_clicked"]
+    assert res["pair_clicked"] == ["start", "about", "pause", "about", "about", "start", "cancel_note", "copy", "copy", "copy", "copy"], res["pair_clicked"]
     assert res["subj_list"] == (3, [], 0), res["subj_list"]
     assert res["asleep"] == ("The laptop was asleep for 12 minutes. That time is not in the recording.|Resume|Finish the class", []), res["asleep"]
     assert res["alt_f4"], "Alt+F4 во время записи должен спрашивать, а не закрывать"
@@ -5772,6 +5853,8 @@ def test_web_window():
                                                   ("quit", "wizard"), ("start", "force")], res["answers"]
     assert res["note_ready"] and res["note_copied"] and res["note_saved"] and res["note_error"] and res["note_left"] == [], res
     assert res["past"] and res["past_open"] and res["past_heads"] == "Залежності,2НФ,Formulas,Review questions" and res["past_back"], res
+    a = res["all"]
+    assert a[0] and re.fullmatch(r"[A-Z][a-z]+ \d{4}", a[1]) and a[2] == a[7] == a[10] == [] and a[3] and a[5] and a[6].endswith("subject,delete") and a[8] and "will be gone" in a[9] and a[11], a
     assert res["note_seen"] and res["note_making"] and res["note_cancel"] and res["note_row"], res
     assert res["about"] is True and res["about_quiet"], res["about"]
     assert res["text_kept"] == 300 and res["text_follow"] <= 1, (res["text_kept"], res["text_follow"])
