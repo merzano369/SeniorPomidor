@@ -20,8 +20,8 @@ from .phrase import phrase
 BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]+')       # Windows не разрешает их в названиях файлов
 CHECK = "\ue000"                                            # в обычном тексте такого знака не бывает; тот же — в web/pair.js
 # разделы конспекта называются в базе по-украински (memory_schema.sql), показываются — на языке программы
-SECTIONS = dict(zip("Терміни|Формули|Питання для повторення".split("|"),
-                    (phrase("Термины"), phrase("Формулы"), phrase("Вопросы для повторения"))))
+SECTIONS = dict(zip("Важливо|Терміни|Формули|Питання для повторення".split("|"),
+                    (phrase("Важно"), phrase("Термины"), phrase("Формулы"), phrase("Вопросы для повторения"))))
 MAX_NAME = 120                                              # длинная тема обрезается: у пути в Windows есть предел
 
 CODE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]+`)", re.S)
@@ -66,16 +66,21 @@ def _item(head, body, check=False):
     return "- " + re.sub(r"\n(?=[^\n])", "\n  ", text)       # продолжение пункта — с отступом, иначе список оборвётся
 
 
+def section_title(name):
+    """Название раздела для человека; перевода нет — как в базе."""
+    return SECTIONS.get(name, name)
+
+
 def from_memory(lecture_id):
-    """Последний конспект пары из памяти лекций; его ещё нет — None. Пустые разделы пропускаются."""
+    """Последний конспект пары из памяти лекций; его ещё нет — None. Каждая тема — свой раздел; пустых разделов нет."""
     lecture, last = memory.lecture(lecture_id), memory.last_note(lecture_id)
     if not lecture or not last:
         return None
-    parts = [(phrase("Темы"), [_item(t["title"], t["summary"]) for t in memory.topics(lecture_id)])]
+    parts = [{"title": t["title"], "md": t["summary"]} for t in memory.topics(lecture_id)]
     for name, items in groupby(last["items"], key=lambda i: i["section"]):
-        parts.append((SECTIONS.get(name, name), [_item(i["heading"], i["body"], i["needs_check"]) for i in items]))
+        parts.append({"title": section_title(name), "md": "\n".join(_item(i["heading"], i["body"], i["needs_check"]) for i in items)})
     return {"id": last["id"], "lecture_id": lecture_id, "date": lecture["started_at"][:10], "subject": lecture["subject"], "title": lecture["title"],
-            "secs": lecture["duration_ms"] // 1000, "sections": [{"title": t, "md": "\n".join(x)} for t, x in parts if x]}
+            "secs": lecture["duration_ms"] // 1000, "sections": parts}
 
 
 def _properties(note):

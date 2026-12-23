@@ -1079,17 +1079,21 @@ class App:
 
     def listen_ui(self, action, value=None):
         """Кнопки вкладки «Слушать»: action и value присылает web/pair.js, показать состояние — self.web.send("pair", {…}).
-        Запись пары и расшифровка — ui_pair.py; здесь — прошлые пары и готовый конспект (note_…, данные — app/db/memory.py).
-        Делать конспект пока некому: его кнопка честно об этом говорит."""
+        Запись пары и расшифровка — ui_pair.py, создание конспекта — ui_note.py; здесь — прошлые пары и готовый конспект (note_…, данные
+        — app/db/memory.py)."""
         if self.pair.act(action, value):
             return
         if action == "note":
-            return self.note_open(int(value))
+            return self.note_open(int(value), make=True)
+        if action == "seen":
+            return self.pair.note.opened(int(value))
+        if action == "cancel_note":
+            return self.note_cancel()
         if action == "back":
             self.pair.text = None
             return self.note_close()
         fn = {"copy": self.note_copy, "save": self.note_save, "folder": self.pick_notes_folder,
-              "reveal": self.note_reveal}.get(action)
+              "reveal": self.note_reveal, "again": self.note_again}.get(action)
         if fn and self.note:
             fn()
         else:
@@ -1113,28 +1117,43 @@ class App:
     def pair_title(lecture):
         return ": ".join(x for x in (lecture["subject"], lecture["title"]) if x) or phrase("Без названия")
 
-    def note_open(self, lecture_id):
+    def note_open(self, lecture_id, make=False):
+        """Показать конспект пары; его ещё нет: делается — показать, как; make — поставить в очередь."""
         try:
             note = notes.from_memory(lecture_id)
+            if note:
+                self.show_note(note)
+            elif str(lecture_id) in S.notes_queue:
+                self.note = None
+                self.pair.note.open(lecture_id)
+            elif make:
+                self.pair.note.add(lecture_id)
         except memory.LectureError as e:
             self.toast(e.args[0], "warn")
-            return
-        if note:
-            self.show_note(note)
-        else:
-            self.toast("Конспекта этой пары ещё нет, а делать его программа пока не умеет", "info")
+
+    def note_again(self):
+        """«Сделать заново»: прежний конспект остаётся на экране, пока не готов новый."""
+        self.pair.note.add(self.note["lecture_id"])
+
+    def note_cancel(self):
+        """Не делать конспект, экран которого открыт. Прежний конспект этой пары остаётся."""
+        making = self.pair.note.shown
+        if making or self.note:
+            self.pair.note.cancel(making or self.note["lecture_id"])
+        if making:
+            self.note_close()
 
     def note_close(self):
         """Обратно к прошлым парам."""
-        self.note = None
+        self.note = self.pair.note.shown = None
         self.pair.show()
         self._send_past()
 
     def show_note(self, note):
         """Показать «Конспект готов» (словарь — в начале app/notes.py)."""
-        self.note = note
+        self.note, self.pair.note.shown = note, None
         self.web.send("pair", {"stage": "ready", "subject": note.get("subject") or "", "secs": note.get("secs", 0),
-                               "doc": {"title": note.get("title") or "", "sections": note["sections"]}})
+                               "doc": {"id": str(note.get("lecture_id", "")), "title": note.get("title") or "", "sections": note["sections"]}})
         self._note_where()
 
     def _note_where(self):
@@ -1863,6 +1882,8 @@ class App:
         """Настройки поменялись в окне ⚙ — применяем сразу, без перезапуска."""
         if changed <= {"pos_x", "pos_y", "width", "height"} and self._geometry_matches():
             return  # это мы сами запомнили положение после перетаскивания
+        if changed <= {"notes_queue", "notes_new"}:
+            return  # очередь конспектов, а не настройка
         w = self.web
         if changed & {"prompt_system", "prompt_listen", "student_style", "math_render", "listen_style",
                       "cli_image_mode", "materials_max_chars", "answer_length",
@@ -1978,6 +1999,7 @@ class App:
             for job in [self.rec, *self.listen_jobs.values()]:
                 if job:
                     self._live_drop(job, "выход")
+            self.pair.note.close()
             if self.listen_session:
                 self.listen_session.stop()
             if self.tray:

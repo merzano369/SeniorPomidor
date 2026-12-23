@@ -1,4 +1,4 @@
--- Senior Pomidor: пам'ять лекцій (workspace/lectures/memory.db), версія схеми 2
+-- Senior Pomidor: пам'ять лекцій (workspace/lectures/memory.db), версія схеми 3
 PRAGMA journal_mode = WAL;      -- читання не блокує запис під час пари
 PRAGMA foreign_keys = ON;       -- вмикати при КОЖНОМУ підключенні
 
@@ -113,10 +113,11 @@ CREATE INDEX question_lecture ON question(lecture_id, at_ms);
 CREATE INDEX question_parent  ON question(parent_id);
 CREATE INDEX question_time    ON question(created_at);
 
--- Теми беруться з таблиці topic, тому окремого розділу для них немає.
+-- Теми беруться з таблиці topic, тому окремого розділу для них немає. Новий розділ конспекту - рядок тут і в міграції.
 INSERT INTO section(name, position, instruction) VALUES
+ ('Важливо', 0, 'Що викладач задав, до якого терміну, що буде на контрольній або іспиті. heading: що зробити або вивчити, body: термін і подробиці. Нічого не задав: розділ порожній.'),
  ('Терміни', 1, 'Слова, яким викладач дав визначення або які пояснював. heading: термін, body: пояснення одним-двома реченнями словами викладача.'),
- ('Формули', 2, 'Формули, рівняння й правила, записані символами. heading: формула у $...$, body: що означає кожна літера. Завжди став needs_check = 1, бо формулу розпізнано на слух.'),
+ ('Формули', 2, 'Формули, рівняння й правила, записані символами. heading: формула у $...$, body: що означає кожна літера.'),
  ('Питання для повторення', 3, 'Питання, які перевіряють головне з пари. Спершу ті, про які викладач сказав, що вони будуть на контрольній або іспиті. heading: питання, body: відповідь лише за матеріалом пари.');
 
 -- ПОШУК. Один індекс для тем, пунктів конспекту й розшифровки. Це не дані: його завжди можна зібрати заново.
@@ -127,4 +128,4 @@ CREATE TRIGGER search_topic_del AFTER DELETE ON topic      BEGIN DELETE FROM sea
 CREATE TRIGGER search_item_del  AFTER DELETE ON note_item  BEGIN DELETE FROM search WHERE rowid = old.id * 4 + 2; END;
 CREATE TRIGGER search_text_del  AFTER DELETE ON transcript BEGIN DELETE FROM search WHERE rowid = old.chunk_id * 4 + 3; END;
 
-PRAGMA user_version = 2;        -- номер схеми; перехід зі старої - migrate_2.sql
+PRAGMA user_version = 3;        -- номер схеми; перехід зі старої - migrate_2.sql, далі migrate_3.sql

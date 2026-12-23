@@ -115,6 +115,11 @@ DEFAULTS = {
     # --- конспект пары (app/notes.py) ---
     "notes_folder": "",               # куда сохранять; "" — «Загрузки»
     "notes_properties": False,        # предмет, дата и тема в формате YAML в начале файла
+    "notes_auto": True,               # делать конспект самим, как только пара расшифрована
+    "notes_model": "",                # кто пишет конспект через Claude Code: "" — как в «Спросить» (cli_model); sonnet / opus / haiku
+    "notes_sections_off": [],         # разделы (section.name), которых в конспекте не будет
+    "notes_queue": {},                # каким парам делать конспект, по порядку: {номер: …} (app/ui/ui_note.py)
+    "notes_new": [],                  # номера пар, готовый конспект которых ещё не открывали: цифра у «Пара»
 
     # --- клавиши ---
     "hotkey_talk": "<f8>",            # следующая фраза — команда без «Клод»
@@ -272,6 +277,7 @@ CHOICES = {
     "backend": ("subscription", "api", "provider"), "provider_vision": ("auto", "yes", "no"), "theme": ("dark", "midnight", "black", "warm", "light", "paper"), "monitor": ("mouse", "primary", "all"),
     "mic_stt_engine": ("local", "cloud"), "listen_stt_engine": ("local", "cloud"),
     "groq_stt_model": ("whisper-large-v3-turbo", "whisper-large-v3"),
+    "notes_model": ("", "sonnet", "opus", "haiku"),
     "lecture_limit": ("local", "wait"), "lecture_keep_audio": ("0", "3", "7", "always"),
     "answer_length": ("short", "normal", "long"), "answer_tone": ("friendly", "neutral", "formal"),
     "answer_language": ("program", "question", *CODES), "listen_source": ("system", "mic"),
@@ -301,8 +307,8 @@ def normalize(key, value):
             value = int(round(value))
         return True, value
     if isinstance(default, list):
-        ok = isinstance(value, list) and all(isinstance(x, str) and x.strip() for x in value) and value
-        return bool(ok), value
+        ok = isinstance(value, list) and all(isinstance(x, str) and x.strip() for x in value)
+        return ok and bool(value or not default), value         # пустым может быть только тот список, что пуст и по умолчанию
     if isinstance(default, str):
         if not isinstance(value, str):
             return False, value

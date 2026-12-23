@@ -22,8 +22,8 @@ from ..phrase import phrase
 
 DB_PATH = os.path.join(LECTURES_DIR, "memory.db")
 SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory_schema.sql")
-MIGRATE_PATH = os.path.join(os.path.dirname(SCHEMA_PATH), "migrate_2.sql")      # схема 1 -> 2
-SCHEMA_VERSION = 2                  # PRAGMA user_version у memory_schema.sql
+MIGRATE_PATH = os.path.join(os.path.dirname(SCHEMA_PATH), "migrate_{}.sql")     # перехід на схему {} з попередньої
+SCHEMA_VERSION = 3                  # PRAGMA user_version у memory_schema.sql
 BUSY_MS = 10_000                    # скільки чекати, поки інший потік допише своє
 
 _schema_lock = threading.Lock()
@@ -83,18 +83,30 @@ def _back_up():
 
 
 def _migrate(db):
-    """Схема 1 -> 2 однією транзакцією; перед змінами - копія бази. Старі підказки стають запитаннями."""
+    """Стара схема -> теперішня, по одній версії за раз; усе - одна транзакція."""
     with _schema_lock:
         db.execute("BEGIN IMMEDIATE")                   # поки робиться копія, ніхто нічого не допише
-        if _version(db) == 1:                           # інакше інший потік щойно перейшов
-            _back_up()
-            hints = _rows(db.execute("SELECT * FROM hint ORDER BY id"))
-            answers = _rows(db.execute("SELECT * FROM hint_answer ORDER BY id"))
-            for sql in _statements(MIGRATE_PATH):
-                db.execute(sql)
-            for h in hints:
-                _move_hint(db, h, [a for a in answers if a["hint_id"] == h["id"]])
+        while (version := _version(db)) < SCHEMA_VERSION:       # інший потік міг щойно перейти
+            if version == 1:
+                _migrate_hints(db)
+            else:
+                _run_file(db, version + 1)
         db.commit()
+
+
+def _run_file(db, version):
+    for sql in _statements(MIGRATE_PATH.format(version)):
+        db.execute(sql)
+
+
+def _migrate_hints(db):
+    """Схема 1 -> 2: старі підказки стають запитаннями. Таблиці видаляються, тому перед змінами - копія бази."""
+    _back_up()
+    hints = _rows(db.execute("SELECT * FROM hint ORDER BY id"))
+    answers = _rows(db.execute("SELECT * FROM hint_answer ORDER BY id"))
+    _run_file(db, 2)
+    for h in hints:
+        _move_hint(db, h, [a for a in answers if a["hint_id"] == h["id"]])
 
 
 def _move_hint(db, hint, answers):
@@ -411,13 +423,34 @@ def _index_if_transcribed(db, lecture_id):
 
 # ---------------------------------------------------------------- теми, конспект
 
+def sections():
+    """Розділи конспекту за порядком: [{"name", "instruction"}]. Їхній список живе лише в базі."""
+    with _db() as db:
+        return _rows(db.execute("SELECT name, instruction FROM section ORDER BY position"))
+
+
+def marks(lecture_id):
+    """Що студент робив під час пари, за часом: [{"kind", "from_ms", "to_ms", "text"}]. kind: asked - питав сам, heard - запитання,
+    яке прозвучало на парі (F7), lost - загубив нитку («Про що мова?»). Відповідей ІІ тут немає навмисно."""
+    with _db() as db:
+        return _rows(db.execute("""
+            SELECT CASE source WHEN 'f7' THEN 'heard' ELSE 'asked' END AS kind, at_ms AS from_ms, at_ms AS to_ms, text FROM question
+            WHERE lecture_id = :l AND at_ms IS NOT NULL AND source IN ('voice', 'text', 'hint', 'f7')
+            UNION ALL SELECT 'lost', from_ms, to_ms, '' FROM explanation WHERE lecture_id = :l
+            ORDER BY from_ms""", {"l": lecture_id}))
+
+
+def _put_topics(db, lecture_id, title, summary, topics):
+    _change_lecture(db, lecture_id, title=title, summary=summary)
+    db.execute("DELETE FROM topic WHERE lecture_id = ?", (lecture_id,))
+    db.executemany("INSERT INTO topic(lecture_id, start_ms, title, summary) VALUES (?,?,?,?)",
+                   [(lecture_id, t["start_ms"], t["title"], t["summary"]) for t in topics])
+
+
 def save_topics(lecture_id, title, summary, topics):
     """Назва й короткий зміст пари та її теми [{"start_ms", "title", "summary"}]; попередні теми замінюються."""
     with _db(write=True) as db:
-        _change_lecture(db, lecture_id, title=title, summary=summary)
-        db.execute("DELETE FROM topic WHERE lecture_id = ?", (lecture_id,))
-        db.executemany("INSERT INTO topic(lecture_id, start_ms, title, summary) VALUES (?,?,?,?)",
-                       [(lecture_id, t["start_ms"], t["title"], t["summary"]) for t in topics])
+        _put_topics(db, lecture_id, title, summary, topics)
         memory_search.index_lecture(db, lecture_id)
 
 
@@ -426,20 +459,34 @@ def topics(lecture_id):
         return _rows(db.execute("SELECT start_ms, title, summary FROM topic WHERE lecture_id = ? ORDER BY start_ms", (lecture_id,)))
 
 
+def _put_note(db, lecture_id, model, items):
+    known = dict(db.execute("SELECT name, id FROM section"))
+    note_id = db.execute("INSERT INTO note(lecture_id, model, created_at) VALUES (?,?,?)",
+                         (lecture_id, model, _now())).lastrowid
+    for position, item in enumerate(items, 1):
+        if item["section"] not in known:
+            raise LectureError(phrase("В конспекте нет раздела «{name}».", name=item["section"]))
+        db.execute("""INSERT INTO note_item(note_id, section_id, position, heading, body, start_ms, needs_check)
+                      VALUES (?,?,?,?,?,?,?)""",
+                   (note_id, known[item["section"]], position, item["heading"], item.get("body"),
+                    item.get("start_ms"), int(bool(item.get("needs_check")))))
+    return note_id
+
+
 def save_note(lecture_id, model, items):
     """Новий конспект з усіма пунктами -> його номер. Пункт: {"section": назва розділу, "heading"} і, якщо є,
     "body", "start_ms", "needs_check". Порядок у розділі - як у списку; попередні конспекти лишаються."""
     with _db(write=True) as db:
-        sections = dict(db.execute("SELECT name, id FROM section"))
-        note_id = db.execute("INSERT INTO note(lecture_id, model, created_at) VALUES (?,?,?)",
-                             (lecture_id, model, _now())).lastrowid
-        for position, item in enumerate(items, 1):
-            if item["section"] not in sections:
-                raise LectureError(phrase("В конспекте нет раздела «{name}».", name=item["section"]))
-            db.execute("""INSERT INTO note_item(note_id, section_id, position, heading, body, start_ms, needs_check)
-                          VALUES (?,?,?,?,?,?,?)""",
-                       (note_id, sections[item["section"]], position, item["heading"], item.get("body"),
-                        item.get("start_ms"), int(bool(item.get("needs_check")))))
+        note_id = _put_note(db, lecture_id, model, items)
+        memory_search.index_lecture(db, lecture_id)
+        return note_id
+
+
+def save_whole_note(lecture_id, model, title, summary, topics, items):
+    """Назва, зміст, теми й пункти однією транзакцією -> номер конспекту: нових тем зі старими пунктами не буває."""
+    with _db(write=True) as db:
+        _put_topics(db, lecture_id, title, summary, topics)
+        note_id = _put_note(db, lecture_id, model, items)
         memory_search.index_lecture(db, lecture_id)
         return note_id
 
