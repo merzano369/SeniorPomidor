@@ -159,13 +159,15 @@ invisibility”) to see your screen the way others see it.
 
 1. When a question comes up in a lecture, video or call, press **F7**. The recording also includes the **2 seconds before you
    pressed it**: the program always keeps about the last 2 minutes of sound in memory (and sends it nowhere).
-2. When the question ends, press **F7** again. Recording goes on for **1 more second** and stops.
+2. When the question ends, press **F7** again. Recording stops as soon as it is quiet, at most **1 second** later.
 3. The whole piece is recognized by an accurate model (or, with cloud services, while the person is still speaking) and sent to Claude together with a screenshot. The answer is one or two
    simple sentences and, if needed, 2–3 short points with details.
 
 - While recording, the window switches to the “Listen” tab by itself: it shows the time and a live sound wave, so you can see
   that sound is coming through. You can use the button at the bottom instead of F7. With “Pause” on (in the “Class” section), computer sound is not
   even kept in memory.
+- While a class is being recorded, the question goes to Claude together with what was said in the last 5 minutes, so “why did we do
+  that?” makes sense too. The chat keeps only the question itself.
 - It can listen to the microphone too (a live lecture): Settings → “Speech recognition” → “What to listen to”.
 - All output devices are listened to at once (speakers, headphones, HDMI), and the loudest one is used. If you switch
   headphones, the devices are reopened automatically. To choose a specific one: Settings → “Speech recognition” →
@@ -294,7 +296,7 @@ Your voice and computer sound are recognized locally and go nowhere, unless you 
 recordings are sent only to the services you turned on (for F7, the question from 2 seconds before the first press to 1 second
 after the second one; for a recorded class, its sound without pauses; for commands, every phrase from the microphone, to Groq or Cloudflare), with the language and terms from your materials.
 Claude, or the provider you chose, gets only the recognized text of the question, the screenshot and your materials, and only when
-you address “Claude”, type a question or press F7. The log (`workspace\overlay.log`, only on your computer) contains service
+you address “Claude”, type a question or press F7. If a class is being recorded, F7 also adds the text of its last 5 minutes. The log (`workspace\overlay.log`, only on your computer) contains service
 messages and the text of “Claude, …” commands. For F7 questions it has only the service and the time: no question text, no answers,
 no other speech from the microphone. Keys and tokens are never shown.
 
