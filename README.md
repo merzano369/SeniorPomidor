@@ -207,7 +207,7 @@ Saved in `workspace\settings.json` and applied immediately.
   Light, Paper), program language; in “Ghost mode” the window fades when the mouse is not over it.
 - **Keyboard shortcuts**: reassign by pressing a key, conflict check.
 - **Materials**: list, text preview, removal.
-- **Notes**: the folder where class notes will be saved (Downloads by default), properties at the top of the file.
+- **Notes**: whether to make them right after the class, with which model, which sections they have; the folder where they are saved (Downloads by default), properties at the top of the file.
 - **System**: invisibility and its check, start with Windows, tray icon, chats, log, diagnostics, “Check & repair”, introduction.
 
 Six color themes, applied immediately without a restart:
@@ -283,8 +283,17 @@ The class turns into text by itself: paragraphs appear while it is still being r
 finished transcript. The cloud services you enabled in the settings do the work: they get only the sound without pauses, the language
 and your terms. When the limits run out or the internet is gone for more than three minutes, your computer transcribes the class itself
 without getting in the way of F7 (or waits — you choose in the settings). Transcribed sound is deleted after 3 days (settings →
-“Speech recognition” → “Class recording”); sound that has not been transcribed is never deleted automatically. Making notes is still in
-development.
+“Speech recognition” → “Class recording”); sound that has not been transcribed is never deleted automatically.
+
+After the class, as soon as the transcript is ready, the program makes the notes by itself: topics with explanations, “Important” (homework and
+what will be on the exam), terms, formulas and review questions. The transcript, the subject and the questions you asked during the class go to
+Claude (or the provider you chose). Every item is checked against the transcript: what was not found there gets a “check” mark; formulas always
+have it, because they were recognised by ear. The mark does not catch everything, so check what matters yourself. You can copy the notes, save
+them as an .md file or make them again. Older classes and classes shorter than 5 minutes have a “Make notes” button. To turn automatic notes
+off or to choose the model and the sections: settings → “Notes”.
+
+“All classes” is the whole list by month with a filter by subject. The menu of a class (⋯) opens the transcript, changes the subject or deletes
+the class with its recording, transcript and notes; the .md files you saved stay.
 
 Lost the thread? The “What's it about?” button explains the last 3 minutes of the class in simple words. For that, the text of these
 minutes goes to Claude (or the provider you chose).

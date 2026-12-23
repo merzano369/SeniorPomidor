@@ -1,10 +1,10 @@
 // Senior Pomidor — вкладка «Слушать»: разделы «Подсказки» (F7) и «Пара» (запись пары и конспект), кнопки внизу.
 // Здесь только вид. Состояние пары присылает программа — событие "pair" (можно только изменившиеся поля):
-//   stage     before | live | writing | ready | text      что показывать; text — расшифровка прошлой пары (doc.title и lines)
+//   stage     before | all | live | writing | ready | text      что показывать; all — «Все пары»; text — расшифровка прошлой пары (doc.title и lines)
 //   subject, subjects[]                            выбранный предмет и список для выбора
 //   secs                                           сколько записано, секунд
 //   levels[]  0…1                                  громкость звука (до записи)
-//   past[]    {id, title, date: "ГГГГ-ММ-ДД", secs, note, saved, wait, text}     прошлые пары; note — конспект есть, saved — он сохранён в
+//   past[]    {id, title, subject, date: "ГГГГ-ММ-ДД", secs, note, saved, wait, text}     прошлые пары; note — конспект есть, saved — он сохранён в
 //             файл; wait — [расшифровано, всего] минут, пока расшифровка не готова, иначе null; text — читать уже есть что
 //   paused, silent (минут без звука, 0 — звук есть), device, done (расшифровано до, секунд; 0 — расшифровки нет), note (почему
 //             запись встала на паузу сама)                                                          во время записи
@@ -22,7 +22,7 @@
 // Ещё события: pair_ask {text} — запись встала сама: продолжить или завершить; ask_quit {restart} — выход из любого места, пока идёт
 // запись (restart — что запустить потом); ask_space {text} — мало места, записывать ли; ask_model {text} — скачать ли модель про запас;
 // notice {text} — сообщение с «Понятно».
-// Действия: start (force — и при нехватке места), subject (выбранный или новый, можно и во время записи), note (id пары — открыть конспект, посмотреть, как он делается, или сделать), again (сделать заново открытый), cancel_note (не делать тот, что на экране), seen (id — готовый конспект увидели), back (от конспекта к прошлым парам), all, pause, resume, finish, about, silence_ok, transcript (id пары; без него — пара открытого конспекта), model (скачать модель про запас), folder, save, copy, reveal (показать в папке),
+// Действия: start (force — и при нехватке места), subject (выбранный или новый, можно и во время записи), note (id пары — открыть конспект, посмотреть, как он делается, или сделать), again (сделать заново открытый), cancel_note (не делать тот, что на экране), seen (id — готовый конспект увидели), back (на шаг назад: от конспекта к списку, от «Все пары» к последним), all («Все пары»), lecture_subject ([id, предмет]), delete (id: пару со всем, что о ней есть), pause, resume, finish, about, silence_ok, transcript (id пары; без него — пара открытого конспекта), model (скачать модель про запас), folder, save, copy, reveal (показать в папке),
 // quit (завершить пару и выйти; значение — restart из ask_quit), fix (номер подсказки — исправить услышанное).
 "use strict";
 
@@ -30,7 +30,7 @@ const CHECK = "\ue000";
 const PAIR = { stage: "before", subject: "", subjects: [], secs: 0, levels: [], past: [], paused: false, silent: 0, device: "", note: "",
                done: 0, about: [], aboutNote: "", aboutSpan: null, aboutFull: false, lines: [], job: "", queue: [], fails: {}, offline: false, now: "", progress: 0, parts: "", doc: null, path: "", saved: false, error: "", copied: false, badge: 0 };
 const pairLive = () => PAIR.stage === "live";
-const pairInside = () => ["writing", "ready", "text"].includes(PAIR.stage);      // открыто что-то одной пары
+const pairInside = () => ["writing", "ready", "text", "all"].includes(PAIR.stage);      // есть куда вернуться
 const pairDot = () => PAIR.paused ? "" : PAIR.silent ? "warn" : "rec pulse";
 const two = n => String(n).padStart(2, "0");
 const clock = s => (s >= 3600 ? Math.floor(s / 3600) + ":" : "") + two(Math.floor(s / 60) % 60) + ":" + two(Math.floor(s) % 60);
@@ -126,7 +126,7 @@ function setPair(p) {
   if (p.saved || p.error) $("pair").scrollTop = $("pair").scrollHeight;      // итог сохранения — под конспектом, он может быть длинным
 }
 function drawPair() {
-  const box = $("pair"), body = { before: pairBefore, live: pairNow, writing: pairWriting, ready: pairReady, text: pairText }[PAIR.stage];
+  const box = $("pair"), body = { before: pairBefore, all: pairAll, live: pairNow, writing: pairWriting, ready: pairReady, text: pairText }[PAIR.stage];
   const same = box._stage === PAIR.stage, top = same ? box.scrollTop : 0;
   // новый абзац расшифровки: кто сам пролистал до последнего — видит и новый, остальные остаются на своём месте (вверху — «Завершить»)
   const follow = same && pairLive() && box.scrollHeight > box.clientHeight && top + box.clientHeight >= box.scrollHeight - 24;
@@ -148,40 +148,64 @@ const lineHtml = (l, now) => `<div class="pline"><time>${clock(l.t)}</time><div 
 const linesHtml = (cls, now) => `<section class="list ${cls} ${PAIR.lines.at(-1).t >= 3600 ? "long" : ""}"><h2>Расшифровка</h2>${PAIR.lines.map((l, i) => lineHtml(l, now(i))).join("")}</section>`;
 
 const subjectName = () => (PAIR.subject ? `<span class="notr">${esc(PAIR.subject)}</span>` : "<span>Выбрать предмет</span>") + ic("down");
-function pickSubject(b) {
-  const items = PAIR.subjects.map(s => `<button class="it" data-v="${esc(s)}" aria-selected="${s === PAIR.subject}"><span class="t notr">${esc(s)}</span>${s === PAIR.subject ? ic("check", "s") : ""}</button>`).join("");
+function pickSubject(b, current = PAIR.subject, onPick = v => api("listen_ui", "subject", v)) {
+  const items = PAIR.subjects.map(s => `<button class="it" data-v="${esc(s)}" aria-selected="${s === current}"><span class="t notr">${esc(s)}</span>${s === current ? ic("check", "s") : ""}</button>`).join("");
   if (!openMenu(b, items + '<div class="find"><input type="text" autocomplete="off" spellcheck="false" maxlength="80" aria-label="Новый предмет" placeholder="Новый предмет"></div>')) return;
   menuEl.style.minWidth = Math.max(220, b.offsetWidth) + "px";
   placeMenu(b);
-  menuEl._pick = v => api("listen_ui", "subject", v);
+  menuEl._pick = onPick;
   const f = menuEl.querySelector(".find input");
-  f.onkeydown = e => { if (e.key === "Enter" && f.value.trim()) { const v = f.value; closeMenu(); api("listen_ui", "subject", v); } };
+  f.onkeydown = e => { if (e.key === "Enter" && f.value.trim()) { const v = f.value; closeMenu(); onPick(v); } };
   if (!items) f.focus({ preventScroll: true });
 }
 
 // как идут дела с конспектом пары; "" — его никто не делает
 const noteState = id => PAIR.job === id ? (PAIR.offline ? tr("Жду интернет") : tr("Делаю конспект, {n} %", { n: Math.round(PAIR.progress * 100) })) :
   PAIR.queue.includes(id) ? tr("Конспект в очереди") : "";
-function pastRow(p) {
+function pastRow(p, more) {
   const day = new Date(p.date + "T00:00").toLocaleDateString(document.documentElement.lang, { day: "numeric", month: "long" });
   const making = noteState(p.id), text = p.wait && tr("Расшифровываю: {done} из {all} мин", { done: p.wait[0], all: p.wait[1] }), waits = text && PAIR.job !== p.id;
   const act = p.note || making && !waits ? "note" : p.text ? "transcript" : "", say = (cls, t) => `<span class="done notr ${cls}">${esc(t)}</span>`;
   return `<div class="past" ${act ? `data-do="${act}" data-v="${esc(p.id)}" role="button" tabindex="0"` : ""}><div class="g"><b class="notr">${esc(p.title)}</b><small class="notr">${esc(day)}, ${hours(p.secs)}</small>` +
     `${waits && !making ? `<small class="notr">${esc(text)}</small>` : ""}${PAIR.fails[p.id] ? `<small class="fail notr">${esc(PAIR.fails[p.id])}</small>` : ""}</div>` +
     (making ? say("wait", waits ? text : making) : p.saved ? '<span class="done">Сохранено</span>' : p.note ? '<span class="done new">Конспект готов</span>' :
-      `<button class="btn" data-do="note" data-v="${esc(p.id)}">Сделать конспект</button>`) + "</div>";
+      `<button class="btn" data-do="note" data-v="${esc(p.id)}">Сделать конспект</button>`) + (more ? `<button class="btn icon" data-more="${esc(p.id)}" aria-label="Ещё">${ic("more")}</button>` : "") + "</div>";
+}
+
+// ======================================================================= «Все пары»
+let allSubject = "";            // "" — все предметы
+function pairAll() {
+  if (allSubject && !PAIR.past.some(p => p.subject === allSubject)) allSubject = "";       // последнюю пару предмета удалили
+  const months = new Map();
+  for (const p of PAIR.past) if (!allSubject || p.subject === allSubject) { const m = p.date.slice(0, 7); months.set(m, [...(months.get(m) || []), p]); }
+  const name = m => { const s = new Date(m + "-01T00:00").toLocaleDateString(document.documentElement.lang, { month: "long", year: "numeric" }); return s[0].toUpperCase() + s.slice(1); };
+  return `<div class="prow"><div class="g"><h1>Все пары</h1></div><button class="btn" data-do="back">${ic("back")}<span>Назад</span></button></div>` +
+    `<div><button class="btn" id="pFilter" aria-label="Предмет">${allSubject ? `<span class="notr">${esc(allSubject)}</span>` : "<span>Все предметы</span>"}${ic("down")}</button></div>` +
+    ([...months].map(([m, rows]) => `<section class="list"><h2 class="notr">${esc(name(m))}</h2>${rows.map(p => pastRow(p, true)).join("")}</section>`).join("") ||
+      '<section class="list"><div class="past"><small class="g">Здесь появятся записанные пары</small></div></section>');
+}
+function pickFilter(b) {
+  const names = [...new Set(PAIR.past.map(p => p.subject).filter(Boolean))].sort((a, c) => a.localeCompare(c));
+  pickList(b, [["", tr("Все предметы")], ...names.map(n => [n, n])], allSubject, v => { allSubject = v; $("pair").scrollTop = 0; drawPair(); });
+}
+function pairMenu(b) {
+  const p = PAIR.past.find(x => x.id === b.dataset.more), it = (v, icon, t) => `<button class="it" data-v="${v}">${ic(icon, "s")}<span class="t">${t}</span></button>`;
+  if (!p || !openMenu(b, (p.text ? it("transcript", "file", "Расшифровка") : "") + it("subject", "pencil", "Изменить предмет") + it("delete", "trash", "Удалить"))) return;
+  menuEl._pick = v => v === "transcript" ? api("listen_ui", v, p.id) :
+    v === "subject" ? pickSubject(b, p.subject, s => api("listen_ui", "lecture_subject", [p.id, s])) :
+    ask("Пропадут запись, расшифровка и конспект этой пары. Файлы .md, которые ты сохранил, останутся.", () => api("listen_ui", "delete", p.id), "Удалить", { title: tr("Удалить пару «{name}»?", { name: p.title }), no: "Не удалять" });
 }
 
 function pairBefore() {
   const L = st.listen, heard = PAIR.levels.length > 0;
   const sound = L.error ? L.error : L.paused ? "Приостановлено" : heard ? "Слышу звук компьютера" : "Слушаю звук компьютера";
-  const past = PAIR.past.slice(0, 3).map(pastRow).join("");
+  const past = PAIR.past.slice(0, 3).map(p => pastRow(p)).join("");
   return `<section class="pbox head"><div class="prow"><span class="dot"></span><span id="pTime" class="off"></span>` +
     `<button class="btn" id="pSubj" aria-label="Предмет">${subjectName()}</button></div>` +
     `<div class="pok ${L.error || L.paused ? "warn" : ""}">${L.error || L.paused ? "" : ic("check", "s")}<small>${esc(sound)}</small>${heard && !L.paused && !L.error ? '<canvas class="wave" id="pWave"></canvas>' : ""}` +
     `${L.error ? "" : `<button class="btn quiet" id="pSound">${L.paused ? "Продолжить" : "Пауза"}</button>`}</div></section>` +
     `<section class="list"><h2>Прошлые пары</h2>${past || '<div class="past"><small class="g">Здесь появятся записанные пары</small></div>'}</section>` +
-    (PAIR.past.length > 3 ? '<div><button class="btn" data-do="all">Все пары</button></div>' : "");
+    (PAIR.past.length ? '<div><button class="btn" data-do="all">Все пары</button></div>' : "");
 }
 
 function aboutHtml() {
@@ -237,11 +261,13 @@ function pairReady() {
 }
 
 $("viewListen").parentElement.addEventListener("click", e => {
-  const b = e.target.closest("[data-do], [data-listen], #pSubj, #pSound");
+  const b = e.target.closest("[data-do], [data-listen], [data-more], #pSubj, #pSound, #pFilter");
   if (!b) return;
   if ("listen" in b.dataset) api("listen");
   else if (b.id === "pSound") api("listen_toggle");
   else if (b.id === "pSubj") pickSubject(b);
+  else if (b.id === "pFilter") pickFilter(b);
+  else if (b.dataset.more) pairMenu(b);
   else if (b.dataset.do === "device") api("open_settings", "speech");      // «Откуда брать звук» уже есть в настройках
   else if (b.dataset.do === "parts") api("open_settings", "notes");
   else api("listen_ui", b.dataset.do, b.dataset.v ?? null);
