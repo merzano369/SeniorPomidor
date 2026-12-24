@@ -389,8 +389,10 @@ def claude_read_file(cli, path, timeout=900):
     tmp = os.path.join(src_dir, f"file_{int(time.time() * 1000)}{ext}")
     shutil.copyfile(path, tmp)
     rel = os.path.relpath(tmp, WORKDIR).replace("\\", "/")
-    prompt = (f"Read the file {rel} with the Read tool (if it is a PDF, all pages in order) and write out its contents as plain "
-              "text in the original language: all text verbatim and in order, formulas in LaTeX, tables row by row, pictures "
+    prompt = (f"Read the file {rel} with the Read tool (if it is a PDF, all pages in order) and write out its contents as "
+              "Markdown in the original language: all text verbatim and in order, headings with # (## for the second level and so on, "
+              "with their numbers), tables as Markdown tables, formulas in LaTeX between $ signs (a formula on its own line between $$), "
+              "code in ``` fences. If it is a PDF, put a line [Page N] before the text of every page. Pictures "
               "and diagrams as a one-line description in square brackets. Add nothing of your own, no introductions or comments.")
     cmd = [cli, "-p", prompt, "--output-format", "json", "--tools", "Read", "--allowedTools", "Read",
            "--strict-mcp-config", "--no-session-persistence", *ISOLATED, "--model", S.listen_model or "sonnet", "--effort", "low"]

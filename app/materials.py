@@ -10,109 +10,13 @@ import time
 from collections import Counter
 
 from .config import S, MATERIALS_DIR
-from .textfmt import plural
-from .phrase import phrase
-
-TEXT_EXT = {".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".tex", ".log", ".ini",
-            ".py", ".js", ".ts", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".go", ".rs", ".kt", ".swift", ".php",
-            ".rb", ".sql", ".sh", ".bat", ".ps1", ".yaml", ".yml", ".srt", ".vtt"}
-IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
-OLD_OFFICE = {".doc": ".docx", ".ppt": ".pptx", ".xls": ".pdf", ".xlsx": ".pdf", ".odt": ".docx", ".rtf": ".docx"}
-
-
-def _decode_text(raw):
-    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        return raw.decode("utf-16", "replace")
-    try:
-        return raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return raw.decode("cp1251", "replace")
-
-
-def _looks_textual(path):
-    try:
-        with open(path, "rb") as f:
-            head = f.read(4096)
-    except OSError:
-        return False
-    return b"\x00" not in head or head[:2] in (b"\xff\xfe", b"\xfe\xff")
-
-
-def _docx_text(path):
-    import zipfile
-    import xml.etree.ElementTree as ET
-    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    with zipfile.ZipFile(path) as z:
-        root = ET.fromstring(z.read("word/document.xml"))
-    lines = []
-    for p in root.iter(W + "p"):
-        parts = []
-        for node in p.iter():
-            if node.tag == W + "t" and node.text:
-                parts.append(node.text)
-            elif node.tag == W + "tab":
-                parts.append("\t")
-            elif node.tag in (W + "br", W + "cr"):
-                parts.append("\n")
-        line = "".join(parts).strip()
-        if line:
-            lines.append(line)
-    return "\n".join(lines)
-
-
-def _pptx_text(path):
-    import zipfile
-    import xml.etree.ElementTree as ET
-    A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
-    out = []
-    with zipfile.ZipFile(path) as z:
-        names = [n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)]
-        for i, n in enumerate(sorted(names, key=lambda n: int(re.findall(r"\d+", n)[-1])), 1):
-            root = ET.fromstring(z.read(n))
-            paras = ["".join(t.text or "" for t in p.iter(A + "t")).strip() for p in root.iter(A + "p")]
-            out.append(f"[Слайд {i}]\n" + "\n".join(x for x in paras if x))
-    return "\n\n".join(out)
-
-
-def _pdf_text(path):
-    from pypdf import PdfReader
-    reader = PdfReader(path)
-    pages = []
-    for i, page in enumerate(reader.pages, 1):
-        try:
-            t = (page.extract_text() or "").strip()
-        except Exception:
-            t = ""
-        pages.append(f"[Стр. {i}]\n{t}")
-    return "\n\n".join(pages), len(reader.pages)
+from .reading import blocks_text, read_blocks
 
 
 def extract_material(path, cli):
     """Файл → (текст, короткое описание). Word/PowerPoint/PDF/текст — на месте; картинки и сканы — через Claude."""
-    from .ai.claude import claude_read_file
-    ext = os.path.splitext(path)[1].lower()
-    if ext in OLD_OFFICE:
-        raise ValueError(phrase("формат {ext} не читается — сохрани файл как {other} или PDF",
-                                ext=ext, other=OLD_OFFICE[ext]))
-    if ext == ".docx":
-        return _docx_text(path), "Word"
-    if ext == ".pptx":
-        text = _pptx_text(path)
-        n = text.count("[Слайд ")
-        return text, phrase("PowerPoint, {n} {slides}", n=n, slides=phrase(plural(n, "слайд", "слайда", "слайдов")))
-    if ext == ".pdf":
-        text, pages = _pdf_text(path)
-        if len(re.sub(r"\s+|\[Стр\. \d+\]", "", text)) >= 40 * max(1, pages):
-            return text, phrase("PDF, {n} стр.", n=pages)
-        if not cli:
-            raise ValueError(phrase("PDF без текстового слоя (скан) — такой может прочитать только Claude Code"))
-        return claude_read_file(cli, path), phrase("PDF-скан, {n} стр., прочитал Claude", n=pages)
-    if ext in TEXT_EXT or (ext not in IMAGE_EXT and _looks_textual(path)):
-        with open(path, "rb") as f:
-            return _decode_text(f.read()), phrase("текст")
-    if cli:
-        return claude_read_file(cli, path), phrase("картинка, прочитал Claude" if ext in IMAGE_EXT else "прочитал Claude")
-    raise ValueError(phrase("этот формат не поддерживается"))
+    blocks, kind = read_blocks(path, cli)
+    return blocks_text(blocks, slides=path.lower().endswith(".pptx")), kind
 
 
 _STOP_WORDS = set("""
