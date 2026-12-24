@@ -163,21 +163,34 @@ def query_words(question):
     return [w for w in dict.fromkeys(words(question)) if w not in _ASK_STEMS]
 
 
-def _covered(db, question):
-    """-> (рядки індексу, які підходять, найкращі спершу; покриття найкращого з усіх). Покриття - яку частину змісту питання
-    (за вагою слів) уривок справді має. Що рідше слово трапляється в парах, то більше воно важить. Слова, якого немає зовсім, -
-    найбільше: саме воно й каже, що питають не про пари."""
-    terms = query_words(question)
-    if not terms:
-        return [], 0.0
-    total = db.execute("SELECT count(*) FROM search_docsize").fetchone()[0]         # рядків в індексі
-    sums, whole = {}, 0.0
+def weigh(db, index, terms, only=None):
+    """Спільне для пар і документів: {слово: (вага, рядки індексу index, де воно є)}. Що рідше слово, то більше воно важить; слово, якого
+    немає зовсім, - найбільше. only - множина рядків, у яких шукаємо й за якими рахуємо вагу; None - весь індекс."""
+    total = db.execute(f"SELECT count(*) FROM {index}_docsize").fetchone()[0] if only is None else len(only)
+    out = {}
     for w in terms:
-        rows = [r for r, in db.execute("SELECT rowid FROM search WHERE search MATCH ?", (f'"{w}"',))]
-        weight = math.log(1 + (total - len(rows) + .5) / (len(rows) + .5))
+        rows = [r for r, in db.execute(f"SELECT rowid FROM {index} WHERE {index} MATCH ?", (f'"{w}"',)) if only is None or r in only]
+        out[w] = math.log(1 + (total - len(rows) + .5) / (len(rows) + .5)), rows
+    return out
+
+
+def coverage(weights):
+    """Що повернув weigh -> ({рядок: вага слів, які в ньому є}, вага всіх слів). Покриття рядка - перше, поділене на друге."""
+    sums, whole = {}, 0.0
+    for weight, rows in weights.values():
         whole += weight
         for r in rows:
             sums[r] = sums.get(r, 0.0) + weight
+    return sums, whole
+
+
+def _covered(db, question):
+    """-> (рядки індексу, які підходять, найкращі спершу; покриття найкращого з усіх). Покриття - яку частину змісту питання
+    (за вагою слів) уривок справді має. Слово, якого в парах немає зовсім, важить найбільше: воно й каже, що питають не про пари."""
+    terms = query_words(question)
+    if not terms:
+        return [], 0.0
+    sums, whole = coverage(weigh(db, "search", terms))
     best = max(sums.values(), default=0.0)
     if best < ENOUGH * whole:
         return [], best / whole
@@ -224,24 +237,33 @@ def _cut(text, width):
 Found = collections.namedtuple("Found", "text best count")      # уривки одним текстом, покриття найкращої картки, скільки уривків
 
 
+class Excerpts:
+    """Уривки одним текстом, не довшим за max_chars; кожен починається з мітки."""
+
+    def __init__(self, max_chars):
+        self.left, self.parts = max_chars, []
+
+    def add(self, label, text):
+        """-> чи вистачило місця"""
+        part = f"[{label}] {text}"
+        fits = len(part) + 2 <= self.left               # і порожній рядок між уривками
+        if fits:
+            self.parts.append(part)
+            self.left -= len(part) + 2
+        return fits
+
+    def found(self, best):
+        return Found("\n\n".join(self.parts), best, len(self.parts))
+
+
 def context(db, queries, subject=None, lecture=None, max_chars=4000, kinds=(TOPIC, ITEM, CHUNK)):
     """Усе за один раз: картки тем і конспекту, далі дослівні шматки, поки вистачає місця. Кожен уривок починається з мітки."""
     rows, best = _search(db, queries, subject, lecture, 12, kinds)
-    out, used, seen = [], 0, set()
-
-    def add(label, text):
-        nonlocal used
-        part = f"[{label}] {text}"
-        fits = used + len(part) + 2 <= max_chars
-        if fits:
-            out.append(part)
-            used += len(part) + 2                   # і порожній рядок між уривками
-        return fits
-
+    out, seen = Excerpts(max_chars), set()
     for kind, i, lec, ms, head, body, subj, day in [r for r in rows if r[0] != CHUNK][:4]:
-        add(_label(subj, day, ms), f"{head}: {_cut(body, 300)}" if body else head)
+        out.add(_label(subj, day, ms), f"{head}: {_cut(body, 300)}" if body else head)
     for kind, i, lec, ms, head, body, subj, day in rows:
         for at, text in open_chunks(db, lec, ms, 0) if ms is not None else ():
-            if (lec, at) not in seen and add(_label(subj, day, at), text):
+            if (lec, at) not in seen and out.add(_label(subj, day, at), text):
                 seen.add((lec, at))
-    return Found("\n\n".join(out), best, len(out))
+    return out.found(best)

@@ -1,5 +1,5 @@
 ---
-title: Senior Pomidor - пам'ять лекцій (схема 4)
+title: Senior Pomidor - пам'ять лекцій (схема 5)
 ---
 erDiagram
     direction LR
@@ -16,6 +16,8 @@ erDiagram
     note ||..o{ note_item : "містить"
     section ||..o{ note_item : "групує"
     note ||..o{ export : "збережено як"
+    document ||..o{ doc_part : "ділиться на"
+    document ||..o{ doc_heading : "має зміст"
 
     subject {
         INTEGER id PK
@@ -104,4 +106,29 @@ erDiagram
         INTEGER note_id FK "NOT NULL"
         TEXT path "NOT NULL"
         TEXT exported_at "NOT NULL"
+    }
+    document {
+        INTEGER id PK
+        TEXT title "NOT NULL"
+        TEXT file_name "NOT NULL"
+        TEXT kind "NOT NULL"
+        TEXT hash UK "NOT NULL"
+        INTEGER chars "NOT NULL"
+        INTEGER active "NOT NULL"
+        TEXT added_at "NOT NULL"
+    }
+    doc_part {
+        INTEGER id PK
+        INTEGER document_id FK "NOT NULL, U1"
+        INTEGER position "NOT NULL, U1"
+        TEXT section "NOT NULL"
+        INTEGER page "NULL"
+        TEXT text "NOT NULL"
+    }
+    doc_heading {
+        INTEGER document_id PK, FK
+        INTEGER position PK
+        INTEGER level "NOT NULL"
+        INTEGER page "NULL"
+        TEXT text "NOT NULL"
     }
