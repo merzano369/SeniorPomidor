@@ -292,6 +292,9 @@ have it, because they were recognised by ear. The mark does not catch everything
 them as an .md file or make them again. Older classes and classes shorter than 5 minutes have a “Make notes” button. To turn automatic notes
 off or to choose the model and the sections: settings → “Notes”.
 
+Something was misheard? Click a paragraph of a past class's transcript, correct it and save: search and new notes use your text, and “Restore the
+original” brings back what the program heard. If the class already has notes, “Make the notes again” is right there.
+
 “All classes” is the whole list by month with a filter by subject. The menu of a class (⋯) opens the transcript, changes the subject or deletes
 the class with its recording, transcript and notes; the .md files you saved stay.
 

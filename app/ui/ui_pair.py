@@ -32,6 +32,7 @@ class PairControl:
         self.about = About(app, self)
         self.note = NoteControl(app)            # черга конспектів
         self.text = None                        # розшифровка на екрані: {"id", "title", "lines"}
+        self.draft = None                       # абзац, який саме виправляють: (пара, шматок, текст); на виході з програми зберігається
         self.all = False                        # список пар - увесь («Усі пари»), а не три останні
 
     @property
@@ -100,6 +101,14 @@ class PairControl:
             self._download_model()
         elif action == "transcript":
             self.show_transcript(int(value or self.note.shown or self.app.note["lecture_id"]))
+        elif action == "fix_text":
+            self.fix_text(*value)
+        elif action == "restore_text":
+            self.fix_text(*value, None)
+        elif action == "draft":
+            self.draft = value and tuple(value)
+        elif action == "text_note" and self.text:
+            self.note.add(self.text["id"])
         elif action == "copy" and self.text:
             self._copy_text()
         elif action == "all":
@@ -155,6 +164,12 @@ class PairControl:
     def stop(self, how):
         """Дочекатися, поки запис закриється: finish - пару завершено, leave - продовжимо після запуску. З будь-якого потоку."""
         rec, self.rec = self.rec, None
+        draft, self.draft = self.draft, None
+        if draft:
+            try:
+                memory.fix_transcript(int(draft[0]), int(draft[1]), str(draft[2]))
+            except memory.LectureError as e:
+                print("[память лекций] абзац не зберігся:", e)
         self.about.close()
         if rec:
             rec.command(how)
@@ -226,7 +241,7 @@ class PairControl:
         chunks = memory.transcript(lecture_id)
         done = next((c["start_ms"] for c in chunks if c["text"] is None),
                     chunks[-1]["start_ms"] + chunks[-1]["duration_ms"] if chunks else 0)
-        return [{"t": c["start_ms"] // 1000, "text": c["text"]} for c in chunks if c["text"]], done // 1000
+        return [{"id": c["id"], "t": c["start_ms"] // 1000, "text": c["text"], "fixed": bool(c["fixed_by"])} for c in chunks if c["text"]], done // 1000
 
     def show_transcript(self, lecture_id):
         """Екран «Розшифровка» минулої пари; назад - ще раз «Пара»."""
@@ -240,7 +255,24 @@ class PairControl:
         title = self.app.pair_title(lecture)
         self.text, self.app.note, self.note.shown = {"id": lecture_id, "title": title, "lines": lines}, None, None
         self.app.web.send("pair", {"stage": "text", "subject": lecture["subject"] or "", "secs": lecture["duration_ms"] // 1000,
-                                   "doc": {"title": title, "sections": []}, "lines": lines})
+                                   "doc": {"id": str(lecture_id), "title": title, "sections": []}, "lines": lines})
+
+    def fix_text(self, lecture_id, chunk_id, text):
+        """Зберегти виправлений абзац; text=None - повернути, як було. Сторінка тримає поле відкритим, поки не прийде edited."""
+        lecture_id, chunk_id = int(lecture_id), int(chunk_id)
+        try:
+            if text is None:
+                memory.restore_transcript(lecture_id, chunk_id)
+            else:
+                memory.fix_transcript(lecture_id, chunk_id, str(text))
+        except memory.LectureError as e:
+            self.app.toast(e.args[0], "warn")
+            self.draft, ok = text and (lecture_id, chunk_id, text), False
+        else:
+            self.draft, ok = None, True
+            if self.text and self.text["id"] == lecture_id:
+                self.show_transcript(lecture_id)
+        self.app.web.send("pair", {"edited": {"id": chunk_id, "ok": ok}})
 
     def back(self):
         """На крок назад: з конспекту чи розшифровки - до списку, з якого їх відкрили; зі списку всіх пар - до останніх."""

@@ -10,7 +10,8 @@
 //             запись встала на паузу сама)                                                          во время записи
 //   about[]   абзацы «О чём речь» (Markdown); aboutSpan [с, по] — о каких секундах пары; aboutFull — это все 3 минуты; aboutNote — что
 //             происходит или почему объяснения нет
-//   lines[] {t: секунда, text}     расшифровка
+//   lines[] {id: номер абзаца, t: секунда, text, fixed: текст исправлен}     расшифровка;  на экране text в doc — id и название пары
+//   edited    {id, ok}                             правка абзаца id сохранена (ok) или нет — тогда поле остаётся открытым
 //   job, progress 0…1, now, offline                конспект какой пары делается сейчас (id или ""), сколько готово, что пишется; offline — ждём интернет
 //   queue[], fails {id: почему}                    пары, которые ждут своей очереди; пары, конспект которых не получился
 //   parts                                          что будет в конспекте (строка);  на экране writing в doc — id и название пары
@@ -23,6 +24,7 @@
 // запись (restart — что запустить потом); ask_space {text} — мало места, записывать ли; ask_model {text} — скачать ли модель про запас;
 // notice {text} — сообщение с «Понятно».
 // Действия: start (force — и при нехватке места), subject (выбранный или новый, можно и во время записи), note (id пары — открыть конспект, посмотреть, как он делается, или сделать), again (сделать заново открытый), cancel_note (не делать тот, что на экране), seen (id — готовый конспект увидели), back (на шаг назад: от конспекта к списку, от «Все пары» к последним), all («Все пары»), lecture_subject ([id, предмет]), delete (id: пару со всем, что о ней есть), pause, resume, finish, about, silence_ok, transcript (id пары; без него — пара открытого конспекта), model (скачать модель про запас), folder, save, copy, reveal (показать в папке),
+// fix_text ([id пары, id абзаца, текст]), restore_text ([id пары, id абзаца]: вернуть, как было), draft (то же, что fix_text, но ещё не сохранять; null — черновика нет), text_note (сделать заново конспект пары, расшифровка которой открыта),
 // quit (завершить пару и выйти; значение — restart из ask_quit), fix (номер подсказки — исправить услышанное).
 "use strict";
 
@@ -60,6 +62,7 @@ function setSect(name) {
 function drawSect() {
   const pair = sect === "pair";
   if (!pair && st.tab === "listen") newHints = 0;
+  if (!pair || st.tab !== "listen") leaveEdit();         // набранное в абзаце расшифровки сохраняется
   $("hints").hidden = pair; $("pair").hidden = !pair;
   document.documentElement.classList.toggle("t-pair", pair && st.tab === "listen");
   document.querySelectorAll("#sect button").forEach(b => b.setAttribute("aria-pressed", b.dataset.sect === sect));
@@ -67,7 +70,7 @@ function drawSect() {
 $("sect").onclick = e => {
   const b = e.target.closest("button");
   if (!b) return;
-  if (b.dataset.sect === "pair" && sect === "pair" && pairInside()) api("listen_ui", "back");   // ещё раз «Пара» — к прошлым парам
+  if (b.dataset.sect === "pair" && sect === "pair" && pairInside()) leaveEdit(() => api("listen_ui", "back"));   // ещё раз «Пара» — к прошлым парам
   else setSect(b.dataset.sect);
 };
 // подсказка готова, а человек смотрит на другое — цифра у «Подсказки»
@@ -110,7 +113,7 @@ function barHtml(empty) {
   const question = pri => `<button class="btn ${pri ? "pri grow" : ""}" data-listen ${st.tail ? "disabled" : ""}><span>${st.rec ? "Подсказать сейчас" : "Записать вопрос"}</span>${pri && empty ? "" : key}</button>`;
   if (sect === "hints") return question(true);
   if (PAIR.stage === "writing") return btn("cancel_note", "Отменить") + btn("transcript", "Читать расшифровку", "grow");
-  if (PAIR.stage === "text") return PAIR.lines.length ? btn("copy", PAIR.copied ? "Скопировано" : "Копировать", "pri grow") : "";
+  if (PAIR.stage === "text") return PAIR.lines.length ? btn("copy", PAIR.copied ? "Скопировано" : "Копировать", "pri grow") + textNote(btn) : "";
   if (PAIR.stage === "ready") return btn("copy", PAIR.copied ? "Скопировано" : "Копировать") + btn("save", "Сохранить конспект", "pri grow");
   if (!pairLive()) return btn("start", "Записать пару", "pri grow", "rec") + question();
   if (PAIR.silent && !PAIR.paused) return btn("pause", "Поставить на паузу", "pri grow") + btn("silence_ok", "Всё в порядке");
@@ -121,6 +124,8 @@ function barHtml(empty) {
 let copiedT, seenDoc = null;
 function setPair(p) {
   Object.assign(PAIR, p);
+  if (p.edited) editSaved(p.edited);
+  if (p.stage && edit && !editing(edit.id)) leaveEdit();       // экран сменила программа
   if (p.copied) { clearTimeout(copiedT); copiedT = setTimeout(() => { PAIR.copied = false; drawListen(); }, 2000); }
   drawState();
   if (p.saved || p.error) $("pair").scrollTop = $("pair").scrollHeight;      // итог сохранения — под конспектом, он может быть длинным
@@ -133,7 +138,9 @@ function drawPair() {
   box._stage = PAIR.stage;
   const tab = document.querySelector("#sect [data-sect=pair]");
   if (pairInside()) tab.dataset.tip = tr("К прошлым парам"); else delete tab.dataset.tip;
+  const field = edit && edit.el.contains(document.activeElement) && document.activeElement;
   put(box, body());
+  if (edit) placeEdit(box, field);
   if (PAIR.stage === "ready" && PAIR.badge && PAIR.doc !== seenDoc && st.tab === "listen" && !st.compact) { seenDoc = PAIR.doc; if (seenDoc.id) api("listen_ui", "seen", seenDoc.id); }
   box.scrollTop = follow ? box.scrollHeight : top;
   const time = $("pTime"), wave = $("pWave");
@@ -145,7 +152,7 @@ const md = text => `<div class="a">${renderMd(text).html}</div>`;
 const lineHtml = (l, now) => `<div class="pline"><time>${clock(l.t)}</time><div class="a g ${now ? "now" : ""}">${esc(l.text)}</div></div>`;
 
 // на парах от часа время длиннее — колонка шире
-const linesHtml = (cls, now) => `<section class="list ${cls} ${PAIR.lines.at(-1).t >= 3600 ? "long" : ""}"><h2>Расшифровка</h2>${PAIR.lines.map((l, i) => lineHtml(l, now(i))).join("")}</section>`;
+const linesHtml = (cls, line) => `<section class="list ${cls} ${PAIR.lines.at(-1).t >= 3600 ? "long" : ""}"><h2>Расшифровка</h2>${PAIR.lines.map(line).join("")}</section>`;
 
 const subjectName = () => (PAIR.subject ? `<span class="notr">${esc(PAIR.subject)}</span>` : "<span>Выбрать предмет</span>") + ic("down");
 function pickSubject(b, current = PAIR.subject, onPick = v => api("listen_ui", "subject", v)) {
@@ -226,7 +233,7 @@ function pairNow() {
     `<p>Проверь, не выключен ли звук пары. Если сейчас перерыв, поставь запись на паузу.</p></div></div>${change("Откуда слушаю", PAIR.device, "device", true)}</section>` + aboutHtml() +
     (last >= 0 ? `<section class="list"><h2>Последнее, что слышал</h2>${lineHtml(PAIR.lines[last])}</section>` : "");
   return head + aboutHtml() +
-    (last >= 0 ? linesHtml("", i => i === last) : "");
+    (last >= 0 ? linesHtml("", (l, i) => lineHtml(l, i === last)) : "");
 }
 
 const pairTitle = title => `<div class="g"><h1>${title}</h1><small class="notr">${esc([PAIR.subject, clock(PAIR.secs)].filter(Boolean).join(", "))}</small></div>`;
@@ -242,9 +249,105 @@ function pairWriting() {
 }
 
 function pairText() {
-  return `<div class="prow">${pairTitle(`<span class="notr">${esc((PAIR.doc || {}).title || "")}</span>`)}</div>` +
-    (PAIR.lines.length ? linesHtml("ptext", () => true) : "<p>В записи не нашлось речи.</p>");
+  const fail = PAIR.fails[(PAIR.doc || {}).id];
+  return `<div class="prow">${pairTitle(`<span class="notr">${esc((PAIR.doc || {}).title || "")}</span>`)}</div>` + (fail ? `<small class="fail notr">${esc(fail)}</small>` : "") +
+    (PAIR.lines.length ? linesHtml("ptext", textLine) : "<p>В записи не нашлось речи.</p>");
 }
+// «Сделать конспект заново» — только если он уже был; делается или ждёт очереди — вместо кнопки, как идут дела
+function textNote(btn) {
+  const id = (PAIR.doc || {}).id, making = noteState(id);
+  if (making) return `<span class="making notr" role="status">${esc(making)}</span>`;
+  return PAIR.past.some(p => p.id === id && p.note) ? btn("text_note", "Сделать конспект заново") : "";
+}
+
+// ======================================================================= исправление абзаца расшифровки
+// Поле живёт отдельно от HTML экрана: экран перерисовывается целиком, а поле с набранным, курсором и фокусом встаёт на своё место.
+// Закрывается оно, только когда программа ответила, что сохранила (edited); не сохранилось — остаётся с набранным текстом.
+let edit = null;                // {lecture, id, was, el, ta, busy: ждём ответа, then: что сделать, когда сохранится}
+let draftT, openT;
+const editing = id => !!edit && PAIR.stage === "text" && edit.lecture === (PAIR.doc || {}).id && edit.id === id;
+const lineEl = id => document.querySelector(`#pair [data-line="${id}"]`);
+const textLine = l => `<div class="pline" data-line="${l.id}"><time>${clock(l.t)}</time>` + (editing(l.id) ? "<div data-slot></div>" :
+  `<div class="g"><div class="a pfix" role="button" tabindex="0">${esc(l.text)}</div>${l.fixed ? '<span class="tag">исправлено</span>' : ""}</div>`) + "</div>";
+
+function placeEdit(box, field) {
+  const slot = box.querySelector("[data-slot]"), ta = edit.ta;
+  if (!slot) return;
+  const at = [ta.selectionStart, ta.selectionEnd, ta.selectionDirection];
+  slot.replaceWith(edit.el);
+  ta.setSelectionRange(...at);
+  if (field) field.focus({ preventScroll: true });
+}
+function openEdit(id, at) {
+  if (editing(id)) return;
+  const y = lineEl(id).getBoundingClientRect().top;
+  leaveEdit(() => {
+    const l = PAIR.lines.find(x => x.id === id);
+    if (!l || PAIR.stage !== "text") return;
+    const el = document.createElement("div"), lecture = PAIR.doc.id;
+    el.className = "g pedit";
+    el.innerHTML = '<textarea class="scroll" rows="6" autocomplete="off" spellcheck="false" aria-label="Текст абзаца"></textarea><div class="btns">' +
+      '<button class="btn pri" data-edit="save">Сохранить</button><button class="btn" data-edit="cancel">Отменить</button>' +
+      (l.fixed ? '<button class="btn" data-edit="restore">Вернуть, как было</button>' : "") + "</div>";
+    const ta = el.firstElementChild;
+    ta.value = l.text;
+    edit = { lecture, id, was: ta.value, el, ta, busy: false, then: null };
+    // черновик знает и программа: из неё могут выйти мимо окна
+    ta.oninput = () => { clearTimeout(draftT); draftT = setTimeout(() => api("listen_ui", "draft", [lecture, id, ta.value]), 300); };
+    el.onkeydown = e => {
+      const save = e.key === "Enter" && e.ctrlKey;
+      if (!save && e.key !== "Escape") return;
+      e.preventDefault(); e.stopPropagation();
+      save ? leaveEdit() : cancelEdit();
+    };
+    el.onclick = e => { const b = e.target.closest("[data-edit]"); if (b) ({ save: () => leaveEdit(), cancel: cancelEdit, restore: () => sendEdit("restore_text") })[b.dataset.edit](); };
+    drawListen();
+    $("pair").scrollTop += lineEl(id).getBoundingClientRect().top - y;       // прежнее поле закрылось — абзац остаётся под мышкой
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(at ?? ta.value.length, at ?? ta.value.length);
+    el.scrollIntoView({ block: "nearest" });
+  });
+}
+function sendEdit(action, then) {
+  if (edit.busy) return;
+  clearTimeout(draftT);
+  Object.assign(edit, { busy: true, then });
+  edit.ta.readOnly = true;                       // набранное после отправки пропало бы
+  api("listen_ui", action, [edit.lecture, edit.id, ...(action === "fix_text" ? [edit.ta.value] : [])]);
+}
+function editSaved(p) {
+  if (!edit || !edit.busy || edit.id !== p.id) return;
+  const then = edit.then;
+  Object.assign(edit, { busy: false, then: null });
+  edit.ta.readOnly = false;
+  if (p.ok) closeEdit(then);
+}
+function closeEdit(then) {
+  const id = edit.id, here = editing(id) && edit.el.contains(document.activeElement);
+  clearTimeout(draftT);
+  edit = null;
+  drawListen();
+  if (then) then();
+  else if (here && lineEl(id)) lineEl(id).querySelector(".pfix").focus({ preventScroll: true });
+}
+function cancelEdit() { if (edit.busy) return; api("listen_ui", "draft", null); closeEdit(); }
+// сохранить открытый абзац и только потом — then; не сохранился — then не будет
+function leaveEdit(then) {
+  if (!edit) { if (then) then(); }
+  else if (edit.busy) edit.then = then || edit.then;
+  else if (edit.ta.value.trim() === edit.was.trim()) { api("listen_ui", "draft", null); closeEdit(then); }
+  else sendEdit("fix_text", then);
+}
+$("pair").addEventListener("click", e => {
+  const a = e.target.closest(".pfix");
+  if (!a) return;
+  clearTimeout(openT);
+  const id = +a.closest("[data-line]").dataset.line, picked = () => !getSelection().isCollapsed;
+  if (!e.detail) return openEdit(id);            // с клавиатуры
+  if (e.detail > 1 || picked()) return;          // выделяют текст: мышкой или двойным щелчком
+  const r = document.caretRangeFromPoint(e.clientX, e.clientY), at = r && a.contains(r.startContainer) ? r.startOffset : null;
+  openT = setTimeout(() => { if (lineEl(id) && !picked()) openEdit(id, at); }, 250);
+});
 
 function pairReady() {
   const d = PAIR.doc || { title: "", sections: [] }, mark = `<span class="tag warn">${esc(tr("проверь"))}</span>`;
@@ -270,10 +373,10 @@ $("viewListen").parentElement.addEventListener("click", e => {
   else if (b.dataset.more) pairMenu(b);
   else if (b.dataset.do === "device") api("open_settings", "speech");      // «Откуда брать звук» уже есть в настройках
   else if (b.dataset.do === "parts") api("open_settings", "notes");
-  else api("listen_ui", b.dataset.do, b.dataset.v ?? null);
+  else leaveEdit(() => api("listen_ui", b.dataset.do, b.dataset.v ?? null));
 });
 
-$("pair").addEventListener("keydown", e => { if (e.target.matches(".past") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.target.click(); } });
+$("pair").addEventListener("keydown", e => { if (e.target.matches(".past, .pfix") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.target.click(); } });
 
 // ======================================================================= вопросы посреди записи
 function askContinue(p) {

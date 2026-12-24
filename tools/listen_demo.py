@@ -43,10 +43,10 @@ READY = {"stage": "ready", "subject": "Бази даних", "secs": 5692, "badg
              {"title": "Терміни", "md": "- **Часткова залежність**: стовпець залежить від частини складеного ключа"},
              {"title": "Формули", "md": "- $A \\to B, B \\to C \\Rightarrow A \\to C$ \ue000: транзитивна залежність"},
              {"title": "Питання для повторення", "md": "- **Чим 3НФ відрізняється від 2НФ?** Немає транзитивних залежностей"}]}}
-TEXT = {"stage": "text", "subject": "Бази даних", "secs": 5460, "doc": {"title": "Бази даних: ключі", "sections": []},
-        "lines": [{"t": 0, "text": "Добрий день. Сьогодні говоримо про ключі: первинний, зовнішній і складений."},
-                  {"t": 68, "text": "Первинний ключ однозначно визначає рядок таблиці. Двох однакових значень у ньому бути не може."},
-                  {"t": 3725, "text": "На наступній парі розберемо нормальні форми."}]}
+TEXT = {"stage": "text", "subject": "Бази даних", "secs": 5460, "doc": {"id": "3", "title": "Бази даних: ключі", "sections": []},
+        "lines": [{"id": 1, "t": 0, "fixed": False, "text": "Добрий день. Сьогодні говоримо про ключі: первинний, зовнішній і складений."},
+                  {"id": 2, "t": 68, "fixed": True, "text": "Первинний ключ однозначно визначає рядок таблиці. Двох однакових значень у ньому бути не може."},
+                  {"id": 3, "t": 3725, "fixed": False, "text": "На наступній парі розберемо нормальні форми."}]}
 SCREENS = {
     "before": BEFORE,
     "live": LIVE,
@@ -88,6 +88,9 @@ def main():
                 win.send("pair", {"paused": action == "pause", "silent": 0})
             elif action == "copy":
                 win.send("pair", {"copied": True})
+            elif action in ("fix_text", "restore_text"):
+                new = {"text": value[2], "fixed": True} if action == "fix_text" else {"fixed": False}
+                win.send("pair", {"lines": [{**x, **new} if x["id"] == value[1] else x for x in TEXT["lines"]], "edited": {"id": value[1], "ok": True}})
             elif action == "subject" and value:
                 win.send("pair", {"subject": value})
             elif action == "quit":

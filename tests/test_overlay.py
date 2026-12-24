@@ -1612,30 +1612,36 @@ CREATE INDEX answer_hint ON hint_answer(hint_id);
 """
 
 
-def make_v1(memory, folder):
-    """База схеми 1 з парою й конспектом у memory.DB_PATH -> номер пари."""
-    text = read(memory.SCHEMA_PATH)
-    text = text[:text.index("CREATE TABLE chat (")] + HINTS_V1 + text[text.index("CREATE TABLE note ("):]
-    text = re.sub(r" \('Важливо', 0, .*\n", "", re.sub(r"CREATE INDEX question_.*\n", "", text))
-    text = text.replace("PRAGMA user_version = 3", "PRAGMA user_version = 1")
-    path = os.path.join(folder, "v1.sql")
+def make_old(memory, folder, version):
+    """База старої схеми з парою й конспектом у memory.DB_PATH -> номер пари."""
+    text = re.sub(r" *--[^\n]*", "", read(memory.SCHEMA_PATH))      # з коментарем після останнього стовпця DROP COLUMN не працює
+    if version < 3:
+        text = re.sub(r" \('Важливо', 0, .*\n", "", text)
+    if version < 2:
+        text = text[:text.index("CREATE TABLE chat (")] + HINTS_V1 + text[text.index("CREATE TABLE note ("):]
+        text = re.sub(r"CREATE INDEX question_.*\n", "", text)
+    text = text.replace(f"PRAGMA user_version = {memory.SCHEMA_VERSION}", f"PRAGMA user_version = {version}")
+    path = os.path.join(folder, f"v{version}.sql")
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
     old = memory.SCHEMA_PATH, memory.SCHEMA_VERSION
-    memory.SCHEMA_PATH, memory.SCHEMA_VERSION = path, 1
+    memory.SCHEMA_PATH, memory.SCHEMA_VERSION = path, version
     try:
-        return lecture_with_note()
+        lec = lecture_with_note()
+        for column in ("fixed_by", "heard"):            # пару пише теперішня програма, тому стовпці зайві лише тепер
+            raw(memory.DB_PATH, f"ALTER TABLE transcript DROP COLUMN {column}")
+        return lec
     finally:
         memory.SCHEMA_PATH, memory.SCHEMA_VERSION = old
 
 
 @test
 def test_memory_migrate():
-    """База версії 1 -> 2 -> 3: пара, конспект і старі підказки на місці, копія повна, збій будь-де нічого не змінює; 2 -> 3 - так само."""
+    """База версій 1, 2, 3 -> 4: пара, конспект і старі підказки на місці, копія (лише з версії 1) повна, збій будь-де нічого не змінює."""
     import sqlite3
     from app.db import memory
     with own_memory("migrate") as folder:
-        lec = make_v1(memory, folder)
+        lec = make_old(memory, folder, 1)
         db, copy = memory.DB_PATH, os.path.join(folder, "memory_v1.db")
         keep = sqlite3.connect(db)                      # відкрите підключення тримає останні зміни у файлі -wal
         for sql in (f"INSERT INTO hint VALUES (1, {lec}, 30000, 'Що таке ключ?', '2026-12-01T10:00:00')",
@@ -1646,15 +1652,19 @@ def test_memory_migrate():
         keep.commit()
         assert os.path.getsize(db + "-wal") > 0
         good = memory.MIGRATE_PATH
-        for step, was, broken in ((2, "CREATE INDEX question_time", "CREATE INDEX question_chat"), (3, "('Важливо', 0", "('Терміни', 0")):
+        steps = ((2, "CREATE INDEX question_time", "CREATE INDEX question_chat"), (3, "('Важливо', 0", "('Терміни', 0"), (4, "COLUMN fixed_by", "COLUMN heard"))
+
+        def break_at(step, was, broken):
             memory.MIGRATE_PATH = os.path.join(folder, "broken_{}.sql")
-            for n in (2, 3):
+            for n in (2, 3, 4):
                 with open(memory.MIGRATE_PATH.format(n), "w", encoding="utf-8") as f:
                     f.write(read(good.format(n)).replace(was, broken) if n == step else read(good.format(n)))
             try:
                 assert "не сработала" in lecture_says(memory.subjects)
             finally:
                 memory.MIGRATE_PATH = good
+        for step in steps:
+            break_at(*step)
             assert raw(db, "PRAGMA user_version") == [(1,)] and raw(db, "SELECT count(*) FROM hint_answer") == [(2,)]
         errors = []
 
@@ -1670,27 +1680,80 @@ def test_memory_migrate():
             t.join(60)
         keep.close()
         assert not errors, errors[:1]
-        assert raw(db, "PRAGMA user_version") == [(3,)] and len(memory.last_note(lec)["items"]) == 3 and memory.search("залежності")
+        assert raw(db, "PRAGMA user_version") == [(4,)] and len(memory.last_note(lec)["items"]) == 3 and memory.search("залежності")
         assert [(q["chat_id"], q["source"], q["text"], q["answer"], q["parent_id"], q["lecture_id"], q["at_ms"]) for q in memory.questions()[::-1]] == [
             ("hint 1", "f7", "Що таке ключ?", "Набір атрибутів", None, lec, 30000),
             ("hint 1", "hint", "Коротше", "Атрибути", 1, lec, 30000),
             ("hint 2", "f7", "Без відповіді", "", None, None, None)]
         assert raw(copy, "PRAGMA user_version") == [(1,)] and raw(copy, "SELECT count(*) FROM hint_answer") == [(2,)]
         assert raw(copy, "PRAGMA integrity_check") == [("ok",)]
-        # нова база - така сама, як після переходу
-        tables = lambda path: sorted((n, " ".join(s.split())) for n, s in raw(path, "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL"))
+        # нова база - така сама, як після переходу; пробіли й коментарі не рахуються: дописаний стовпець SQLite ставить після них
+        tables = lambda path: sorted((n, re.sub(r"--[^\n]*|\s", "", s)) for n, s in raw(path, "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL"))
+        columns = lambda path: raw(path, "PRAGMA table_info(transcript)")
         moved, rows = tables(db), "SELECT name, position, instruction FROM section ORDER BY position"
         memory.DB_PATH = os.path.join(folder, "new.db")
         memory.subjects()
-        assert tables(memory.DB_PATH) == moved and not os.path.exists(os.path.join(folder, "new_v1.db"))
+        new = memory.DB_PATH
+        assert tables(new) == moved and columns(new) == columns(db) and [c[1] for c in columns(db)][-2:] == ["heard", "fixed_by"] and not os.path.exists(os.path.join(folder, "new_v1.db"))
         assert raw(memory.DB_PATH, rows) == raw(db, rows) and [s["name"] for s in memory.sections()][:2] == ["Важливо", "Терміни"]
-        # схема 2 -> 3: конспект відкривається, копія бази не потрібна
-        for sql in ("DELETE FROM section WHERE position = 0", "UPDATE section SET instruction = 'старе' WHERE position = 2", "PRAGMA user_version = 2"):
-            raw(db, sql)
-        os.remove(copy)
-        memory.DB_PATH = db
-        assert len(memory.last_note(lec)["items"]) == 3 and raw(db, "PRAGMA user_version") == [(3,)] and raw(db, rows) == raw(os.path.join(folder, "new.db"), rows)
-        assert not os.path.exists(copy)
+        # схеми 2 і 3: дані на місці, збій нічого не змінює, копія бази не потрібна
+        for version in (2, 3):
+            memory.DB_PATH = db = os.path.join(folder, f"from{version}.db")
+            lec = make_old(memory, folder, version)
+            if version == 2:
+                raw(db, "UPDATE section SET instruction = 'старе' WHERE position = 2")
+            before = tables(db), raw(db, rows), raw(db, "SELECT * FROM transcript")
+            assert len(before[2]) == 1 and len(before[2][0]) == 4
+            for step in steps[version - 1:]:
+                break_at(*step)
+                assert raw(db, "PRAGMA user_version") == [(version,)] and (tables(db), raw(db, rows), raw(db, "SELECT * FROM transcript")) == before
+            assert len(memory.last_note(lec)["items"]) == 3 and raw(db, "PRAGMA user_version") == [(4,)]
+            assert tables(db) == moved and columns(db) == columns(new) and raw(db, rows) == raw(new, rows)
+            assert raw(db, "SELECT * FROM transcript") == [before[2][0] + (None, None)] and memory.search("залежності")
+            assert not os.path.exists(os.path.join(folder, f"from{version}_v1.db"))
+
+
+@test
+def test_memory_fix_text():
+    """Виправлений абзац: пошук, перше почуте, повернення, помилки без змін, час розпізнавання й модель на місці, розшифровка не перезаписує."""
+    from app.db import memory
+    with own_memory("fix"):
+        lec, other = memory.start_lecture(), memory.start_lecture()
+        a, b = new_chunk(lec, 0, " Кортеж і детермінант")[0], new_chunk(lec, 60_000, "друга частина")[0]
+        alien, waits = new_chunk(other, 0, "чужа пара")[0], new_chunk(other, 60_000)[0]
+        memory.finish_lecture(lec)
+        raw(memory.DB_PATH, "UPDATE transcript SET created_at = '2026-01-01T10:00:00'")
+        row = lambda: raw(memory.DB_PATH, "SELECT text, heard, fixed_by, model, created_at FROM transcript WHERE chunk_id = ?", a)[0]
+        same, heard = ("small", "2026-01-01T10:00:00"), " Кортеж і детермінант"
+        memory.fix_transcript(lec, a, heard)                    # нічого не змінили
+        assert row() == (heard, None, None, *same)
+        memory.fix_transcript(lec, a, "  Кортеж і гіпотенуза\n")
+        assert row() == ("Кортеж і гіпотенуза", heard, "person", *same)
+        assert [h[1] for h in memory.search("гіпотенузи")] == [a] and not memory.search("детермінант")
+        memory.fix_transcript(lec, a, "Кортеж і синхрофазотрон")
+        assert row()[:3] == ("Кортеж і синхрофазотрон", heard, "person") and memory.search("синхрофазотрон") and not memory.search("гіпотенуза")
+        assert [(c["id"], c["text"], c["heard"], c["fixed_by"]) for c in memory.transcript(lec)] == [
+            (a, "Кортеж і синхрофазотрон", heard, "person"), (b, "друга частина", None, None)]
+        # помилки: база та сама
+        dump = lambda: (raw(memory.DB_PATH, "SELECT * FROM transcript"), raw(memory.DB_PATH, "SELECT rowid, * FROM search"))
+        gone = new_chunk(lec, 120_000, "зайвий")[0]
+        raw(memory.DB_PATH, "DELETE FROM chunk WHERE id = ?", gone)
+        before = dump()
+        for args in ((other, a, "x"), (lec, alien, "x"), (lec, gone, "x"), (other, waits, "x")):
+            assert "больше нет" in lecture_says(memory.fix_transcript, *args) and "больше нет" in lecture_says(memory.restore_transcript, *args[:2])
+        assert "Пустой" in lecture_says(memory.fix_transcript, lec, a, " \n ")
+        assert dump() == before
+        # розпізнали ще раз: виправлене лишається, решта замінюється
+        memory.save_transcripts([(a, None, "інше"), (b, None, "нове")], "large")
+        assert row()[0] == "Кортеж і синхрофазотрон" and row()[3:] == same and memory.transcript(lec)[1]["text"] == "нове"
+        memory.restore_transcript(lec, a)
+        assert row() == (heard, None, None, *same) and memory.search("детермінант") and not memory.search("синхрофазотрон")
+        memory.restore_transcript(lec, a)                       # повертати вже нічого
+        memory.fix_transcript(lec, a, "інше")
+        memory.fix_transcript(lec, a, heard.strip())            # виправили назад руками
+        assert row() == (heard, None, None, *same)
+        memory.delete_lecture(lec)
+        assert "больше нет" in lecture_says(memory.fix_transcript, lec, a, "x")
 
 
 def old_chats(folder, day, *lines):
@@ -1776,7 +1839,7 @@ def test_history_chats():
     from app import history
     from app.db import memory
     with own_memory("chats") as folder:
-        lec = make_v1(memory, folder)
+        lec = make_old(memory, folder, 1)
         first = history.add("Що таке нормальна форма?", "Вимога до таблиці", kind="f7", mode="Claude", chat="c1")
         history.add("Коротше", "Правило ЇЖАКА", kind="hint", chat="c1", parent=first)
         history.add("Інше", "", kind="text", error="немає мережі", chat="c2")
@@ -1965,7 +2028,7 @@ def test_classes_speed():
         chunks = [(n * 100 + i, n, i * 60_000) for n in range(100, 200) for i in range(80)]
         db.executemany("INSERT INTO chunk(id, lecture_id, start_ms) VALUES (?,?,?)", chunks)
         texts = [(c, " ".join(rnd.choices(vocabulary, k=110) + rnd.choices(usual, k=10))) for c, _, _ in chunks]
-        db.executemany("INSERT INTO transcript VALUES (?,?,'m','')", texts)
+        db.executemany("INSERT INTO transcript(chunk_id, text, model, created_at) VALUES (?,?,'m','')", texts)
         db.executemany("INSERT INTO search(rowid, title, body) VALUES (?*4+3,'',?)", texts)     # слова вже основи - так готується швидше
         db.commit()
         db.close()
@@ -3171,7 +3234,7 @@ def test_lecture_audio_removal():
             outside = os.path.join(TMP, f"чужий_{keep}.wav")
             open(outside, "wb").close()
             foreign = d.lecture(1)
-            raw(memory.DB_PATH, "INSERT INTO transcript SELECT id, 'x', 'm', '2020-01-01T00:00:00' FROM chunk WHERE lecture_id = ?", foreign)
+            raw(memory.DB_PATH, "INSERT INTO transcript(chunk_id, text, model, created_at) SELECT id, 'x', 'm', '2020-01-01T00:00:00' FROM chunk WHERE lecture_id = ?", foreign)
             raw(memory.DB_PATH, "UPDATE chunk SET audio_path = ? WHERE lecture_id = ?", os.path.relpath(outside, memory.LECTURES_DIR), foreign)
             S.update(lecture_keep_audio=keep)
             d.w.clean_audio()
@@ -4347,7 +4410,7 @@ def test_ui_pair_text():
             # текст пари: абзаци з часом, копіювання, назад; розшифровка доходить - екран оновлюється
             app.listen_ui("transcript", str(half))
             shown = web.last("pair")
-            assert shown["stage"] == "text" and shown["lines"] == [{"t": 0, "text": "текст 0"}] and shown["secs"] == 150
+            assert shown["stage"] == "text" and [(x["t"], x["text"], x["fixed"]) for x in shown["lines"]] == [(0, "текст 0", False)] and shown["doc"]["id"] == str(half) and shown["secs"] == 150
             memory.save_transcript(memory.pending_chunks(half)[0]["id"], "другий", "m")
             w.tell("saved", half, None)
             pump(app, 0.2)
@@ -4355,6 +4418,29 @@ def test_ui_pair_text():
             app.listen_ui("copy")
             assert web.last("pair") == {"copied": True}
             assert app.root.clipboard_get() == "Без названия\n\n00:00  текст 0\n\n00:50  другий"
+            # виправлений абзац: одразу на екрані й у буфері; не збереглося - пояснення й відповідь сторінці
+            chunk = shown["lines"][0]["id"]
+            app.listen_ui("fix_text", [str(half), chunk, "виправлено"])
+            assert [(x["text"], x["fixed"]) for x in web.all("pair")[-2]["lines"]] == [("виправлено", True), ("другий", False)]
+            assert web.last("pair") == {"edited": {"id": chunk, "ok": True}}
+            app.listen_ui("copy")
+            assert app.root.clipboard_get() == "Без названия\n\n00:00  виправлено\n\n00:50  другий"
+            app.listen_ui("fix_text", [str(half), chunk, " "])
+            assert web.last("pair") == {"edited": {"id": chunk, "ok": False}} and "Пустой" in web.last("toast")["text"]
+            app.listen_ui("restore_text", [str(half), chunk])
+            assert web.all("pair")[-2]["lines"][0] == {"id": chunk, "t": 0, "text": "текст 0", "fixed": False}
+            # недописаний абзац зберігається на виході з програми; скасований - ні
+            app.listen_ui("draft", [str(half), chunk, "чернетка"])
+            app.listen_ui("draft", None)
+            app.pair.stop("leave")
+            assert memory.transcript(half)[0]["text"] == "текст 0"
+            app.listen_ui("draft", [str(half), chunk, "чернетка"])
+            app.pair.stop("leave")
+            assert memory.transcript(half)[0]["text"] == "чернетка" and app.pair.draft is None
+            # «Зробити конспект заново» з розшифровки: пара в черзі, екран той самий
+            app.listen_ui("text_note")
+            assert list(S.notes_queue) == [str(half)] and app.pair.text["id"] == half
+            app.pair.note.cancel(half)
             app.listen_ui("back")
             assert app.pair.text is None and web.all("pair")[-2]["stage"] == "before"
             # від готового конспекту - до розшифровки тієї самої пари
@@ -5991,6 +6077,89 @@ def test_web_window():
             js("document.querySelector('.past[data-do=transcript]').click()")
             res["text_open"] = wait(lambda: js("PAIR.stage") == "text" and js("document.querySelector('.ptext .pline .a').textContent") == "Первинний ключ")
             js("document.querySelector('#sect [data-sect=pair]').click()")
+            wait(lambda: js("PAIR.stage") == "before")
+            # виправлення абзацу: чернетка переживає перемальовування, вихід зберігає, помилка лишає поле
+            texts = [f"Абзац {i} " + "про ключі " * 20 for i in range(12)]
+            fix = memory.start_lecture()
+            ids = [new_chunk(fix, 60_000 * i, t)[0] for i, t in enumerate(texts)]
+            for c in ids:
+                memory.set_chunk_duration(c, 60_000)
+            memory.finish_lecture(fix)
+            said = lambda i: memory.transcript(fix)[i]["text"]
+            para = lambda i: f"document.querySelector('[data-line=\"{ids[i]}\"] .pfix')"
+            opened = lambda i: wait(lambda: js("edit && edit.id") == ids[i] and n("#pair textarea") == 1)
+            closed = lambda: wait(lambda: js("edit === null") and n("#pair textarea") == 0)
+            typed = lambda text: js(f"edit.ta.value = {json.dumps(text)}; edit.ta.dispatchEvent(new Event('input')); 1")
+            key = lambda k, ctrl="false": js(f"edit.ta.dispatchEvent(new KeyboardEvent('keydown', {{ key: '{k}', ctrlKey: {ctrl}, bubbles: true, cancelable: true }})); 1")
+            click = lambda i, detail=1: js(f"{para(i)}.dispatchEvent(new MouseEvent('click', {{ bubbles: true, detail: {detail} }})); 1")
+            e = res["edit"] = {}
+            app.ui_q.put(("call", lambda: (app._send_past(), app.pair.show_transcript(fix))))
+            e["screen"] = wait(lambda: n("#pair .pfix") == 12) and n("#lbar [data-do=text_note]") == 0
+            js(f"getSelection().selectAllChildren({para(5)})")
+            click(5)
+            time.sleep(0.4)
+            js("getSelection().removeAllRanges()")
+            click(5)
+            click(5, 2)                                         # подвійне клацання виділяє слово
+            time.sleep(0.4)
+            e["select"] = js("edit === null")
+            js(f"$('pair').scrollTop = 400; {para(5)}.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', bubbles: true, cancelable: true }})); 1")
+            e["key"] = opened(5) and js("document.activeElement === edit.ta") and n("#pair [data-edit]") == 2 and js(LEFT) == []
+            typed("Чернетка з новим словом")
+            js("edit.ta.setSelectionRange(3, 7); edit.ta.mark = 1")
+            place = js("$('pair').scrollTop")
+            app.web.send("pair", {"fails": {str(fix): "чому"}, "lines": [{"id": c, "t": 60 * i, "text": texts[i], "fixed": i == 2} for i, c in enumerate(ids)]})
+            e["redraw"] = wait(lambda: n("#pair .fail") == 1 and n("#pair .ptext .tag") == 1) and js(
+                "[edit.ta.isConnected, edit.ta.mark, edit.ta.value, edit.ta.selectionStart, edit.ta.selectionEnd, document.activeElement === edit.ta].join()"
+                ) == "true,1,Чернетка з новим словом,3,7,true" and js("$('pair').scrollTop") == place
+            app.web.send("pair", {"fails": {}})
+            key("Enter", "true")
+            e["save"] = closed() and said(5) == "Чернетка з новим словом" and js(f"{para(5)}.nextElementSibling.textContent") == "corrected"
+            e["place"] = js("$('pair').scrollTop") == place and js(f"document.activeElement === {para(5)}")
+            click(5)
+            e["mouse"] = opened(5) and n("#pair [data-edit]") == 3
+            typed("не треба")
+            key("Escape")
+            e["cancel"] = closed() and said(5) == "Чернетка з новим словом"
+            # інший абзац: перший зберігся; порожній не зберігається й не дає піти
+            click(5)
+            opened(5)
+            typed("Перший")
+            click(6)
+            e["next"] = opened(6) and said(5) == "Перший"
+            typed(" ")
+            click(5)
+            e["empty"] = wait(lambda: "empty paragraph" in js("$('toast').textContent")) and wait(lambda: not js("edit.busy")) and js("edit.id") == ids[6] and said(6) == texts[6]
+            typed("Другий")
+            js("setTab('ask')")
+            e["tab"] = closed() and said(6) == "Другий"
+            js("setTab('listen')")
+            click(5)
+            opened(5)
+            js("document.querySelector('#pair [data-edit=restore]').click()")
+            e["restore"] = closed() and said(5) == texts[5] and n("#pair .ptext .tag") == 1
+            click(0)
+            opened(0)
+            typed("Третій")
+            js("document.querySelector('#sect [data-sect=pair]').click()")
+            e["back"] = wait(lambda: js("PAIR.stage") == "before") and js("edit === null") and said(0) == "Третій"
+            # конспект заново: кнопка є лише з конспектом; відкритий абзац спершу зберігається; замість кнопки - стан
+            memory.save_note(fix, "sonnet", [{"section": "Терміни", "heading": "Ключ"}])
+            app.ui_q.put(("call", lambda: (app._send_past(), app.pair.show_transcript(fix))))
+            e["note"] = wait(lambda: n("#lbar [data-do=text_note]") == 1) and js(LEFT)
+            click(0)
+            opened(0)
+            typed("Четвертий")
+            Writer.answers = [None]
+            asked = len(Writer.asked)
+            js("document.querySelector('#lbar [data-do=text_note]').click()")
+            e["making"] = wait(lambda: js("(document.querySelector('#lbar .making') || {}).textContent || ''").startswith("Making the notes")) and \
+                n("#lbar [data-do=text_note]") == 0 and wait(lambda: len(Writer.asked) > asked) and "Четвертий" in Writer.asked[-1] and len(raw(memory.DB_PATH, "SELECT 1 FROM note WHERE lecture_id = ?", fix)) == 1
+            app.ui_q.put(("call", lambda: app.pair.note.cancel(fix)))
+            e["again"] = wait(lambda: n("#lbar [data-do=text_note]") == 1)
+            js("document.querySelector('#sect [data-sect=pair]').click()")
+            wait(lambda: js("PAIR.stage") == "before")
+            memory.delete_lecture(fix)
             res["text_back"] = wait(lambda: js("PAIR.stage") == "before")
             for x in (old, waiting):
                 memory.delete_lecture(x)
@@ -6140,7 +6309,7 @@ def test_web_window():
     assert res["say"], "«Скажи:» должно быть отдельным блоком"
     assert res["say_sect"] == "false,false,true,false", res["say_sect"]
     bars = {"before": "start,F7", "live": "about,F7", "recording": "about,F7", "paused": "about,F7", "silence": "pause,silence_ok", "all": "start,F7", "writing": "cancel_note,transcript", "ready": "copy,save", "saved": "copy,save",
-            "save_error": "copy,save", "text": "copy"}
+            "save_error": "copy,save", "text": "copy,text_note"}
     for name, (blocks, bar, left, native, fits) in res["pair"].items():
         assert blocks >= (1 if name in ("recording", "paused") else 2 if name == "text" else 3) and bar == bars[name] and left == [] and native == 0 and fits, (name, res["pair"][name])
     assert res["pair_clicked"] == ["start", "about", "pause", "about", "about", "start", "cancel_note", "copy", "copy", "copy", "copy"], res["pair_clicked"]
@@ -6156,6 +6325,8 @@ def test_web_window():
     assert res["note_seen"] and res["note_making"] and res["note_cancel"] and res["note_row"], res
     assert res["about"] is True and res["about_quiet"], res["about"]
     assert res["text_kept"] == 300 and res["text_follow"] <= 1, (res["text_kept"], res["text_follow"])
+    e = res["edit"]
+    assert len(e) == 16 and e.pop("note") == [] and all(e.values()), e
     assert res["text_wait"] and res["text_open"] and res["text_back"] and res["ask_model"], res
     assert set(res["crowd"].values()) == {"false,0,true"} and res["squeezed"] and res["relaxed"], (res["crowd"], res["squeezed"], res["relaxed"])
     assert res["classes_on"] and res["classes_reload"] and res["classes_left"] == [] and res["classes_new"] and res["classes_none"], res

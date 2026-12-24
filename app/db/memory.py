@@ -23,7 +23,7 @@ from ..phrase import phrase
 DB_PATH = os.path.join(LECTURES_DIR, "memory.db")
 SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory_schema.sql")
 MIGRATE_PATH = os.path.join(os.path.dirname(SCHEMA_PATH), "migrate_{}.sql")     # перехід на схему {} з попередньої
-SCHEMA_VERSION = 3                  # PRAGMA user_version у memory_schema.sql
+SCHEMA_VERSION = 4                  # PRAGMA user_version у memory_schema.sql
 BUSY_MS = 10_000                    # скільки чекати, поки інший потік допише своє
 
 _schema_lock = threading.Lock()
@@ -355,13 +355,13 @@ def recorded_chunks(lecture_id):
 
 
 def save_transcript(chunk_id, text, model):
-    """Текст шматка; повторний виклик замінює його. З останнім шматком завершеної пари оновлюється пошук."""
+    """Текст шматка; повторний виклик замінює його, якщо абзац не виправляли. З останнім шматком завершеної пари оновлюється пошук."""
     save_transcripts([(chunk_id, None, text)], model)
 
 
 def save_transcripts(texts, model):
     """[(номер шматка, audio_path, текст)], розпізнані разом: зберігаються всі або жодного. Пару тим часом видалили - LectureGone:
-    номер видаленого шматка база віддає новому, тому звіряється й файл (None - не звіряти)."""
+    номер видаленого шматка база віддає новому, тому звіряється й файл (None - не звіряти). Виправлений абзац не змінюється."""
     with _db(write=True) as db:
         lectures = set()
         for chunk_id, path, text in texts:
@@ -371,17 +371,55 @@ def save_transcripts(texts, model):
             lectures.add(row[0])
             db.execute("""INSERT INTO transcript(chunk_id, text, model, created_at) VALUES (?,?,?,?)
                           ON CONFLICT(chunk_id) DO UPDATE SET text = excluded.text, model = excluded.model,
-                                                              created_at = excluded.created_at""",
+                                                              created_at = excluded.created_at
+                          WHERE transcript.fixed_by IS NULL""",
                        (chunk_id, text, model, _now()))
         for lecture_id in lectures:
             _index_if_transcribed(db, lecture_id)
 
 
 def transcript(lecture_id):
-    """Уся пара по шматках: start_ms, duration_ms, text (None - ще в черзі)."""
+    """Уся пара по шматках: id, start_ms, duration_ms, text (None - ще в черзі), heard - текст до виправлень і fixed_by - хто виправив
+    останнім: person або ai (обидва None - абзац не змінювали)."""
     with _db() as db:
-        return _rows(db.execute("""SELECT c.start_ms, c.duration_ms, t.text FROM chunk c LEFT JOIN transcript t ON t.chunk_id = c.id
+        return _rows(db.execute("""SELECT c.id, c.start_ms, c.duration_ms, t.text, t.heard, t.fixed_by
+                                   FROM chunk c LEFT JOIN transcript t ON t.chunk_id = c.id
                                    WHERE c.lecture_id = ? ORDER BY c.start_ms""", (lecture_id,)))
+
+
+def _paragraph(db, lecture_id, chunk_id):
+    """-> (text, heard) шматка саме цієї пари: номери видалених шматків база роздає знову."""
+    row = db.execute("""SELECT t.text, t.heard FROM transcript t JOIN chunk c ON c.id = t.chunk_id
+                        WHERE c.id = ? AND c.lecture_id = ?""", (chunk_id, lecture_id)).fetchone()
+    if not row:
+        raise LectureGone(phrase("Этого абзаца больше нет."))
+    return row
+
+
+def _set_paragraph(db, lecture_id, chunk_id, text, heard, fixed_by):
+    """model і created_at лишаються: за created_at рахується термін видалення звуку."""
+    db.execute("UPDATE transcript SET text = ?, heard = ?, fixed_by = ? WHERE chunk_id = ?", (text, heard, fixed_by, chunk_id))
+    _index_if_transcribed(db, lecture_id)
+
+
+def fix_transcript(lecture_id, chunk_id, text):
+    """Абзац, виправлений людиною. Почуте програмою зберігається один раз; той самий текст, що й почутий, - абзац знову не змінений."""
+    text = text.strip()
+    if not text:
+        raise LectureError(phrase("Пустой абзац не сохраняется. Впиши текст или нажми «Отменить»."))
+    with _db(write=True) as db:
+        now, heard = _paragraph(db, lecture_id, chunk_id)
+        heard = now if heard is None else heard
+        same = text == heard.strip()
+        _set_paragraph(db, lecture_id, chunk_id, *((heard, None, None) if same else (text, heard, "person")))
+
+
+def restore_transcript(lecture_id, chunk_id):
+    """Повернути абзац, як його почула програма."""
+    with _db(write=True) as db:
+        _, heard = _paragraph(db, lecture_id, chunk_id)
+        if heard is not None:
+            _set_paragraph(db, lecture_id, chunk_id, heard, None, None)
 
 
 def drop_audio(days):

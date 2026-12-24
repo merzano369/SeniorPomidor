@@ -1,4 +1,4 @@
--- Senior Pomidor: пам'ять лекцій (workspace/lectures/memory.db), версія схеми 3
+-- Senior Pomidor: пам'ять лекцій (workspace/lectures/memory.db), версія схеми 4
 PRAGMA journal_mode = WAL;      -- читання не блокує запис під час пари
 PRAGMA foreign_keys = ON;       -- вмикати при КОЖНОМУ підключенні
 
@@ -30,7 +30,9 @@ CREATE TABLE transcript (                    -- розшифровка шмат�
   chunk_id   INTEGER PRIMARY KEY REFERENCES chunk(id) ON DELETE CASCADE,
   text       TEXT NOT NULL,
   model      TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,                   -- коли розпізнано: звідси рахується термін видалення звуку
+  heard      TEXT,                            -- текст, як його почула програма; NULL: абзац не змінювали
+  fixed_by   TEXT CHECK (fixed_by IN ('person','ai'))     -- хто змінив останнім; NULL: ніхто
 );
 
 CREATE TABLE topic (                         -- частина пари про одну тему, 5-15 хвилин
@@ -128,4 +130,4 @@ CREATE TRIGGER search_topic_del AFTER DELETE ON topic      BEGIN DELETE FROM sea
 CREATE TRIGGER search_item_del  AFTER DELETE ON note_item  BEGIN DELETE FROM search WHERE rowid = old.id * 4 + 2; END;
 CREATE TRIGGER search_text_del  AFTER DELETE ON transcript BEGIN DELETE FROM search WHERE rowid = old.chunk_id * 4 + 3; END;
 
-PRAGMA user_version = 3;        -- номер схеми; перехід зі старої - migrate_2.sql, далі migrate_3.sql
+PRAGMA user_version = 4;        -- номер схеми; перехід зі старої - migrate_2.sql, migrate_3.sql, migrate_4.sql
