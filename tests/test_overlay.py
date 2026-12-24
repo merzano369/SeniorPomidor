@@ -5151,6 +5151,151 @@ def test_note_broken_answers():
         assert "не нашлось речи" in str(note_fails(said_lecture(["", None]))) and len(Writer.asked) == asked
 
 
+def with_fixes(*fixes, answer=ANSWER_1):
+    """Перша відповідь із виправленнями (час, як почуто, як правильно)."""
+    return answer.replace("@@ end", "".join(f"@@ fix {at}\n{old}\n{new}\n" for at, old, new in fixes) + "@@ end")
+
+
+MISHEARD = ["Сьогодні нормальна форма бойса  кота, це\nпосилена третя форма. Форма Бойса Кота сувора.",                 # 00:00
+            "Про котами не кажемо, а форму бойса кота ще згадаємо до 15 грудня і лабораторну 3 здамо.",                 # 01:00
+            None,                                                                                                    # 02:00
+            "Часткова залежність це коли викладач залежить тільки від придмета а не від усього ключа.",               # 03:00
+            "До п'ятниці зробіть третю лабораторну, на іспиті буде питання про третю нормальну форму і дві ен еф."]    # 04:00
+
+
+@test
+def test_note_fixes():
+    """Виправлення розшифровки разом із конспектом: текст, пошук, почуте, цитати; людина важливіша; скасували або не вийшло - без змін."""
+    from app.ai import note_maker
+    from app.db import memory
+    quote = "@@ item Терміни\nФорма Бойса — Кодда\nСувора.\n@quote Сьогодні нормальна форма бойса кота, це посилена\n@@ end"
+    good = with_fixes(("00:00", "бойса кота", "Бойса — Кодда"), ("[03:00]", "придмета", "предмета"), ("04:00", "дві ен еф", "2НФ"))
+    dump = lambda: raw(memory.DB_PATH, "SELECT * FROM transcript ORDER BY chunk_id")
+    with note_desk("note_fixes", good, quote):
+        lec = said_lecture(MISHEARD)
+        before = dump()
+        make_note(lec)
+        now = memory.transcript(lec)
+        assert now[0]["text"] == "Сьогодні нормальна форма Бойса — Кодда, це\nпосилена третя форма. Форма Бойса — Кодда сувора."
+        assert [c["fixed_by"] for c in now] == ["ai", None, None, "ai", "ai"] and [c["heard"] for c in now] == [MISHEARD[0], None, None, *MISHEARD[3:]]
+        assert "2НФ." in now[4]["text"] and memory.search("Кодда") and not memory.search("придмета")
+        assert [r[2:4] for r in dump()] == [r[2:4] for r in before]                     # модель і час розпізнавання ті самі
+        assert [(i["start_ms"], i["needs_check"]) for i in memory.last_note(lec)["items"]] == [(0, False)]
+        assert "(fix)" in Writer.asked[0] and "@@ fix 12:45" in Writer.all[0].system
+        # заново: почуте - найперше; те, що вже правильне, не подвоюється; повернутий абзац виправляється знову
+        memory.restore_transcript(lec, now[3]["id"])
+        Writer.answers = [with_fixes(("00:00", "кодда", "Бойса — Кодда"), ("00:00", "сувора", "суворіша"), ("03:00", "придмета", "предмета")), quote]
+        make_note(lec)
+        again = memory.transcript(lec)
+        assert again[0]["text"] == now[0]["text"].replace("сувора", "суворіша") and again[0]["heard"] == MISHEARD[0] and again[3]["fixed_by"] == "ai"
+        memory.restore_transcript(lec, now[0]["id"])
+        assert memory.transcript(lec)[0]["text"] == MISHEARD[0] and memory.transcript(lec)[0]["fixed_by"] is None
+        # людина виправила до конспекту й під час нього (моделі вже показали старий текст)
+        lec = said_lecture(MISHEARD)
+        ids = [c["id"] for c in memory.transcript(lec)]
+        memory.fix_transcript(lec, ids[0], "Моя бойса кота")
+        Writer.answers = [good, None]
+        job = threading.Thread(target=make_note, args=(lec,), daemon=True)
+        asked = len(Writer.asked)
+        job.start()
+        until = time.time() + 10
+        while len(Writer.asked) < asked + 2 and time.time() < until:
+            time.sleep(0.01)
+        memory.fix_transcript(lec, ids[3], "Мій придмета")
+        raw(memory.DB_PATH, "UPDATE transcript SET text = 'зовсім інше' WHERE chunk_id = ?", ids[4])         # фрази вже немає
+        Writer.all[-1].say(quote)
+        job.join(10)
+        assert memory.last_note(lec) and [(c["text"], c["fixed_by"]) for c in memory.transcript(lec) if c["id"] in (ids[0], ids[3], ids[4])] == [
+            ("Моя бойса кота", "person"), ("Мій придмета", "person"), ("зовсім інше", None)]
+        # помилка моделі, скасування, збій запису: розшифровка й пошук ті самі
+        lec = said_lecture(MISHEARD)
+        before = dump(), raw(memory.DB_PATH, "SELECT rowid, * FROM search")
+        Writer.answers = [good, Exception("usage limit reached")]
+        note_fails(lec)
+        talk = note_maker.Talk(cli="claude")
+        Writer.answers = [good, quote]
+        try:
+            note_maker.make(lec, talk, lambda at, now: now != note_maker.TOPICS and talk.close())
+            raise AssertionError("не скасовано")
+        except note_maker.Cancelled:
+            pass
+        real, memory._put_note = memory._put_note, lambda *a: 1 / 0
+        Writer.answers = [good, quote]
+        try:
+            make_note(lec)
+            raise AssertionError("збою не було")
+        except ZeroDivisionError:
+            pass
+        finally:
+            memory._put_note = real
+        real, memory.memory_search.index_lecture = memory.memory_search.index_lecture, lambda *a: 1 / 0     # заміни вже зроблено
+        Writer.answers = [good, quote]
+        try:
+            make_note(lec)
+            raise AssertionError("збою не було")
+        except ZeroDivisionError:
+            pass
+        finally:
+            memory.memory_search.index_lecture = real
+        assert (dump(), raw(memory.DB_PATH, "SELECT rowid, * FROM search")) == before and memory.last_note(lec) is None
+
+
+@test
+def test_note_fixes_checked():
+    """Яким виправленням не віримо; зіпсовані й обірвані блоки конспекту не псують."""
+    import contextlib
+    import io
+    from app.ai import note_maker as nm
+    from app.db import memory
+    chunks = [{"id": i + 10, "start_ms": i * 60_000, "text": t} for i, t in enumerate(MISHEARD)]
+
+    def pick(*fixes, answer=None):
+        p = nm.Parser()
+        p.feed(with_fixes(*fixes) if answer is None else answer)
+        return nm.pick_fixes(p.close().blocks, chunks)
+    ok = ("00:10", "бойса кота", "Бойса — Кодда")
+    assert pick(ok) == [(10, *ok[1:])]
+    assert pick(("01:00", "придмета", "предмета")) == [] and pick(("02:59", "придмета", "предмета")) == [(13, "придмета", "предмета")]     # сусідній - так, далі - ні
+    assert pick(("04:00", "придмета", "предмета")) == pick(("9:59:59", "придмета", "предмета")) == [(13, "придмета", "предмета")]
+    for bad in (("01:00", "синхрофазотрон", "Кодд"), ("01:00", "кота", "кота"), ("01:00", "котам", "Коддам"), ("04:00", "ятниці", "середи"), ("04:00", "п", "Кодд"),
+                ("01:00", "15 грудня", "16 грудня"), ("01:00", "лабораторну 3", "лабораторну"), ("01:00", "15 грудня і лабораторну 3", "3 грудня і лабораторну 15"),
+                ("03:00", "придмета", "предмета це один два три"), ("03:00", "придмета", "—"), ("03:00", "придмета", ""), ("колись", "придмета", "предмета"),
+                ("03:00", "придмета", "предмета\nще рядок"), ("02:00", "[…]", "ключ")):
+        assert pick(bad) == [], bad
+    assert len(pick(("04:00", "дві ен еф", "2НФ"), ("01:00", "15 грудня", "15 Грудня"), ("03:00", "придмета", "предмета це один два"))) == 3
+    # понад 15 % слів пари - жодного
+    whole = tuple(("0%d:00" % i, " ".join(MISHEARD[i].split()[:8]), "Інше") for i in (0, 3))
+    assert len(pick(whole[0])) == 1 and pick(*whole, ok) == []
+    log = io.StringIO()
+    with note_desk("note_fixes_checked", with_fixes(ok, ("00:00", "немає такого", "таємне")), ANSWER_2):
+        lec = said_lecture(MISHEARD)
+        with contextlib.redirect_stdout(log):
+            make_note(lec)
+        said = next(x for x in log.getvalue().splitlines() if "запропоновано" in x)
+        assert "запропоновано 2, прийнято 1, відкинуто 1" in said and "бойса" not in log.getvalue().lower() and "таємне" not in log.getvalue()
+        # обірвалося посеред fix: просимо продовжити; повтор зайвий, та сама фраза з іншим часом - ні
+        cut = with_fixes(ok, ("03:00", "придмета", "XX")).split("XX")[0] + "пре"
+        rest = "@@ fix 00:10\nбойса кота\nБойса — Кодда\n@@ fix 01:00\nбойса кота\nБойса — Кодда\n@@ fix 03:00\nпридмета\nпредмета\n@@ end"
+        Writer.answers = [cut, rest]
+        talk = nm.Talk(cli="claude")
+        blocks = nm.ask(talk, "x", lambda b: None, spare="fix")
+        assert [(b["arg"], nm.fix_lines(b)[0]) for b in blocks if b["kind"] == "fix"] == [("00:10", "бойса кота"), ("01:00", "бойса кота"), ("03:00", "придмета")]
+        assert "@@ fix 00:10\nбойса кота" in Writer.asked[-1]
+        talk.close()
+        # і вдруге не вийшло - конспект усе одно є, з цілими виправленнями
+        for second in (cut, "", Exception("usage limit reached")):
+            lec = said_lecture(MISHEARD)
+            Writer.answers = [cut, second, ANSWER_2]
+            make_note(lec)
+            now = memory.transcript(lec)
+            assert len(memory.topics(lec)) == 2 and len(memory.last_note(lec)["items"]) == 5 and [c["fixed_by"] for c in now] == ["ai", None, None, None, None], second
+        # зіпсовані блоки
+        lec = said_lecture(MISHEARD)
+        Writer.answers = [ANSWER_1.replace("@@ end", "@@ fix\n@@ fix 1:00\n@@ fix 00:00\nбойса кота\n@@ end"), ANSWER_2]
+        make_note(lec)
+        assert memory.last_note(lec) and [c["text"] for c in memory.transcript(lec)] == MISHEARD
+
+
 @test
 def test_note_request():
     """У запиті: позначки студента без жодної відповіді ІІ; сказане на парі лишається даними."""
@@ -5350,6 +5495,19 @@ def test_ui_note():
         note.next()
         pump(app, 0.8)
         assert count() == 3 and "[06:00] […]" in Writer.asked[-2] and not S.notes_queue
+        # відкрита розшифровка показує виправлене моделлю, копіюється теж воно; почуте можна повернути; чужа пара екрана не чіпає
+        for shown, fixed in ((live, True), (old, False)):
+            Writer.answers = [with_fixes(("00:00", "присутніх", "Кодда")), ANSWER_2]
+            app.listen_ui("transcript", str(shown))
+            note.add(live)
+            pump(app, 0.8)
+            line = pair("lines")[0]
+            assert pair("stage") == "text" and pair("doc")["id"] == str(shown) and line["fixed"] == fixed and ("Кодда" in line["text"]) == fixed, line
+            assert ("Кодда" in app.pair.text["lines"][0]["text"]) == fixed
+            if fixed:
+                app.listen_ui("restore_text", [str(live), line["id"]])
+                assert pair("lines")[0]["text"] == LONG[0] and not pair("lines")[0]["fixed"]
+            app.listen_ui("back")
         # не налаштовано ІІ
         app.cli = None
         app.listen_ui("note", str(old))
@@ -6105,6 +6263,15 @@ def test_web_window():
             e["select"] = js("edit === null")
             js(f"$('pair').scrollTop = 400; {para(5)}.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', bubbles: true, cancelable: true }})); 1")
             e["key"] = opened(5) and js("document.activeElement === edit.ta") and n("#pair [data-edit]") == 2 and js(LEFT) == []
+            # конспект саме виправив текст: інший абзац оновився, відкрите поле - з набраним людиною
+            typed("Моє")
+            raw(memory.DB_PATH, "UPDATE transcript SET heard = text, text = 'Від ІІ', fixed_by = 'ai' WHERE chunk_id IN (?, ?)", ids[5], ids[7])
+            app.ui_q.put(("call", lambda: app.pair.show_transcript(fix)))
+            e["ai"] = wait(lambda: js(f"({para(7)} || {{}}).textContent") == "Від ІІ") and js(f"{para(7)}.nextElementSibling.textContent") == "corrected" and \
+                js("[edit.id, edit.ta.isConnected, edit.ta.value, document.activeElement === edit.ta].join()") == f"{ids[5]},true,Моє,true"
+            raw(memory.DB_PATH, "UPDATE transcript SET text = heard, heard = NULL, fixed_by = NULL WHERE chunk_id IN (?, ?)", ids[5], ids[7])
+            app.ui_q.put(("call", lambda: app.pair.show_transcript(fix)))
+            wait(lambda: n("#pair .ptext .tag") == 0)
             typed("Чернетка з новим словом")
             js("edit.ta.setSelectionRange(3, 7); edit.ta.mark = 1")
             place = js("$('pair').scrollTop")
@@ -6326,7 +6493,7 @@ def test_web_window():
     assert res["about"] is True and res["about_quiet"], res["about"]
     assert res["text_kept"] == 300 and res["text_follow"] <= 1, (res["text_kept"], res["text_follow"])
     e = res["edit"]
-    assert len(e) == 16 and e.pop("note") == [] and all(e.values()), e
+    assert len(e) == 17 and e.pop("note") == [] and all(e.values()), e
     assert res["text_wait"] and res["text_open"] and res["text_back"] and res["ask_model"], res
     assert set(res["crowd"].values()) == {"false,0,true"} and res["squeezed"] and res["relaxed"], (res["crowd"], res["squeezed"], res["relaxed"])
     assert res["classes_on"] and res["classes_reload"] and res["classes_left"] == [] and res["classes_new"] and res["classes_none"], res
