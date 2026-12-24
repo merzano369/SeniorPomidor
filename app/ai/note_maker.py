@@ -6,6 +6,7 @@
   Parser          відповідь моделі (вона приходить шматками) -> блоки; формат описано в prompts.NOTE_PROMPT
   Said            розшифровка по словах: знаходить цитату, якою модель підтверджує пункт
   place_topics    час тем -> початки шматків запису
+  pick_fixes      виправлення розшифровки, які запропонувала модель, -> лише ті, яким можна вірити
 
 Розділи конспекту - лише рядки таблиці section: їхніх назв у цьому коді немає."""
 
@@ -30,6 +31,8 @@ SILENCE = 180                   # модель мовчить довше - це 
 TOPICS_PART = 0.6               # яку частину поступу займають теми, решту порівну ділять розділи
 QUOTE_MATCH = 0.7               # цитату знайдено, якщо на своїх місцях така частина її слів
 QUOTE_WORDS = 5                 # коротша нічого не доводить: такі слова знайдуться в будь-якій парі
+FIX_WORDS = 3                   # на скільки слів виправлення може бути довшим за почуте
+FIX_SHARE = 0.15                # виправлено більшу частину слів пари - модель переписує, а не виправляє
 HOLE = "[…]"
 
 TOPICS = phrase("Темы")         # що пишеться зараз, поки не дійшло до розділів
@@ -161,9 +164,9 @@ def online(host):
 # ---------------------------------------------------------------- відповідь моделі
 
 class Parser:
-    """Блоки відповіді: {"kind": title/summary/topic/item, "arg": решта рядка @@, "lines", "quote"}. Останній блок може бути недописаний,
+    """Блоки відповіді: {"kind": title/summary/topic/fix/item, "arg": решта рядка @@, "lines", "quote"}. Останній блок може бути недописаний,
     поки не прийшов @@ end (ended). Незнайомі блоки, текст поза блоками й огорожі ``` пропускаються."""
-    KINDS = ("title", "summary", "topic", "item")
+    KINDS = ("title", "summary", "topic", "fix", "item")
 
     def __init__(self):
         self.blocks, self.ended, self._tail, self._now = [], False, "", None
@@ -205,28 +208,44 @@ def split_block(block):
     return (whole[2] if whole else head).strip(), re.sub(r"\n{3,}", "\n\n", "\n".join(lines[1:])).strip()
 
 
+def fix_lines(block):
+    """Рядки блоку fix: як почуто, як правильно."""
+    return tuple(" ".join(x.split()) for x in block["lines"] if x.strip())
+
+
 def _key(block):
+    if block["kind"] == "fix":
+        return "fix", parse_time(block["arg"]), fix_lines(block)
     name = split_block(block)[0].casefold() if block["kind"] in ("topic", "item") else ""
     return block["kind"], block["arg"].casefold() if block["kind"] == "item" else "", name
 
 
-def ask(talk, request, watch):
-    """Запит -> повні блоки відповіді. Обірвалася без @@ end - одне прохання продовжити. watch(блоки) - поки відповідь пишеться."""
-    whole, seen = [], set()
+def ask(talk, request, watch, spare=""):
+    """Запит -> повні блоки відповіді. Обірвалася без @@ end - одне прохання продовжити. watch(блоки) - поки відповідь пишеться.
+    spare - вид блоків, які йдуть останніми й можуть загубитися: відповідь дійшла до них - обрив уже не помилка."""
+    whole, seen, enough = [], set(), False
     for _ in range(2):
         p = Parser()
 
         def on_text(text):
             p.feed(text)
             watch(p.blocks)
-        talk.ask(request, on_text)
+        try:
+            talk.ask(request, on_text)
+        except NoteError:
+            if enough:
+                return whole
+            raise
         p.close()
+        enough = enough or (bool(p.blocks) and p.blocks[-1]["kind"] == spare)
         # недописаний блок модель напише ще раз; цілий, який вона повторила, зайвий
         whole += [b for b in (p.blocks if p.ended else p.blocks[:-1]) if _key(b) not in seen]
         if p.ended:
             return whole
         seen = {_key(b) for b in whole}
         request = note_continue(f"@@ {whole[-1]['kind']} {whole[-1]['arg']}".strip() + "\n" + split_block(whole[-1])[0] if whole else "")
+    if enough:
+        return whole
     raise NoteError(phrase("Ответ ИИ оборвался"))
 
 
@@ -292,6 +311,28 @@ def place_topics(topics, chunks):
     return out
 
 
+def pick_fixes(blocks, chunks):
+    """Блоки fix -> [(номер шматка, як почуто, як правильно)]. Моделі не віримо: фраза має бути в шматку, у який влучає час, або в сусідньому;
+    числа лишаються на місці й у тому самому порядку. Забагато виправлень - не беремо жодного."""
+    found, touched = [], 0
+    for b in blocks:
+        at, lines = parse_time(b["arg"]), fix_lines(b)
+        if b["kind"] != "fix" or at is None or len(lines) != 2 or lines[0] == lines[1]:
+            continue
+        (old, new), was, now = lines, *map(words, lines)
+        rest = iter(re.findall(r"\d+", new))
+        if not was or not now or len(now) > len(was) + FIX_WORDS or not all(n in rest for n in re.findall(r"\d+", old)):
+            continue
+        here = max((i for i, c in enumerate(chunks) if c["start_ms"] <= at), default=0)
+        for i in (here, here - 1, here + 1):
+            places = memory.fix_places(chunks[i]["text"] or "", old, new) if 0 <= i < len(chunks) else ()
+            if places:
+                found.append((chunks[i]["id"], old, new))
+                touched += len(places) * len(was)
+                break
+    return found if touched <= FIX_SHARE * spoken_words(chunks) else []
+
+
 # ---------------------------------------------------------------- конспект
 
 def sections():
@@ -334,8 +375,8 @@ def _items(blocks, names, said):
 
 
 def make(lecture_id, talk, report):
-    """Зробити конспект пари й записати його в базу -> його номер. report(частина 0…1, що пишеться зараз) - поступ.
-    Не вийшло - NoteError, зупинили - Cancelled; у базі тоді нічого не змінилося."""
+    """Зробити конспект пари, виправити погано розчуті терміни в її розшифровці й записати все в базу -> номер конспекту.
+    report(частина 0…1, що пишеться зараз) - поступ. Не вийшло - NoteError, зупинили - Cancelled; у базі тоді нічого не змінилося."""
     lecture, chunks = memory.lecture(lecture_id), memory.transcript(lecture_id)
     if not lecture:
         raise Cancelled
@@ -355,15 +396,17 @@ def make(lecture_id, talk, report):
 
     text = "\n".join(f"[{stamp(c['start_ms'])}] {HOLE if c['text'] is None else ' '.join(c['text'].split())}"
                      for c in chunks if c["text"] is None or c["text"].strip())
-    blocks = ask(talk, note_request(lecture["subject"], text, _marks(lecture_id)), topics_seen)
+    blocks = ask(talk, note_request(lecture["subject"], text, _marks(lecture_id)), topics_seen, spare="fix")
     title, summary = (next((" ".join(" ".join(split_block(b)).split()) for b in blocks if b["kind"] == k), "") for k in ("title", "summary"))
     topics = _topics(blocks, chunks)
     if not title or not topics:
         raise NoteError(phrase("ИИ ответил не по форме"))
-    items = []
+    offered, fixes, items = sum(b["kind"] == "fix" for b in blocks), pick_fixes(blocks, chunks), []
     if wanted:
         report(TOPICS_PART, names[0])
         items = _items(ask(talk, note_sections_request(wanted), items_seen), names, Said(chunks))
     if talk.closed.is_set():
         raise Cancelled
-    return memory.save_whole_note(lecture_id, talk.model, title, summary, topics, items)
+    note_id, fixed = memory.save_whole_note(lecture_id, talk.model, title, summary, topics, items, fixes)
+    print(f"[конспект] виправлення розшифровки: запропоновано {offered}, прийнято {fixed}, відкинуто {offered - fixed}")
+    return note_id

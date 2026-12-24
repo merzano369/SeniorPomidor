@@ -11,6 +11,7 @@
 import datetime
 import glob
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -388,18 +389,49 @@ def transcript(lecture_id):
 
 
 def _paragraph(db, lecture_id, chunk_id):
-    """-> (text, heard) шматка саме цієї пари: номери видалених шматків база роздає знову."""
-    row = db.execute("""SELECT t.text, t.heard FROM transcript t JOIN chunk c ON c.id = t.chunk_id
+    """-> (text, heard, fixed_by) шматка саме цієї пари: номери видалених шматків база роздає знову."""
+    row = db.execute("""SELECT t.text, t.heard, t.fixed_by FROM transcript t JOIN chunk c ON c.id = t.chunk_id
                         WHERE c.id = ? AND c.lecture_id = ?""", (chunk_id, lecture_id)).fetchone()
     if not row:
         raise LectureGone(phrase("Этого абзаца больше нет."))
     return row
 
 
-def _set_paragraph(db, lecture_id, chunk_id, text, heard, fixed_by):
-    """model і created_at лишаються: за created_at рахується термін видалення звуку."""
+def _set_paragraph(db, chunk_id, text, heard, fixed_by):
+    """model і created_at лишаються: за created_at рахується термін видалення звуку. Пошук оновлює той, хто викликав."""
     db.execute("UPDATE transcript SET text = ?, heard = ?, fixed_by = ? WHERE chunk_id = ?", (text, heard, fixed_by, chunk_id))
-    _index_if_transcribed(db, lecture_id)
+
+
+def fix_places(text, old, new):
+    """Де в тексті стоїть old: [(початок, кінець)], лише цілими словами, великі й малі літери однакові. Місце, де вже написано new, не
+    рахується: з «Кодда» -> «Бойса — Кодда» не вийде «Бойса — Бойса — Кодда»."""
+    def phrase_at(words, flags=0):
+        words = r"\s+".join(map(re.escape, words.split()))
+        return [m.span() for m in re.finditer(rf"(?<!\w)(?<!\w['’ʼ`]){words}(?!\w|['’ʼ`]\w)", text, flags)]
+    ready = phrase_at(new)
+    return [(a, b) for a, b in phrase_at(old, re.I) if not any(x <= a and b <= y for x, y in ready)]
+
+
+def _apply_fixes(db, lecture_id, fixes):
+    """Виправлення від ІІ [(номер шматка, як почуто, як правильно)] -> скільки з них спрацювало. Текст - теперішній, а не той, який читала
+    модель; абзац, виправлений людиною, не змінюється."""
+    chunks, done = {}, 0
+    for chunk_id, old, new in fixes:
+        chunks.setdefault(chunk_id, []).append((old, new))
+    for chunk_id, pairs in chunks.items():
+        text, heard, fixed_by = _paragraph(db, lecture_id, chunk_id)
+        if fixed_by == "person":
+            continue
+        heard, places = text if heard is None else heard, []
+        for old, new in pairs:                          # усі місця шукаємо в тексті до змін: одне виправлення не править інше
+            free = [(a, b, new) for a, b in fix_places(text, old, new) if all(b <= x or a >= y for x, y, _ in places)]
+            done += bool(free)
+            places += free
+        for a, b, new in sorted(places, reverse=True):
+            text = text[:a] + new + text[b:]
+        if places:
+            _set_paragraph(db, chunk_id, *((heard, None, None) if text == heard else (text, heard, "ai")))
+    return done
 
 
 def fix_transcript(lecture_id, chunk_id, text):
@@ -408,18 +440,20 @@ def fix_transcript(lecture_id, chunk_id, text):
     if not text:
         raise LectureError(phrase("Пустой абзац не сохраняется. Впиши текст или нажми «Отменить»."))
     with _db(write=True) as db:
-        now, heard = _paragraph(db, lecture_id, chunk_id)
+        now, heard, _ = _paragraph(db, lecture_id, chunk_id)
         heard = now if heard is None else heard
         same = text == heard.strip()
-        _set_paragraph(db, lecture_id, chunk_id, *((heard, None, None) if same else (text, heard, "person")))
+        _set_paragraph(db, chunk_id, *((heard, None, None) if same else (text, heard, "person")))
+        _index_if_transcribed(db, lecture_id)
 
 
 def restore_transcript(lecture_id, chunk_id):
     """Повернути абзац, як його почула програма."""
     with _db(write=True) as db:
-        _, heard = _paragraph(db, lecture_id, chunk_id)
+        _, heard, _ = _paragraph(db, lecture_id, chunk_id)
         if heard is not None:
-            _set_paragraph(db, lecture_id, chunk_id, heard, None, None)
+            _set_paragraph(db, chunk_id, heard, None, None)
+            _index_if_transcribed(db, lecture_id)
 
 
 def drop_audio(days):
@@ -520,13 +554,15 @@ def save_note(lecture_id, model, items):
         return note_id
 
 
-def save_whole_note(lecture_id, model, title, summary, topics, items):
-    """Назва, зміст, теми й пункти однією транзакцією -> номер конспекту: нових тем зі старими пунктами не буває."""
+def save_whole_note(lecture_id, model, title, summary, topics, items, fixes=()):
+    """Назва, зміст, теми, пункти й виправлення розшифровки (_apply_fixes) однією транзакцією: нових тем зі старими пунктами не буває.
+    -> (номер конспекту, скільки виправлень спрацювало)"""
     with _db(write=True) as db:
         _put_topics(db, lecture_id, title, summary, topics)
         note_id = _put_note(db, lecture_id, model, items)
+        fixed = _apply_fixes(db, lecture_id, fixes)
         memory_search.index_lecture(db, lecture_id)
-        return note_id
+        return note_id, fixed
 
 
 def last_note(lecture_id):

@@ -168,6 +168,8 @@ class NoteControl:
             here = self.shown == lecture_id or self.app.note and self.app.note.get("lecture_id") == lecture_id
             if here and not self.app.pair.live:
                 self.app.note_open(lecture_id)          # цифра зникне, коли сторінка скаже, що конспект видно
+            elif self.app.pair.text and self.app.pair.text["id"] == lecture_id:
+                self.app.pair.show_transcript(lecture_id)       # терміни в ній щойно виправлено; відкрите поле абзацу лишається
         self.app._send_past()
         self.next()
 
