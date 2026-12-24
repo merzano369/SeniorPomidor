@@ -678,6 +678,17 @@ def catalog(*args, **kw):
         return memory_search.catalog(db, *args, **kw)
 
 
+def recent(*args, **kw):
+    with _db() as db:
+        return memory_search.recent(db, *args, **kw)
+
+
+def searchable():
+    """Чи є хоч одна розшифрована пара (у пошук пара потрапляє, коли закінчена й розшифрована)."""
+    with _db() as db:
+        return bool(db.execute("SELECT EXISTS (SELECT 1 FROM search)").fetchone()[0])
+
+
 def search(*args, **kw):
     with _db() as db:
         return memory_search.search(db, *args, **kw)
