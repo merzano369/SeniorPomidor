@@ -50,7 +50,14 @@
     файл: занято — (2), (3)…; отказ — `SaveError` с понятным текстом). Только обычный Markdown (`plain_markdown`), никакой привязки
     к программам для заметок. `from_memory(пара)` — конспект из памяти лекций (каждая тема — свой раздел, потом пункты по разделам; `CHECK` — «проверь» у пункта).
     Папка — `S.notes_folder` ("" — «Загрузки»), свойства YAML — `S.notes_properties`.
-  - `materials.py` — извлечение текста и `Materials` (add/remove/text/clear), `material_terms` → hotwords.
+  - `reading.py` — **документ → блоки по порядку** (heading, text, table, formula; вид блока — в начале файла, на него рассчитывают база документов и чат):
+    `read_blocks(путь, cli)`, `blocks_text` — то же сплошным текстом. PDF (закладки, иначе по виду и размеру шрифта; колонтитулы убираются), PowerPoint,
+    Markdown, код, ответ Claude по скану (`[Page N]`). `_guess_headings` — заголовки там, где их никто не разметил: лучше пропустить, чем порезать
+    текст; только если в документе нет ни одного настоящего.
+  - `reading_word.py` — Word: заголовок — по уровню структуры (`outlineLvl`, с `basedOn`), а не по названию стиля; номера считает `_Numbering` (сверено с
+    самим Word: пропущенный уровень считается начатым, начало у каждого списка своё); оглавление, удалённое при рецензировании и второй вариант рамки — мимо.
+  - `ooxml.py` — XML файлов Office (`kids` — дети элемента, из `mc:AlternateContent` один вариант) и формулы Office → LaTeX (`latex`).
+  - `materials.py` — `extract_material` (через `reading.py`) и `Materials` (add/remove/text/clear), `material_terms` → hotwords.
   - `web/` — интерфейс: `index.html`, `app.css` (цвета — переменные из темы),
     `app.js` (`ui.recv([[имя, данные]…])`: init, theme, status, begin/answer/finish, sys, rec, mats, shot, compact,
     info/help/history/check-панели, `pair`; Markdown — marked, формулы — KaTeX, код — highlight.js; всё лежит в `web/vendor`,
@@ -409,7 +416,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose --inc
 
 - `.venv\Scripts\python.exe -m pyflakes overlay.py app tests` — без ошибок (нет в новом `.venv` — `pip install pyflakes`).
 - `.venv\Scripts\python.exe tests\test_overlay.py` — логика (настройки, «Клод», Markdown, формулы, клавиши,
-  материалы всех форматов, звук, конфликты/npm на подставных файлах, модели); `--ui` — окна с заглушками
+  материалы всех форматов, чтение документов (`k=reading`), звук, конфликты/npm на подставных файлах, модели); `--ui` — окна с заглушками
   (прозрачные, не забирают фокус; `k=имя` — только эти проверки, `x=имя` — без них: группы можно запускать одновременно): логика главного окна с подставным окном `FakeWeb` (команды, F7, материалы,
   компактный режим, текст, кусок экрана, темы, провайдер), настоящее окно на движке Edge `test_web_window`
   (формулы KaTeX, код, таблица, «не листается», «Скажи:», полоска, affinity 0x11, нет на панели задач), настройки

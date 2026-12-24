@@ -18,10 +18,11 @@ LOCALES = os.path.join(ROOT, "app", "locales")
 SOURCE = "ru"
 CYR = re.compile("[А-Яа-яЁёІіЇїЄєҐґ]")
 SKIP_FILES = {"prompts.py", "textfmt.py", "commands.py", "__init__.py",
-              "memory_search.py"}                                       # карточки поиска по лекциям — для ИИ
+              "memory_search.py",                                       # карточки поиска по лекциям — для ИИ
+              "ooxml.py", "reading_word.py"}                            # разбор файлов: ничего не показывают
 SKIP_FUNCS = {"is_login_error", "is_net_error",
-              "_pptx_text", "_pdf_text", "full_text", "summary"}     # текст материалов — для ИИ и журнала
-SKIP_CALLS = {"print", "KeyError", "compile", "search", "match", "sub", "findall", "split", "startswith", "endswith", "replace",
+              "blocks_text", "full_text", "summary"}     # текст материалов — для ИИ и журнала
+SKIP_CALLS = {"print", "KeyError", "compile", "search", "match", "fullmatch", "sub", "findall", "split", "startswith", "endswith", "replace",
               "strip", "lstrip", "rstrip", "lower", "upper", "encode", "get", "setdefault", "getattr", "hasattr"}
 
 
