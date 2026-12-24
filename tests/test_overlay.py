@@ -244,6 +244,381 @@ def test_materials_formats():
         assert ".docx" in str(e)
 
 
+_W_NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+         'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '
+         'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+         'xmlns:v="urn:schemas-microsoft-com:vml" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"')
+
+
+def _wr(text, rpr=""):
+    return f'<w:r><w:rPr>{rpr}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+
+def _wp(content, ppr=""):
+    return f"<w:p><w:pPr>{ppr}</w:pPr>{content if content.startswith('<') or not content else _wr(content)}</w:p>"
+
+
+def _wh(style, text):
+    return _wp(text, f'<w:pStyle w:val="{style}"/>')
+
+
+def _wtbl(*rows):
+    return ("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid>"
+            + "".join("<w:tr>" + "".join(f"<w:tc><w:tcPr>{pr}</w:tcPr>{x if x.startswith('<w:') else _wp(x)}</w:tc>" for pr, x in r) + "</w:tr>" for r in rows)
+            + "</w:tbl>")
+
+
+def _wfield(kind):
+    return f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>'
+
+
+def _m(tag, *kids, pr=""):
+    return f"<m:{tag}>" + (f"<m:{tag}Pr>{pr}</m:{tag}Pr>" if pr else "") + "".join(kids) + f"</m:{tag}>"
+
+
+def _mr(text, pr=""):
+    return f"<m:r>{f'<m:rPr>{pr}</m:rPr>' if pr else ''}<m:t>{text}</m:t></m:r>"
+
+
+_FRACTION = _m("oMath", _m("f", _m("num", _mr("a")), _m("den", _mr("b"))))
+
+
+def _write_word(path, body, styles="", numbering="", footnotes=""):
+    """Настоящий .docx (его открывает и сам Word) из готовых кусков XML."""
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    parts = {"document": f"<w:document {_W_NS}><w:body>{body}</w:body></w:document>", "styles": f"<w:styles {_W_NS}>{styles}</w:styles>",
+             "numbering": f"<w:numbering {_W_NS}>{numbering}</w:numbering>", "footnotes": f"<w:footnotes {_W_NS}>{footnotes}</w:footnotes>"}
+    parts = {k: v for k, v in parts.items() if k == "document" or {"styles": styles, "numbering": numbering, "footnotes": footnotes}[k]}
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+    rel = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>'
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", head + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" '
+                   'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' + "".join(
+                       f'<Override PartName="/word/{k}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.'
+                       f'{"document.main" if k == "document" else k}+xml"/>' for k in parts) + "</Types>")
+        z.writestr("_rels/.rels", head + rel % f'<Relationship Id="r1" Type="{office}officeDocument" Target="word/document.xml"/>')
+        z.writestr("word/_rels/document.xml.rels", head + rel % "".join(
+            f'<Relationship Id="r{i}" Type="{office}{k}" Target="{k}.xml"/>' for i, k in enumerate(parts) if k != "document"))
+        for k, v in parts.items():
+            z.writestr(f"word/{k}.xml", head + v)
+
+
+# Стили украинского Word: у заголовков вместо названий — номера; третий уровень берёт структуру у второго через basedOn
+_UK_STYLES = (
+    '<w:style w:type="paragraph" w:default="1" w:styleId="a"><w:name w:val="Normal"/></w:style>'
+    '<w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/><w:basedOn w:val="a"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr>'
+    '<w:outlineLvl w:val="0"/></w:pPr></w:style>'
+    '<w:style w:type="paragraph" w:styleId="2"><w:name w:val="heading 2"/><w:basedOn w:val="a"/><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/>'
+    '</w:numPr><w:outlineLvl w:val="1"/></w:pPr></w:style>'
+    '<w:style w:type="paragraph" w:customStyle="1" w:styleId="af"><w:name w:val="Мій підрозділ"/><w:basedOn w:val="2"/></w:style>'
+    '<w:style w:type="paragraph" w:styleId="11"><w:name w:val="toc 1"/><w:basedOn w:val="a"/></w:style>'
+    '<w:style w:type="paragraph" w:customStyle="1" w:styleId="code"><w:name w:val="Код програми"/><w:basedOn w:val="a"/></w:style>')
+
+
+def _wlvl(k, text, fmt="decimal", start=1, more=""):
+    return f'<w:lvl w:ilvl="{k}"><w:start w:val="{start}"/><w:numFmt w:val="{fmt}"/>{more}<w:lvlText w:val="{text}"/></w:lvl>'
+
+
+_UK_NUMBERS = ('<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>'
+               + _wlvl(0, "РОЗДІЛ %1", more='<w:pStyle w:val="1"/>') + _wlvl(1, "%1.%2", more='<w:pStyle w:val="2"/>') + _wlvl(2, "%1.%2.%3")
+               + '</w:abstractNum><w:abstractNum w:abstractNumId="1">' + _wlvl(0, "%1)", "russianLower") + _wlvl(1, "%2.", "lowerRoman", 3)
+               + '</w:abstractNum><w:abstractNum w:abstractNumId="2">' + _wlvl(0, "•", "bullet") + "</w:abstractNum>"
+               '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'
+               '<w:num w:numId="3"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="4"/></w:lvlOverride></w:num>'
+               '<w:num w:numId="4"><w:abstractNumId w:val="2"/></w:num>')
+
+
+def _wlist(num, k, text):
+    return _wp(text, f'<w:numPr><w:ilvl w:val="{k}"/><w:numId w:val="{num}"/></w:numPr>')
+
+
+def _course_docx(path):
+    """Пробная «курсовая»: всё, что встречается в настоящих, — каждое ровно один раз."""
+    toc = (_wp("Зміст") + _wp(_wfield("begin") + '<w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" </w:instrText></w:r>' + _wfield("separate")
+                              + _wr("РОЗДІЛ 1 Предметна область") + "<w:r><w:tab/></w:r>" + _wr("3"), '<w:pStyle w:val="11"/>')
+           + _wp("1.1 Опис процесів 4", '<w:pStyle w:val="11"/>') + _wp(_wfield("end")))
+    box = ('<w:txbxContent>' + _wp("Підпис у рамці") + '</w:txbxContent>')
+    frame = _wp(_wr("Абзац біля рамки") + '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:wsp><wps:txbx>' + box
+                + '</wps:txbx></wps:wsp></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox>' + box
+                + '</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>')
+    table = _wtbl([("", "Показник"), ('<w:gridSpan w:val="2"/>', "Роки")],
+                  [('<w:vMerge w:val="restart"/>', "Продажі"), ("", "2025"), ("", "2026")],
+                  [("<w:vMerge/>", ""), ("", "10"), ("", _wtbl([("", "вкладена"), ("", "таблиця")]) + _wp("20"))])
+    mono = '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>'
+    body = (_wp("Титульна сторінка") + toc
+            + _wh("1", "Предметна область") + _wh("2", "Опис процесів")
+            + _wp(_wr("Частка ") + _FRACTION + _wr(" рахується щодня")
+                  + '<w:r><w:footnoteReference w:id="2"/></w:r>'
+                  + '<w:del w:id="9" w:author="x"><w:r><w:delText>видалене</w:delText></w:r></w:del>')
+            + _wp("Далі звичайний текст")
+            + _wh("1", "Проєктування") + _wh("2", "Модель даних") + _wh("af", "2.2 ER-модель")
+            + table
+            + _wp(f'<m:oMathPara>{_m("oMath", _mr("E=m"), _m("sSup", _m("e", _mr("c")), _m("sup", _mr("2"))))}</m:oMathPara>')
+            + _wp(_FRACTION + _wr("\u00a0(2.1)"))
+            + frame
+            + _wtbl([("", _wp("Текст в одній клітинці"))])
+            + _wp("SELECT name", '<w:pStyle w:val="code"/>') + _wp("    FROM users", '<w:pStyle w:val="code"/>') + _wp("", "")
+            + _wp(_wr("    WHERE id = 1;", mono))
+            + _wlist(2, 0, "перший пункт") + _wlist(2, 0, "другий пункт") + _wlist(3, 0, "четвертий пункт") + _wlist(4, 0, "маркер"))
+    notes = ('<w:footnote w:type="separator" w:id="0"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+             f'<w:footnote w:id="2">{_wp("Текст виноски")}</w:footnote>')
+    _write_word(path, body, _UK_STYLES, _UK_NUMBERS, notes)
+
+
+COURSE = [("text", 0, "Титульна сторінка"),
+          ("heading", 1, "РОЗДІЛ 1 Предметна область"), ("heading", 2, "1.1 Опис процесів"),
+          ("text", 0, r"Частка $\frac{a}{b}$ рахується щодня[^1]"), ("text", 0, "[^1]: Текст виноски"), ("text", 0, "Далі звичайний текст"),
+          ("heading", 1, "РОЗДІЛ 2 Проєктування"), ("heading", 2, "2.1 Модель даних"), ("heading", 2, "2.2 ER-модель"),
+          ("table", 0, "Показник | Роки | \nПродажі | 2025 | 2026\n | 10 | 20"), ("table", 0, "вкладена | таблиця"),
+          ("formula", 0, "E=mc^{2}"), ("formula", 0, r"\frac{a}{b} \tag{2.1}"),
+          ("text", 0, "Абзац біля рамки"), ("text", 0, "Підпис у рамці"), ("text", 0, "Текст в одній клітинці"),
+          ("text", 0, "SELECT name\n    FROM users\n\n    WHERE id = 1;"),
+          ("text", 0, "а) перший пункт"), ("text", 0, "б) другий пункт"), ("text", 0, "г) четвертий пункт"), ("text", 0, "- маркер")]
+
+
+@test
+def test_reading_word():
+    from app.materials import extract_material
+    from app.reading import read_blocks
+    p = os.path.join(TMP, "course.docx")
+    _course_docx(p)
+    blocks, kind = read_blocks(p, None)
+    assert kind == "Word" and all(set(b) == {"kind", "level", "text", "page"} and b["page"] is None for b in blocks)
+    got = [(b["kind"], b["level"], b["text"]) for b in blocks]
+    assert got == COURSE, next((x for x in zip(got, COURSE) if x[0] != x[1]), (len(got), len(COURSE)))
+    text, kind = extract_material(p, None)
+    assert "## 2.2 ER-модель\n\nПоказник | Роки" in text and "$$E=mc^{2}$$" in text and "видалене" not in text and kind == "Word"
+    # оглавление «блоком» Word пропадает вместе со словом «Зміст»; оборванное поле оглавления не съедает документ
+    sdt = ('<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr><w:sdtContent>'
+           + _wp("Зміст") + _wp("Вступ 3") + "</w:sdtContent></w:sdt>")
+    _write_word(p, sdt + _wh("1", "Вступна частина") + _wp("Текст"), _UK_STYLES)
+    assert [b["text"] for b in read_blocks(p, None)[0]] == ["Вступна частина", "Текст"]
+    _write_word(p, _wp(_wfield("begin") + "<w:r><w:instrText>TOC</w:instrText></w:r>") + _wp("Важливий текст"), _UK_STYLES)
+    assert [b["text"] for b in read_blocks(p, None)[0]] == ["Важливий текст"]
+
+
+@test
+def test_reading_guess():
+    """Документ без стилей: заголовки жирным, большими буквами или с номером; обычный текст, подписи и титул — нет."""
+    from app.reading import read_blocks
+    p = os.path.join(TMP, "plain.docx")
+    b = "<w:b/>"
+    long = "Система зберігає відомості про замовлення та дає змогу переглядати їх за датою, клієнтом і станом виконання. "
+    body = [("МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ", b), ("КУРСОВА РОБОТА", b), ("ВСТУП", ""), (long, ""), ("РОЗДІЛ 1", b), ("АНАЛІЗ ОБЛАСТІ", b),
+            ("1.1 Опис процесів", ""), (long, ""), ("Учасники", b), (long, ""), ("Рисунок 1.1 – Схема процесу", b), ("Жирне речення з крапкою.", b),
+            ("2.5 МБ оперативної пам'яті", ""), ("1. Відкрити програму", ""), (long, ""), ("Розділ 2 описує базу даних", ""),
+            ("ВИСНОВКИ", ""), (long, ""), ("ДОДАТОК А", ""), ("Кінець", "")]
+    _write_word(p, "".join(_wp(_wr(t, r)) for t, r in body))
+    blocks = read_blocks(p, None)[0]
+    heads = [(x["level"], x["text"]) for x in blocks if x["kind"] == "heading"]
+    assert heads == [(1, "ВСТУП"), (1, "РОЗДІЛ 1 АНАЛІЗ ОБЛАСТІ"), (2, "1.1 Опис процесів"), (3, "Учасники"), (1, "ВИСНОВКИ"), (1, "ДОДАТОК А")], heads
+    assert blocks[0]["text"].startswith("МІНІСТЕРСТВО") and len(blocks) == len(body) - 1
+    # есть хоть один настоящий заголовок — по виду ничего не угадывается; всё жирное — жирный ничего не значит
+    _write_word(p, _wh("1", "Справжній") + _wp(_wr("Жирний рядок", b)) + _wp("ВСТУП"), _UK_STYLES)
+    assert [x["kind"] for x in read_blocks(p, None)[0]] == ["heading", "text", "text"]
+    _write_word(p, "".join(_wp(_wr(t, b)) for t in ("Один рядок", long, "Другий рядок")))
+    assert {x["kind"] for x in read_blocks(p, None)[0]} == {"text"}
+
+
+@test
+def test_reading_formulas():
+    import xml.etree.ElementTree as ET
+    from app.ooxml import latex
+    e, sub, sup = (lambda *k: _m("e", *k)), (lambda *k: _m("sub", *k)), (lambda *k: _m("sup", *k))
+    cases = [
+        (_m("rad", _m("deg"), e(_mr("x+1")), pr='<m:degHide m:val="1"/>'), r"\sqrt{x+1}"),
+        (_m("rad", _m("deg", _mr("3")), e(_mr("x"))), r"\sqrt[3]{x}"),
+        (_m("nary", sub(_mr("i=1")), sup(_mr("n")), e(_m("sSub", e(_mr("x")), sub(_mr("i")))), pr='<m:chr m:val="∑"/>'), r"\sum_{i=1}^{n} x_{i}"),
+        (_m("nary", sub(_mr("0")), sup(_mr("∞")), e(_mr("f(x)dx"))), r"\int_{0}^{\infty} f(x)dx"),
+        (_m("d", e(_m("f", _m("num", _mr("α")), _m("den", _mr("Δ")))), pr='<m:begChr m:val="["/><m:endChr m:val="]"/>'),
+         r"\left[ \frac{\alpha}{\Delta}\right]"),
+        (_m("d", e(_m("m", _m("mr", e(_mr("1")), e(_mr("0"))), _m("mr", e(_mr("0")), e(_mr("1")))))),
+         r"\left( \begin{matrix}1 & 0 \\ 0 & 1\end{matrix}\right)"),
+        (_m("d", e(_m("eqArr", e(_mr("&amp;x=1")), e(_mr("&amp;y≤2")))), pr='<m:begChr m:val="{"/><m:endChr m:val=""/>'),
+         r"\left\{ \begin{gathered}x=1 \\ y\le 2\end{gathered}\right."),
+        (_m("func", _m("fName", _m("limLow", e(_mr("lim", '<m:sty m:val="p"/>')), _m("lim", _mr("x→0")))), e(_mr("y"))), r"\lim_{x\to 0} y"),
+        (_m("func", _m("fName", _mr("tg", '<m:sty m:val="p"/>')), e(_mr("β"))), r"\operatorname{tg} \beta"),
+        (_m("sSubSup", e(_mr("N")), sub(_mr("заг")), sup(_mr("2"))), r"N_{\text{заг}}^{2}"),
+        (_m("acc", e(_mr("a")), pr='<m:chr m:val="⃗"/>'), r"\vec{a}"),
+        (_m("eqArr", e(_mr("E=1#(2.3)"))), r"E=1 \tag{2.3}"),
+        (_m("щось", _mr("50% x")), r"50\% x"),
+    ]
+    for xml, want in cases:
+        got = latex(ET.fromstring(f"<m:oMath {_W_NS}>{xml}</m:oMath>"))
+        assert got == want, (got, want)
+
+
+def _make_pdf(path, pages, outline=()):
+    """PDF с настоящим текстом кириллицей. pages — списки строк (текст, жирный ли; число — размер шрифта), outline — [(название, страница с нуля, уровень)]."""
+    from pypdf import PdfReader, PdfWriter
+    codes = {b: bytes([b]).decode("cp1251", "ignore") for b in range(32, 256)}
+    pairs = [f"<{b:02X}> <{ord(c):04X}>" for b, c in codes.items() if c]
+    cmap = ("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def 1 begincodespacerange <00> <FF> "
+            "endcodespacerange\n" + "\n".join(f"{len(part)} beginbfchar\n" + "\n".join(part) + "\nendbfchar"
+                                              for part in (pairs[i:i + 100] for i in range(0, len(pairs), 100))) + "\nendcmap end end").encode()
+    font = "<< /Type /Font /Subtype /Type1 /BaseFont /%s /FirstChar 32 /LastChar 255 /Widths [" + "500 " * 224 + "] /ToUnicode 5 0 R >>"
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>",
+            f"<< /Type /Pages /Count {len(pages)} /Kids [{' '.join(f'{6 + 2 * i} 0 R' for i in range(len(pages)))}] >>",
+            font % "Helvetica", font % "Helvetica-Bold", b"<< /Length %d >>\nstream\n" % len(cmap) + cmap + b"\nendstream"]
+    for i, lines in enumerate(pages):
+        ops = b"BT 14 TL 50 800 Td\n" + b"".join(
+            b"/F%d %d Tf (" % (2 if bold is True else 1, max(10, int(bold))) + re.sub(rb"([()\\])", rb"\\\1", t.encode("cp1251")) + b") Tj T*\n" for t, bold in lines) + b"ET"
+        objs += [f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {7 + 2 * i} 0 R >>",
+                 b"<< /Length %d >>\nstream\n" % len(ops) + ops + b"\nendstream"]
+    out, places = b"%PDF-1.4\n", []
+    for n, o in enumerate(objs, 1):
+        places.append(len(out))
+        out += b"%d 0 obj\n" % n + (o if isinstance(o, bytes) else o.encode()) + b"\nendobj\n"
+    start = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % x for x in places)
+    out += b"trailer << /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % (len(objs) + 1, start)
+    if outline:
+        w = PdfWriter(clone_from=PdfReader(io.BytesIO(out)))
+        parents = {}
+        for title, page, level in outline:
+            parents[level] = w.add_outline_item(title=title, page_number=page, parent=parents.get(level - 1))
+        buf = io.BytesIO()
+        w.write(buf)
+        out = buf.getvalue()
+    with open(path, "wb") as f:
+        f.write(out)
+
+
+@test
+def test_reading_pdf():
+    from app.materials import extract_material
+    from app.reading import read_blocks
+    p = os.path.join(TMP, "course.pdf")
+    line = ("Система зберігає відомості про замовлення та дає змогу переглядати їх", False)
+    text = [line, line, ("за датою та клієнтом", False)]
+    ends = [("замовлення.", False)], [("товару.", False)], [("складу.", False)], [("оплати.", False)]
+
+    def pages(bold):
+        body = [[("ВСТУП", bold)] + text + ends[0],
+                [("РОЗДІЛ 1", bold), ("АНАЛІЗ ОБЛАСТІ", bold)] + text + ends[3] + [("1.1 Опис процесів", bold)] + text + ends[1],
+                [("Таблиця 1.1 – Ролі", False)] + text + ends[2], [("ВИСНОВКИ", bold)] + text + [("Усе працює.", False)]]
+        return [[("Курсова робота з баз даних", False)] + b + [(f"Сторінка {i} з 4", False)] for i, b in enumerate(body, 1)]
+
+    want = [("heading", 1, "ВСТУП", 1), ("heading", 1, "РОЗДІЛ 1 АНАЛІЗ ОБЛАСТІ", 2), ("heading", 2, "1.1 Опис процесів", 2), ("heading", 1, "ВИСНОВКИ", 4)]
+    heads = lambda blocks: [(b["kind"], b["level"], b["text"], b["page"]) for b in blocks if b["kind"] == "heading"]
+    # без закладок — по виду; название в закладке бывает без номера, а одного названия в тексте может не быть вовсе
+    marks = [("ВСТУП", 0, 0), ("Аналіз області", 1, 0), ("1.1 Опис процесів", 1, 1), ("Ролі учасників", 2, 1), ("ВИСНОВКИ", 3, 0)]
+    for bold in (True, False):
+        for outline in ((), marks):
+            _make_pdf(p, pages(bold), outline)
+            blocks, kind = read_blocks(p, None)
+            extra = [("heading", 2, "Ролі учасників", 3)] if outline else []
+            assert heads(blocks) == want[:3] + extra + want[3:], (bold, bool(outline), heads(blocks))
+            assert [b["page"] for b in blocks] == sorted(b["page"] for b in blocks) and "4" in kind
+            joined = " ".join(b["text"] for b in blocks)
+            assert "Курсова робота" not in joined and "Сторінка" not in joined and joined.count("за датою та клієнтом") == 5, joined
+    got = extract_material(p, None)[0]
+    assert "[Стр. 2]\n# РОЗДІЛ 1 АНАЛІЗ ОБЛАСТІ\n\nСистема" in got, got[:300]
+    # заголовок не жирный, а просто крупнее (так их рисует сам Word)
+    _make_pdf(p, [[("Опис системи", 14)] + text + ends[0] + [("Модель даних", 12)] + text + ends[1]])
+    assert heads(read_blocks(p, None)[0]) == [("heading", 1, "Опис системи", 1), ("heading", 2, "Модель даних", 1)]
+    # строка текста, которая переносится и только похожа на заголовок
+    _make_pdf(p, [[line, ("Розділ 2 Бази даних та інше містить опис усіх таблиць системи обліку", False), line, ("2.5 Гбіт", False)]])
+    assert heads(read_blocks(p, None)[0]) == []
+
+
+@test
+def test_reading_other():
+    from app.ai import claude
+    from app.reading import blocks_text, read_blocks
+
+    def blocks(name, data, cli=None):
+        p = os.path.join(TMP, name)
+        with open(p, "wb") as f:
+            f.write(data if isinstance(data, bytes) else data.encode("utf-8"))
+        return [(b["kind"], b["level"], b["text"], b["page"]) for b in read_blocks(p, cli)[0]]
+
+    md = "# Тема\nтекст\n\n## Підтема ##\n| a | b |\n|---|:-:|\n| 1 | x\\|y |\n\n$$\nx^2\n$$\n```\n# не заголовок\n\n  код\n```\n"
+    assert blocks("a.md", md) == [("heading", 1, "Тема", None), ("text", 0, "текст", None), ("heading", 2, "Підтема", None),
+                                  ("table", 0, "a | b\n1 | x|y", None), ("formula", 0, "x^2", None),
+                                  ("text", 0, "```\n# не заголовок\n\n  код\n```", None)]
+    code = "# ВСТУП\r\ndef f():\r\n    return 1\r\n\r\n    # 2.3 Назва\r\n"
+    assert blocks("a.py", code) == [("text", 0, "# ВСТУП\ndef f():\n    return 1", None), ("text", 0, "    # 2.3 Назва", None)]
+    assert blocks("a.txt", "ВСТУП\n\nперший\nабзац") == [("text", 0, "ВСТУП", None), ("text", 0, "перший\nабзац", None)]
+    # PowerPoint: название слайда — заголовок и идёт первым, таблица, порядок показа, номер слайда не нужен
+    ns = ('xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+          'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
+    sp = lambda role, *t: (f'<p:sp><p:nvSpPr><p:nvPr><p:ph type="{role}"/></p:nvPr></p:nvSpPr><p:txBody>'
+                           + "".join(f"<a:p><a:r><a:t>{x}</a:t></a:r></a:p>" for x in t) + "</p:txBody></p:sp>")
+    cell = "<a:tc><a:txBody><a:p><a:r><a:t>%s</a:t></a:r></a:p></a:txBody></a:tc>"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("ppt/slides/slide1.xml", f"<p:sld {ns}>{sp('body', 'Другий показ')}</p:sld>")
+        z.writestr("ppt/slides/slide2.xml", f"<p:sld {ns}>{sp('body', 'Пункт', 'Ще пункт')}{sp('title', 'Транзакції')}{sp('sldNum', '1')}<a:tbl><a:tr>"
+                   + cell % "A" + cell % "B" + "</a:tr></a:tbl></p:sld>")
+        z.writestr("ppt/presentation.xml", f'<p:presentation {ns}><p:sldIdLst><p:sldId r:id="r2"/><p:sldId r:id="r1"/></p:sldIdLst></p:presentation>')
+        z.writestr("ppt/_rels/presentation.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + "".join(
+            f'<Relationship Id="r{i}" Type="x/slide" Target="slides/slide{i}.xml"/>' for i in (1, 2)) + "</Relationships>")
+    assert blocks("a.pptx", buf.getvalue()) == [("heading", 1, "Транзакції", 1), ("text", 0, "Пункт\nЩе пункт", 1), ("table", 0, "A | B", 1),
+                                                ("text", 0, "Другий показ", 2)]
+    # скан: ответ Claude раскладывается на блоки
+    real = claude.claude_read_file
+    try:
+        claude.claude_read_file = lambda cli, path: "[Page 1]\n# ВСТУП\nтекст\n\n[Page 2]\n| a | b |\n|--|--|\n| 1 | 2 |"
+        _make_pdf(os.path.join(TMP, "scan0.pdf"), [[], []])
+        with open(os.path.join(TMP, "scan0.pdf"), "rb") as f:
+            scan = f.read()
+        assert blocks("scan.pdf", scan, "claude") == [("heading", 1, "ВСТУП", 1), ("text", 0, "текст", 1), ("table", 0, "a | b\n1 | 2", 2)]
+        claude.claude_read_file = lambda cli, path: "ВСТУП\n\nпросто текст"
+        assert blocks("pic.png", b"\x89PNG\0", "claude") == [("heading", 1, "ВСТУП", None), ("text", 0, "просто текст", None)]
+    finally:
+        claude.claude_read_file = real
+    assert blocks_text([{"kind": "heading", "level": 9, "text": "Т", "page": 3}], slides=True) == "[Слайд 3]\n###### Т"
+    # испорченные файлы — понятная причина, а не «File is not a zip file»
+    empty = io.BytesIO()
+    with zipfile.ZipFile(empty, "w") as z:
+        z.writestr("other.txt", "x")
+    for name, data in (("bad.docx", b"\xd0\xcf\x11\xe0junk"), ("bad2.docx", empty.getvalue()), ("bad.pptx", empty.getvalue()),
+                       ("bad3.docx", buf.getvalue()[:200]), ("bad.pdf", b"%PDF-1.4 junk")):
+        try:
+            with redirect_stdout(io.StringIO()):
+                blocks(name, data)
+            raise AssertionError(name)
+        except ValueError as e:
+            assert "повреждён" in str(e), (name, e)
+
+
+@test
+def test_reading_big():
+    """200 страниц — за несколько секунд, и остальные потоки (окно) тем временем не стоят."""
+    from app.reading import read_blocks
+    words = _wr("Система зберігає відомості про замовлення та дає змогу переглядати їх за датою. " * 3)
+    body = "".join(_wh("1", f"Тема {i}") + "".join(_wh("2", "Підтема") + _wp(words + words) + _wp(words) + _wtbl([("", "а"), ("", "б")], [("", "1"), ("", "2")])
+                                                   for _ in range(5)) for i in range(100))
+    docx, pdf = os.path.join(TMP, "big.docx"), os.path.join(TMP, "big.pdf")
+    _write_word(docx, body, _UK_STYLES, _UK_NUMBERS)
+    _make_pdf(pdf, [[(f"Тема {'АБВГД'[i % 5] * (i // 5 + 1)}", True)] + [("Система зберігає відомості про замовлення та дає змогу переглядати їх", False)] * 40
+                    + [(str(i * i), False)] for i in range(200)])
+    note = []
+    for path, heads in ((docx, 600), (pdf, 100)):
+        gaps, done = [], threading.Event()
+
+        def beat():
+            last = time.perf_counter()
+            while not done.wait(0.01):
+                now = time.perf_counter()
+                gaps.append(now - last)
+                last = now
+
+        t = threading.Thread(target=beat)
+        t.start()
+        t0 = time.perf_counter()
+        try:
+            blocks = read_blocks(path, None)[0]
+        finally:
+            took = time.perf_counter() - t0
+            done.set()
+            t.join()
+        assert sum(b["kind"] == "heading" for b in blocks) >= heads and took < 15 and max(gaps) < 1, (path, len(blocks), took, max(gaps))
+        note.append(f"{os.path.splitext(path)[1][1:]} {took:.1f} с, замирание {max(gaps) * 1000:.0f} мс")
+    return "; ".join(note)
+
+
 @test
 def test_materials_store_and_terms():
     from app.materials import Materials, material_terms
