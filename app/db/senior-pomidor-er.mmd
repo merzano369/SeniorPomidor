@@ -1,5 +1,5 @@
 ---
-title: Senior Pomidor - пам'ять лекцій (схема 3)
+title: Senior Pomidor - пам'ять лекцій (схема 4)
 ---
 erDiagram
     direction LR
@@ -42,6 +42,8 @@ erDiagram
         TEXT text "NOT NULL"
         TEXT model "NOT NULL"
         TEXT created_at "NOT NULL"
+        TEXT heard "NULL"
+        TEXT fixed_by "NULL"
     }
     topic {
         INTEGER id PK
