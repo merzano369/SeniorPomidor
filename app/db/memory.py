@@ -2,6 +2,7 @@
 """Пам'ять лекцій: усе, що програма зберігає про пари, і чати (запитання й відповіді; їх читає й пише history.py).
 
 Решта програми викликає функції звідси й не знає, яка база всередині; пошук - memory_search.py, таблиці - memory_schema.sql.
+Великі документи лежать у тій самій базі, але окремо від пар: documents.py.
 Кожен виклик відкриває власне підключення й закриває його, тому функції можна викликати з будь-яких потоків.
 Зміна - одна транзакція: або записалося все, або нічого. Не вийшло - LectureError з готовим поясненням для людини.
 
@@ -24,7 +25,7 @@ from ..phrase import phrase
 DB_PATH = os.path.join(LECTURES_DIR, "memory.db")
 SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory_schema.sql")
 MIGRATE_PATH = os.path.join(os.path.dirname(SCHEMA_PATH), "migrate_{}.sql")     # перехід на схему {} з попередньої
-SCHEMA_VERSION = 4                  # PRAGMA user_version у memory_schema.sql
+SCHEMA_VERSION = 5                  # PRAGMA user_version у memory_schema.sql
 BUSY_MS = 10_000                    # скільки чекати, поки інший потік допише своє
 
 _schema_lock = threading.Lock()
