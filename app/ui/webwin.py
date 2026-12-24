@@ -178,6 +178,9 @@ class Bridge(PageBridge):
     def cancel(self):
         self._post(self._app.cancel)
 
+    def classes(self, on):
+        self._post(self._app.use_classes, bool(on))
+
     def talk(self):
         self._app.ui_q.put(("talk",))
 

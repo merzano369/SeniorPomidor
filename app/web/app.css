@@ -158,6 +158,7 @@ html.sq3 #tabs button { padding: 0 14px; } html.sq3 #tabs button > svg { display
 .menu.models .lbl:first-child { padding-top: 12px; } .menu.models .foot { position: sticky; bottom: -6px; margin: 0 -6px -6px; padding: 0 6px 6px; background: var(--bg2); }
 .menu.models .it .t { overflow-wrap: anywhere; } .menu.models .none { padding: 6px 12px 8px; font-size: 13px; color: var(--muted); }
 #ask .bar #send { border-radius: 20px; background: var(--accent); color: var(--on-accent); } #send:hover { filter: brightness(1.06); }
+#ask .bar #bClasses.on { background: color-mix(in srgb, var(--accent) 24%, transparent); color: var(--accent); }
 #ask .bar #bMic.on { background: var(--accent); color: var(--on-accent); }
 html.t-listen #ask, html:not(.t-listen) #follow, html.t-pair #follow, html.t-pair #chips, html.t-pair #down { display: none; } html.t-listen #lbar { display: flex; } html.t-listen #down { bottom: 156px; }
 #clickBadge { margin: 0 20px 4px; padding: 8px 14px; border-radius: 14px; background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent2); font-size: 13px; }
