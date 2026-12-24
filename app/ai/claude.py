@@ -263,6 +263,8 @@ class ClaudeSession:
         self.stop()
         self.start()
 
+    interrupt = restart     # прерванный ответ — новая сессия
+
     def stop(self):
         proc, self.proc, rid, self.rid = self.proc, None, self.rid, None
         if rid is not None:  # ответ шёл — окно не должно вечно «думать»

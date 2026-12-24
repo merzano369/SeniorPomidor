@@ -22,7 +22,7 @@ from collections import Counter
 from ..config import S, WORKDIR, write_text
 from ..db import memory
 from ..phrase import Phrase, phrase
-from . import providers
+from . import antigravity, providers
 from .claude import ClaudeSession, api_ask, explain_error, is_limit_error, is_login_error, is_net_error
 from .prompts import note_continue, note_prompt, note_request, note_sections_request
 
@@ -58,9 +58,10 @@ class Cancelled(Exception):
 # ---------------------------------------------------------------- розмова з моделлю
 
 class Talk:
-    """Кілька запитів підряд в одній розмові. cli - шлях до Claude Code, client - ключ Anthropic, provider - інший сервіс (як в App)."""
+    """Кілька запитів підряд в одній розмові. cli - шлях до Claude Code, client - ключ Anthropic, provider - інший сервіс,
+    agy - шлях до Antigravity (як в App)."""
 
-    def __init__(self, cli=None, client=None, provider=None):
+    def __init__(self, cli=None, client=None, provider=None, agy=None):
         self.client, self.provider, self.system = client, provider, note_prompt()
         self.q, self.lock = queue.Queue(), threading.Lock()
         self.closed, self.rid = threading.Event(), 0
@@ -71,9 +72,13 @@ class Talk:
             path = os.path.join(WORKDIR, "note_prompt.txt")
             write_text(path, self.system)
             self.session = ClaudeSession(self.q, cli, path, self.model, S.cli_effort, float("inf"))
+        elif agy:
+            self.model = S.agy_model
+            self.session = antigravity.AgySession(self.q, agy, "note", self.system, self.model, S.agy_effort, float("inf"))
         else:
             self.model = provider["model"] if provider else S.api_model
-        self.host = provider["base_url"] if provider else "https://api.anthropic.com"
+        self.host = provider["base_url"] if provider else "https://antigravity.google" if agy else "https://api.anthropic.com"
+        self.agy = agy
 
     def ask(self, text, on_text):
         """Надіслати запит і дочекатися всієї відповіді; on_text(шматок) - поки вона пишеться."""
@@ -122,6 +127,8 @@ class Talk:
     def _why(self, error):
         """Помилка моделі -> NoteError. Незнайомий текст показуємо, але коротко; у журнал він не йде (там могли б бути ключ чи лекція)."""
         text = str(error)
+        if self.agy and text:
+            return NoteError(error, antigravity.is_offline(error))
         if self.provider:
             why = providers.explain(text)
         elif is_login_error(text):              # довгі поради explain_error розраховано на вікно чату, а тут - рядок у списку

@@ -176,6 +176,8 @@ invisibility”) to see your screen the way others see it.
   F7 uses a model you already have and then switches by itself. To choose another: Settings → “Speech recognition”.
 - F7, F8 and F9 are captured completely and do not reach other programs.
 
+The camera icon next to the F7 button turns the screenshot for the question on and off. When it is off, the screen is not captured at all, but a part selected with F10 is still attached.
+
 ## Materials (paperclip)
 
 Attach what the assistant should rely on in its answers: lectures, notes, a study guide, a list of questions.
@@ -224,6 +226,10 @@ Keys are stored in `workspace\api_keys.json` on your computer and are never show
 - If a model cannot see images (DeepSeek, for example), the screenshot is not sent and it answers from the question text.
 - **Ollama / LM Studio**: the model runs right on your computer, without internet or a key. Download a model in that program and
   start its server (screenshots need a model with vision, such as `llama3.2-vision`).
+- **Antigravity**: answers through your Google account, on your Antigravity plan, without a key. Install Antigravity CLI from the [official site](https://antigravity.google/docs/install?tab=cli),
+  choose “Antigravity” in “AI models” and click “Sign in with Google”. The limit is shared with Antigravity itself; sign in with your own account. Google may
+  use questions and answers to improve its products (you can turn this off in the Antigravity settings). The program gives it no access to files, commands or the
+  internet and checks this on every new version. The screenshot for F7 is off at first with it.
 - Scans and images in materials are still read by Claude Code (if it is installed).
 
 ## Speech recognition in the cloud

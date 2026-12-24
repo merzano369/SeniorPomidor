@@ -97,9 +97,9 @@ class NoteControl:
     def _start(self, lecture_id, entry):
         app = self.app
         try:
-            if not (app.cli or app.client or app.provider):
+            if not app.connected:
                 raise note_maker.NoteError(phrase("Не настроено подключение к ИИ: настройки → «Модели ИИ»"))
-            self.job = Job(lecture_id, note_maker.Talk(app.cli, app.client, app.provider))
+            self.job = Job(lecture_id, note_maker.Talk(app.cli, app.client, app.provider, app.agy))
         except (note_maker.NoteError, OSError) as e:
             self.failed[lecture_id] = e.args[0] if isinstance(e, note_maker.NoteError) else phrase("Файл не записался: {err}", err=e)
             self._change(lecture_id, None)

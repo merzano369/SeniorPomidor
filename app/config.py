@@ -33,6 +33,7 @@ SETUP_STATE_PATH = os.path.join(WORKDIR, "setup_state.json")
 DEFAULTS = {
     # --- Claude ---
     "backend": "subscription",        # "subscription" — Claude Code по подписке Pro/Max; "api" — ключ Anthropic;
+                                      # "antigravity" — аккаунт Google через программу agy (app/ai/antigravity.py);
                                       # "provider" — другой провайдер по ключу (OpenAI, Gemini, OpenRouter, Ollama…)
     "provider": "openrouter",         # какой провайдер (app/ai/providers.py)
     "provider_base_url": "",          # свой адрес сервиса ("" — стандартный для провайдера)
@@ -43,6 +44,12 @@ DEFAULTS = {
     "claude_cmd": "",                 # путь к claude.exe; "" — найти самому
     "cli_model": "sonnet",            # модель для «Клод, …»: sonnet / opus / haiku
     "cli_effort": "medium",           # сколько думать: low / medium / high ("" — по умолчанию для модели)
+    "agy_cmd": "",                    # путь к agy.exe (Antigravity); "" — найти самому
+    "agy_model": "",                  # модель Antigravity для вопросов и конспекта; "" — та, что выбрана в нём самом
+    "agy_effort": "medium",           # сколько думать; у модели нет такого уровня — берётся ближайший
+    "agy_listen_model": "",           # модель для F7 и «О чём речь?»; "" — Sonnet, а нет её в тарифе — Hydrogen
+    "agy_listen_effort": "low",
+    "agy_listen_screen": False,       # прикладывать скриншот к F7, когда отвечает Antigravity (для остальных — listen_screen)
     "cli_image_mode": "inline",       # "inline" — картинка в сообщении; "file" — Claude открывает файл сам
     "api_model": "claude-sonnet-5-5",  # для режима API-ключа
     "max_tokens": 4096,
@@ -274,7 +281,7 @@ RANGES = {
     "listen_max_turns": (1, 200), "pos_x": (-20000, 20000), "pos_y": (-20000, 20000),
 }
 CHOICES = {
-    "backend": ("subscription", "api", "provider"), "provider_vision": ("auto", "yes", "no"), "theme": ("dark", "midnight", "black", "warm", "light", "paper"), "monitor": ("mouse", "primary", "all"),
+    "backend": ("subscription", "api", "provider", "antigravity"), "provider_vision": ("auto", "yes", "no"), "theme": ("dark", "midnight", "black", "warm", "light", "paper"), "monitor": ("mouse", "primary", "all"),
     "mic_stt_engine": ("local", "cloud"), "listen_stt_engine": ("local", "cloud"),
     "groq_stt_model": ("whisper-large-v3-turbo", "whisper-large-v3"),
     "notes_model": ("", "sonnet", "opus", "haiku"),
@@ -287,6 +294,8 @@ CHOICES = {
     "listen_language": ("auto", *CODES), "math_fontset": ("cm", "stix", "dejavusans", "dejavuserif"),
     "cli_effort": ("", "low", "medium", "high", "xhigh", "max"),
     "listen_effort": ("", "low", "medium", "high", "xhigh", "max"),
+    "agy_effort": ("", "low", "medium", "high", "xhigh", "max"),
+    "agy_listen_effort": ("", "low", "medium", "high", "xhigh", "max"),
 }
 NULLABLE = {"pos_x", "pos_y"}
 
