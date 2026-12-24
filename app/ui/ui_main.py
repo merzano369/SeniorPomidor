@@ -26,6 +26,7 @@ from ..system.screen import grab_ahead, grab_screen, encode_image
 from ..speech import live, stt
 from ..speech.services import router
 from ..ai import providers
+from ..ai.recall import Recall
 from .. import commands
 from .. import history
 from .. import i18n
@@ -165,6 +166,7 @@ class App:
         self.proc = None
         self.shot_no = 0
         self.materials = Materials()
+        self.recall = Recall()                  # «Мои пары»: отвечать по записанным парам
         self.api_system = ""
         self.attach_busy = 0
         self.settings_win = None
@@ -253,6 +255,7 @@ class App:
         if self.compact:
             self._apply_compact()
         self._update_mat_bar()
+        self._send_classes()
         self._status_last = None
         self._refresh_status()
         self._shield_last = None
@@ -812,6 +815,11 @@ class App:
 
         content = []
         plain = prompt or question
+        about = found = ""
+        if self.recall.on and not listen and prompt is None:
+            about, found, nothing = self.recall.look(question, self.session_gen if self.cli else None,
+                                                     self.history[1 - S.max_history_messages:])
+            context = about + found + nothing
         text = context + plain
         if self.carry and self.cli:      # открыт старый чат: Claude Code его не помнит — напоминаем переписку
             text = self.carry + "\n\nNew question: " + text
@@ -851,23 +859,26 @@ class App:
                     lambda p: setattr(self, "proc", p))
             threading.Thread(target=cli_ask, args=args, daemon=True).start()
         elif self.provider:
-            messages = self._messages_with(content, plain)
+            messages = self._messages_with(content, plain, listen, about, found)
             system = self.api_listen_system if listen else self.api_system
             model = self.provider["listen_model"] if listen else self.provider["model"]
             threading.Thread(target=providers.provider_ask, args=(self.ui_q, self.provider, self.rid, model, system,
                                                                   messages, self.cancel_ev),
                              daemon=True).start()
         else:
-            messages = self._messages_with(content, plain)
+            messages = self._messages_with(content, plain, listen, about, found)
             system = self.api_listen_system if listen else self.api_system
             threading.Thread(target=api_ask, args=(self.ui_q, self.client, self.rid, system,
                                                    messages, self.cancel_ev), daemon=True).start()
         self.sent_at = time.time()
 
-    def _messages_with(self, content, plain):
-        """Новый вопрос — в переписку, без сказанного на паре: следующим вопросам оно не нужно. → сообщения для этого запроса."""
+    def _messages_with(self, content, plain, listen, about="", found=""):
+        """Новый вопрос — в переписку, без сказанного на паре: следующим вопросам оно не нужно. → сообщения для этого запроса.
+        about, found — «Мои пары»: их следующие вопросы (кроме F7) получат снова."""
         self.history.append({"role": "user", "content": [*content[:-1], {"type": "text", "text": plain}]})
-        messages = self._messages()
+        if about or found:
+            self.recall.keep(self.history[-1], about, found, self.history)
+        messages = self._messages(classes=not listen)
         messages[-1]["content"][-1] = content[-1]
         return messages
 
@@ -900,12 +911,13 @@ class App:
         if hidden:
             self.web.show()
 
-    def _messages(self):
+    def _messages(self, classes=True):
         hist = self.history[-S.max_history_messages:]
         while hist and hist[0]["role"] != "user":
             hist = hist[1:]
+        extras = self.recall.extras(hist) if classes else {}
         out, seen_images = [], 0
-        for msg in reversed(hist):
+        for n, msg in reversed(list(enumerate(hist))):
             if msg["role"] == "user" and isinstance(msg["content"], list):
                 blocks = []
                 for blk in msg["content"]:
@@ -915,6 +927,8 @@ class App:
                             blocks.append({"type": "text", "text": "[an earlier screenshot was here]"})
                             continue
                     blocks.append(blk)
+                if n in extras:
+                    blocks[-1] = {"type": "text", "text": extras[n] + blocks[-1]["text"]}
                 out.append({"role": "user", "content": blocks})
             else:
                 out.append(msg)
@@ -938,6 +952,7 @@ class App:
         self.proc = None
         self.rid += 1  # поздние куски старого ответа игнорируются
         answer = self.cur_answer.strip()
+        self.recall.answered(bool(answer) and not error and not note)
         if error and answer and (answer in str(error) or str(error).strip() in answer):
             answer = self.cur_answer = ""   # Claude Code прислал текст ошибки как ответ — не показываем его дважды
         print(f"[ответ] {len(answer)} знаков за {time.time() - getattr(self, 'ask_t0', time.time()):.1f} с"
@@ -1516,6 +1531,23 @@ class App:
         cut = self.materials.full_text()[1] if items else False
         self.web.send("mats", {"items": items, "cut": bool(cut)}, key="mats")
 
+    def _send_classes(self):
+        self.web.send("classes", {"on": self.recall.on}, key="classes")
+
+    def use_classes(self, on):
+        """Кнопка «Мои пары»: отвечать по расшифровкам и конспектам. Новый и другой чат начинаются с выключенной."""
+        if on and not self.recall.on:
+            try:
+                ready = memory.searchable()
+            except memory.LectureError as e:
+                self._history_failed(e)
+                ready = on = False
+            if on and not ready:
+                self.toast("Расшифрованных пар пока нет. Запиши пару: «Слушать» → «Пара»", "book")
+                on = False
+        self.recall.on = bool(on)
+        self._send_classes()
+
     def _apply_materials(self, analyze):
         """Материалы поменялись: новые инструкции, новый диалог, новые подсказки для распознавания."""
         self._write_prompts()
@@ -1551,6 +1583,7 @@ class App:
         self.carry = ""
         self.hints.clear()
         self.chat_id = new_chat_id()
+        self.use_classes(False)
         self.web.send("clear", {})
         self.toast("Новый чат", "plus")
 
@@ -1573,6 +1606,7 @@ class App:
         self.followup_until = 0.0
         self.error_hint = ""
         self.chat_id = chat
+        self.use_classes(False)
         self.talk, heard = [], {}       # heard: номер записи → услышанный вопрос; у уточнения — тот же, что у его подсказки
         for r in recs:
             heard[r["id"]] = heard.get(r["parent"]) or r["q"]

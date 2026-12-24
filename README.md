@@ -104,7 +104,7 @@ Below an answer: copy, and one-click follow-ups in the same chat: **Shorter · M
 
 Buttons at the top: **three lines** — all chats, new chat, help, quit · **crossed-out eye** — the window is not visible when
 sharing the screen · **sliders** — settings · **arrow** — collapse to the header (the window expands by itself when an answer
-comes) · **minus** — hide (F9 brings it back). In the question field: **model** (click to change), **paperclip** — materials,
+comes) · **minus** — hide (F9 brings it back). In the question field: **model** (click to change), **book** — answer from your classes, **paperclip** — materials,
 **camera** — a part of the screen, **microphone** — ask by voice.
 
 A new question moves to the top of the window and the answer is written below it. If you have scrolled up, the window stays
@@ -301,6 +301,10 @@ the class with its recording, transcript and notes; the .md files you saved stay
 Lost the thread? The “What's it about?” button explains the last 3 minutes of the class in simple words. For that, the text of these
 minutes goes to Claude (or the provider you chose).
 
+**My classes** (the book in the question field): turn it on and ask “what did he say about normalization?”. The program searches the
+transcripts and notes of your classes, and the answer says which class it comes from: subject, date and time from the start of the recording.
+If nothing in your classes matches the question, they stay out of it. The button is off at first and turns off again in every new chat.
+
 - Diagram of the tables: [`senior-pomidor-er.mmd`](app/db/senior-pomidor-er.mmd) (GitHub shows it as a picture).
 - Tables: [`memory_schema.sql`](app/db/memory_schema.sql), functions: [`memory.py`](app/db/memory.py), search:
   [`memory_search.py`](app/db/memory_search.py).
@@ -311,7 +315,8 @@ Your voice and computer sound are recognized locally and go nowhere, unless you 
 recordings are sent only to the services you turned on (for F7, the question from 2 seconds before the first press to 1 second
 after the second one; for a recorded class, its sound without pauses; for commands, every phrase from the microphone, to Groq or Cloudflare), with the language and terms from your materials.
 Claude, or the provider you chose, gets only the recognized text of the question, the screenshot and your materials, and only when
-you address “Claude”, type a question or press F7. If a class is being recorded, F7 also adds the text of its last 5 minutes. The log (`workspace\overlay.log`, only on your computer) contains service
+you address “Claude”, type a question or press F7. If a class is being recorded, F7 also adds the text of its last 5 minutes. With “My classes” on, a question also takes
+the list of your latest classes and the excerpts found in them. The log (`workspace\overlay.log`, only on your computer) contains service
 messages and the text of “Claude, …” commands. For F7 questions it has only the service and the time: no question text, no answers,
 no other speech from the microphone. Keys and tokens are never shown.
 

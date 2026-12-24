@@ -273,6 +273,7 @@ function submit() { const v = inp.value.trim(); if (!v) return; inp.value = ""; 
 $("send").onclick = () => { if (st.busy && !inp.value.trim()) api("cancel"); else { submit(); inp.focus(); } };
 $("bShot").onclick = () => api("pick_region");
 $("bMic").onclick = () => api("talk");
+$("bClasses").onclick = () => api("classes", $("bClasses").getAttribute("aria-pressed") !== "true");     // загорится, когда ответит программа
 $("model").insertAdjacentHTML("beforeend", ic("up", "s"));
 
 // ----------------------------------------------------------------------- кто отвечает: окошко с моделями подключённых сервисов
@@ -486,6 +487,11 @@ const H = {
   ask_model: askModel,
   notice(p) { ask(p.text); },
   mats(p) { st.mats = p.items || []; st.cut = !!p.cut; $("bMat").classList.toggle("on", st.mats.length > 0); drawChips(); },
+  classes(p) {
+    const b = $("bClasses");
+    b.classList.toggle("on", !!p.on); b.setAttribute("aria-pressed", !!p.on);
+    b.dataset.tip = p.on ? "Отвечаю по твоим парам. Щёлкни, чтобы выключить" : "Мои пары: отвечать по расшифровкам и конспектам";
+  },
   shot(p) { st.shot = p && p.w ? p : null; drawChips(); },
   shield(p) {
     $("shield").className = p.level;
