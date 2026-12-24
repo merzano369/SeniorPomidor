@@ -25,7 +25,7 @@ from ..ai.prompts import system_prompt, listen_prompt, analyze_prompt, HINT_FOLL
 from ..system.screen import grab_ahead, grab_screen, encode_image
 from ..speech import live, stt
 from ..speech.services import router
-from ..ai import providers
+from ..ai import ai_models, antigravity, providers
 from ..ai.recall import Recall
 from .. import commands
 from .. import history
@@ -160,6 +160,9 @@ class App:
 
         self.client = None
         self.cli = None
+        self.agy = None                         # путь к agy: отвечает Antigravity
+        self.ask_session = None                 # его постоянный разговор в «Спросить»
+        self.via_ask = False
         self.provider = None
         self.session_id = None
         self.session_gen = 0
@@ -182,6 +185,16 @@ class App:
             from .webwin import WebWindow
             web = WebWindow(self)
         self.web = web
+
+    @property
+    def connected(self):
+        """Есть кому отвечать."""
+        return bool(self.cli or self.agy or self.client or self.provider)
+
+    @property
+    def remembers(self):
+        """Тот, кто отвечает, сам помнит разговор: переписку с каждым вопросом не шлём."""
+        return bool(self.cli or self.agy)
 
     # ------------------------------------------------------------ запуск
     def run(self):
@@ -224,6 +237,7 @@ class App:
         print("[запуск] режим:", self._mode_name() if backend_ok else "не настроен")
         if not backend_ok:
             self._write([(problem, ("err",))])
+        self._warm_ask()
         if S.load_error:
             self._write([(join(" ", ["⚠", S.load_error]), ("err",))])
         if self.materials.items:
@@ -287,12 +301,15 @@ class App:
                 "type": key_display(S.hotkey_type), "click": key_display(S.hotkey_click)}
 
     def _mode_payload(self):
-        ok = bool(self.cli or self.client or self.provider)
+        ok = self.connected
         return {"name": self._short_mode() if ok else "не настроено", "ok": ok}
 
     def _short_mode(self):
         if self.provider:
             return f"{self.provider['title'].split(' (')[0].split(' —')[0]} · {self.provider['model']}"
+        if self.agy:
+            name = (antigravity.known_models()[1] or {}).get(S.agy_model, (S.agy_model,))[0]
+            return f"Antigravity · {name}" if name else "Antigravity"
         if self.cli:
             return f"Claude {str(S.cli_model).capitalize()}"
         name = str(S.api_model).replace("claude-", "").split("-")
@@ -414,7 +431,10 @@ class App:
         self.web.send("toast", {"text": text, "icon": icon})
 
     def _init_backend(self):
-        self.client = self.cli = self.provider = None
+        self.client = self.cli = self.provider = self.agy = None
+        if S.backend == "antigravity":
+            self.agy = antigravity.find_agy()
+            return bool(self.agy), "" if self.agy else antigravity.ERRORS["missing"]
         if S.backend == "provider":
             cfg = providers.current()
             bad = providers.problem(cfg)
@@ -443,6 +463,8 @@ class App:
     def _mode_name(self):
         if self.provider:
             return f"{self.provider['title'].split(' (')[0].split(' —')[0]} · {self.provider['model']}"
+        if self.agy:
+            return "Antigravity (аккаунт Google)"
         return "подписка (Claude Code)" if self.cli else "API-ключ Anthropic"
 
     def _write_prompts(self):
@@ -778,11 +800,16 @@ class App:
         но ни в чате, ни в переписке не остаётся."""
         if self.busy:
             self.cancel(note="Прервано новым вопросом.")
-        if not self.client and not self.cli and not self.provider:
+        if not self.connected:
             self._write([("Не настроено подключение к ИИ (см. сообщение выше). Открой мастер: "
                           "настройки → «Система» → «Проверить и починить».\n", ("err",))])
             return
-        use_session = bool(listen and self.cli)
+        use_session = bool(listen and self.remembers)
+        if self.agy and not listen:
+            self._warm_ask()
+            if not self.ask_session.turns:      # только что запущен и ничего не помнит
+                self.session_gen += 1
+                self._resume_talk()
         self.show()
         self._expand_for_answer()
         self.error_hint = ""
@@ -817,11 +844,11 @@ class App:
         plain = prompt or question
         about = found = ""
         if self.recall.on and not listen and prompt is None:
-            about, found, nothing = self.recall.look(question, self.session_gen if self.cli else None,
+            about, found, nothing = self.recall.look(question, self.session_gen if self.remembers else None,
                                                      self.history[1 - S.max_history_messages:])
             context = about + found + nothing
         text = context + plain
-        if self.carry and self.cli:      # открыт старый чат: Claude Code его не помнит — напоминаем переписку
+        if self.carry and self.remembers and not (self.agy and listen):     # открыт старый чат: его не помнят — напоминаем переписку
             text = self.carry + "\n\nNew question: " + text
         self.carry = ""
         if img is not None and self.cli and S.cli_image_mode == "file" and not use_session:
@@ -850,10 +877,13 @@ class App:
         self.rid += 1
         self.cancel_ev = threading.Event()
         self.via_listen = use_session
+        self.via_ask = bool(self.agy and not listen)
         self.cur_is_listen = listen
         if use_session:
             self._ensure_listen_session()
             self.listen_session.send(self.rid, content)
+        elif self.agy:
+            self.ask_session.send(self.rid, content)
         elif self.cli:
             args = (self.ui_q, self.cli, self.rid, content, self.session_id, self.session_gen, self.cancel_ev,
                     lambda p: setattr(self, "proc", p))
@@ -941,8 +971,10 @@ class App:
         if self.cancel_ev:
             self.cancel_ev.set()
         if self.via_listen and note and self.listen_session:
-            self.listen_session.restart()  # прерванный ответ — перезапуск постоянной сессии
-        self.via_listen = False
+            self.listen_session.interrupt()
+        if self.via_ask and note and self.ask_session:
+            self.ask_session.interrupt()
+        self.via_listen = self.via_ask = False
         was_listen, self.cur_is_listen = self.cur_is_listen, False
         if self.proc and self.proc.poll() is None:
             try:
@@ -962,7 +994,7 @@ class App:
             self.talk.append((self.cur_question, answer))
             if self.ans_no in self.hints:
                 self.hints[self.ans_no][1] = answer
-        if not self.cli:  # в режиме подписки историю хранит сам Claude Code
+        if not self.remembers:  # Claude Code и Antigravity хранят историю сами
             if answer:
                 self.history.append({"role": "assistant", "content": answer + ("\n" + note if note else "")})
             elif self.history and self.history[-1]["role"] == "user":
@@ -970,7 +1002,7 @@ class App:
         hint = ""
         login = False
         if error:
-            hint = (providers.explain(str(error)) if self.provider else "") or explain_error(error)
+            hint = "" if self.agy else (providers.explain(str(error)) if self.provider else "") or explain_error(error)
             login = bool(self.cli and is_login_error(str(error)))
             print("[claude] ошибка:", error)
             self.error_hint = "Нужно войти в Claude заново" if login else "Ошибка — что делать, написано в окне"
@@ -1027,7 +1059,7 @@ class App:
         self.listen_pause.set()
         self._live_start(self.rec)
         self.rec["tried"] = bool(self.rec["live"])
-        if self.cli:
+        if self.remembers:
             self._ensure_listen_session()  # Claude прогревается, пока идёт запись
         self.show()
         self._expand_for_answer()
@@ -1040,8 +1072,9 @@ class App:
             return
         job["press2"] = time.time()
         # снимок — сразу, пока распознаётся вопрос; окно пришлось бы прятать или уже выбран кусок экрана — в ask(), как обычно
+        job["screen"] = S.get(ai_models.screen_key())
         job["shot"] = (grab_ahead(cursor_xy(), S.listen_image_side)
-                       if S.listen_screen and self.pending_shot is None and not self._in_the_way() else None)
+                       if job["screen"] and self.pending_shot is None and not self._in_the_way() else None)
         job["t1"] = job["press2"] + S.listen_post_seconds
         job["stage"] = "tail"
         if job["live"]:
@@ -1089,7 +1122,8 @@ class App:
     def _send_listen_state(self):
         sa = self.sysaudio
         bad = bool(sa and sa.state == "error" and S.listen_source != "mic")
-        self.web.send("listen", {"paused": self.sys_paused, "source": S.listen_source, "error": sa.error if bad else ""},
+        self.web.send("listen", {"paused": self.sys_paused, "source": S.listen_source, "error": sa.error if bad else "",
+                                 "screen": S.get(ai_models.screen_key())},
                       key="listen")
 
     def listen_ui(self, action, value=None):
@@ -1098,6 +1132,8 @@ class App:
         — app/db/memory.py)."""
         if self.pair.act(action, value):
             return
+        if action == "screen":              # кнопка «Снимок экрана» у F7
+            return S.update(**{ai_models.screen_key(): value == "1"})
         if action == "note":
             return self.note_open(int(value), make=True)
         if action == "seen":
@@ -1361,7 +1397,8 @@ class App:
         self.f7_told, job["context"] = None, self.pair.context(job["tail"])
         job["tail_ready"] = bool(job["tail"] and job["tail"].ready.is_set())
         self.sent_at = None
-        self.ask(text, screen=S.listen_screen, prompt=prompt, listen=True, moment=job["moment"], shot=job["shot"], context=job["context"])
+        # выделенный кусок экрана (F10) прикладывается и при выключенном снимке
+        self.ask(text, screen=job["screen"] or self.pending_shot is not None, prompt=prompt, listen=True, moment=job["moment"], shot=job["shot"], context=job["context"])
         job["sent"], self.f7_told = self.sent_at, job
         if not self.busy:
             self._f7_times()
@@ -1447,7 +1484,23 @@ class App:
             self._sys_err_shown = True
             self._write([(phrase("Звук компьютера: {err}", err=sa.error), ("err",))])
 
+    def _warm_ask(self):
+        """Antigravity в «Спросить» — один процесс на весь разговор; запускаем заранее."""
+        if self.agy:
+            self.ask_session = antigravity.session(self.ask_session, self.ui_q, self.agy, "ask", self.api_system, S.agy_model, S.agy_effort,
+                                                   float("inf"))
+
+    def _stop_sessions(self):
+        """Разговор закончен: постоянные процессы забывают его."""
+        for s in (self.listen_session, self.ask_session):
+            if s:
+                s.stop()
+
     def _ensure_listen_session(self):
+        if self.agy:
+            self.listen_session = antigravity.session(self.listen_session, self.ui_q, self.agy, "f7", self.api_listen_system,
+                                                      S.agy_listen_model, S.agy_listen_effort, S.listen_max_turns)
+            return
         if self.listen_session is None:
             self.listen_session = ClaudeSession(self.ui_q, self.cli, os.path.join(WORKDIR, "listen_prompt.txt"),
                                                 S.listen_model, S.listen_effort, S.listen_max_turns)
@@ -1557,12 +1610,12 @@ class App:
         self.talk.clear()
         if self.busy and self.via_listen:  # шёл разбор прошлых материалов — новый важнее
             self._finish(note="Прервано: добавились новые материалы.")
-        if self.listen_session:
-            self.listen_session.stop()  # перезапустится с новыми материалами при следующем вопросе
+        self._stop_sessions()       # перезапустятся с новыми материалами при следующем вопросе
+        self._warm_ask()
         if self.listen_tr:
             self.listen_tr.hotwords = self._hotwords()
         self._update_mat_bar()
-        if analyze and self.materials.items and (self.cli or self.client or self.provider) and not self.busy:
+        if analyze and self.materials.items and self.connected and not self.busy:
             titles = ", ".join(it["title"] for it in self.materials.items[-3:])
             self.ask(i18n.tr(phrase("Материалы: {titles}", titles=titles)), screen=False, prompt=analyze_prompt(), listen=True, icon="📎")
 
@@ -1572,8 +1625,8 @@ class App:
 
     def reset(self):
         self.cancel(note="Остановлено.")
-        if self.listen_session:
-            self.listen_session.stop()  # и вопросы с компьютера начинаем с чистого листа
+        self._stop_sessions()       # и вопросы с компьютера начинаем с чистого листа
+        self._warm_ask()
         self.history.clear()
         self.talk.clear()
         self.session_id = None
@@ -1599,8 +1652,8 @@ class App:
         if not recs:
             return
         self.cancel(note="Остановлено.")
-        if self.listen_session:
-            self.listen_session.stop()
+        self._stop_sessions()
+        self._warm_ask()
         self.session_id = None
         self.session_gen += 1
         self.followup_until = 0.0
@@ -1643,7 +1696,7 @@ class App:
         self.history = [m for q, a in self.talk for m in ({"role": "user", "content": [{"type": "text", "text": q}]},
                                                           {"role": "assistant", "content": a})]
         talk = "\n\n".join(f"Question: {q}\nAnswer: {a}" for q, a in self.talk)
-        self.carry = ("This continues an earlier conversation. Here it is:\n" + talk[-12000:]) if talk and self.cli else ""
+        self.carry = ("This continues an earlier conversation. Here it is:\n" + talk[-12000:]) if talk and self.remembers else ""
 
     def copy(self, code_only=False):
         src = self.cur_answer or self.last_answer
@@ -1876,7 +1929,7 @@ class App:
         self.show()
         self._expand_for_answer()
         self.web.send("help", {"sections": help_sections(), "mode": phrase(self._mode_name())
-                               if (self.cli or self.client or self.provider) else ""})
+                               if self.connected else ""})
 
     def open_wizard(self):
         """«Проверить и починить» = мастер первого запуска. Оверлей закрывается, мастер потом запустит его снова."""
@@ -1922,29 +1975,32 @@ class App:
                       "answer_tone", "answer_language", "answer_wishes", "ui_language"}:
             self._write_prompts()
             if self.listen_session:
-                self.listen_session.stop()
+                self.listen_session.stop()      # «Спросить» через Antigravity перезапустится сам: инструкции другие (_warm_ask)
         if changed & {"listen_model", "listen_effort", "listen_max_turns"} and self.listen_session:
             self.listen_session.stop()
             self.listen_session = None
         if changed & {"backend", "claude_cmd", "cli_model", "api_model", "provider", "provider_base_url", "provider_model",
-                      "provider_listen_model", "provider_vision", "api_key_saved"}:
+                      "provider_listen_model", "provider_vision", "api_key_saved",
+                      "agy_cmd", "agy_model"}:
             if changed & {"backend", "provider"}:      # ответ прежнего сервиса не должен попасть в переписку нового
                 self.cancel(note="Прервано: поменялись материалы или настройки — спроси ещё раз.")
-            had_cli = bool(self.cli)
+            had_cli, had_memory = bool(self.cli), self.remembers
             ok, problem = self._init_backend()
             if not (had_cli and self.cli and changed <= {"cli_model"}):     # другая модель Claude продолжает тот же диалог
                 self.session_id = None
                 self.session_gen += 1
-                if self.listen_session:
-                    self.listen_session.stop()
-                    self.listen_session = None
-                if had_cli or self.cli:
+                self._stop_sessions()
+                self.listen_session = self.ask_session = None
+                if had_memory or self.remembers:
                     self._resume_talk()
+                self._warm_ask()
             w.send("mode", self._mode_payload(), key="mode")
             if ok:
                 self.toast(phrase("Отвечает: {name}", name=phrase(self._short_mode())))
             else:
                 self._write([(problem, ("err",))])
+        if changed & {"backend", "listen_screen", "agy_listen_screen"}:
+            self._send_listen_state()
         if "notes_folder" in changed and self.note:
             self._note_where()
         if changed & ({k for _, k in HK_ACTIONS} | {"hotkey_move"}):
@@ -2032,8 +2088,7 @@ class App:
                 if job:
                     self._live_drop(job, "выход")
             self.pair.note.close()
-            if self.listen_session:
-                self.listen_session.stop()
+            self._stop_sessions()
             if self.tray:
                 self.tray.stop()
             try:

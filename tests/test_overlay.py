@@ -3596,6 +3596,8 @@ class FakeSession:
     def restart(self):
         pass
 
+    interrupt = restart
+
 
 def fake_cli_ask(ui_q, cli, rid, content, session_id, gen, cancel, set_proc):
     fake_cli_ask.calls.append((content, session_id))
@@ -5751,6 +5753,48 @@ def test_ui_settings():
                   "provider_model", "provider_listen_model", "provider_vision", "provider_base_url", "provider_saved",
                   "font_size", "math_fontset",      # последние два — для окон Tk
                   "lecture_model_asked", "notes_queue", "notes_new", "notes_sections_off"}
+        # Antigravity: не встановлено, не ввійшли, ввійшли, вихід із підтвердженням - усе перекладено
+        from app.ai import antigravity as ag
+        real, real_find = (ag.signed_in, ag.login, ag.logout), ag.find_agy
+        inside = [False]
+        with fake_agy() as fake:
+            def page():
+                items = list(flat(win.last("page")["items"]))
+                seen.update(i.get("key") for i in items)
+                i18n.load("en")
+                texts = [x for i in items for x in [i.get("label"), i.get("text"), i.get("note"), i.get("hint")] + [t for _, t in i.get("opts", [])] +
+                         [b[1] for b in (i["items"] if i["t"] == "btns" else i.get("btns", []))] if x]
+                left = russian_left(x for x in texts if isinstance(x, str))
+                i18n.load("ru")
+                assert not left, left
+                return [b[0] for i in items if i["t"] == "btns" for b in i["items"]]
+
+            def look(*acts):
+                for a in acts:
+                    win.act(a)
+                until = time.time() + 10
+                pump(app, 0.2)
+                while win.agy_busy and time.time() < until:
+                    pump(app, 0.05)
+                win.refresh()
+                return page()
+            try:
+                ag.find_agy = lambda: None
+                win.open_tab("models")
+                win.act("use_ai", "antigravity")
+                assert "agy_check" in page() and "agy_login" not in page()
+                ag.find_agy = lambda: fake.cli
+                ag.signed_in = lambda cli: inside[0]
+                ag.login = lambda cli: inside.__setitem__(0, True)
+                ag.logout = lambda cli: inside.__setitem__(0, False)
+                assert "agy_login" in look("agy_check") and "agy_leave" in look("agy_login")
+                assert "agy_logout" in look("agy_leave") and inside[0] and "agy_logout" not in look("agy_stay")
+                look("agy_leave")
+                assert "agy_login" in look("agy_logout") and not inside[0]
+            finally:
+                (ag.signed_in, ag.login, ag.logout), ag.find_agy = real, real_find
+                S.reset("backend")
+                pump(app, 0.3)
         lost = {k for k in DEFAULTS if k not in seen} - hidden
         assert not lost, f"нет в окне настроек: {sorted(lost)}"
         # значения сохраняются и приводятся к нужному виду
@@ -6076,6 +6120,14 @@ def test_web_window():
             app.ui_q.put(("call", lambda: app.ask("чем процесс отличается от потока", screen=False, listen=True)))
             res["say"] = wait(lambda: n(".card .say") >= 1)
             res["say_tab"] = js("document.documentElement.classList.contains('t-listen')")
+            shot = "document.querySelector('#lbar .shot')"      # знімок до F7: видно, увімкнено чи ні; натиснули - змінилося
+            state = lambda: js(f"[{shot}.getAttribute('aria-pressed'), {shot}.dataset.tip, getComputedStyle({shot}).color].join('|')").rsplit("|", 1)
+            res["shot_on"] = state()
+            js(shot + ".click()")
+            wait(lambda: state()[0].startswith("false"))
+            res["shot_off"], res["shot_saved"] = state(), S.listen_screen
+            js(shot + ".click()")
+            res["shot_back"] = wait(lambda: state()[0].startswith("true")) and S.listen_screen
             res["say_sect"] = js("[$('hints').hidden, $('feedListen').hidden, $('hintsEmpty').hidden, $('follow').hidden].join()")
             # F7 наживо: у смужці - останні почуті слова замість хвилі, кінець видно завжди, чужий текст не перекладається
             app.web.send("rec", {"on": True, "time": "0:05", "level": 0.5, "say": ""})
@@ -6347,6 +6399,11 @@ def test_web_window():
                 js(f"setTab('{tab}'); setSect('pair')")
                 time.sleep(0.3)
                 res["crowd"][w, h, tab] = js(crowd)
+                if tab == "listen":
+                    js("setSect('hints')")      # біля кнопки F7 вміщається і знімок екрана
+                    time.sleep(0.2)
+                    res["crowd"][w, h, "hints"] = js(crowd)
+                    js("setSect('pair')")
                 if tab == "listen":             # и во время записи: время, предмет и две кнопки в одной строке
                     app.web.send("pair", listen_demo.SCREENS["paused"])
                     wait(lambda: js("!!document.querySelector('#pair [data-do=resume]')"))
@@ -6475,6 +6532,8 @@ def test_web_window():
     assert res["kept"] == 0 and res["down"], f"пролистанное окно не должно уезжать: {res}"
     assert res["say"], "«Скажи:» должно быть отдельным блоком"
     assert res["say_sect"] == "false,false,true,false", res["say_sect"]
+    assert res["shot_on"][0].startswith("true|A screenshot will be") and res["shot_off"][0].startswith("false|No screenshot") and \
+        res["shot_on"][1] != res["shot_off"][1] and res["shot_saved"] is False and res["shot_back"], (res["shot_on"], res["shot_off"])
     bars = {"before": "start,F7", "live": "about,F7", "recording": "about,F7", "paused": "about,F7", "silence": "pause,silence_ok", "all": "start,F7", "writing": "cancel_note,transcript", "ready": "copy,save", "saved": "copy,save",
             "save_error": "copy,save", "text": "copy,text_note"}
     for name, (blocks, bar, left, native, fits) in res["pair"].items():
@@ -6553,6 +6612,364 @@ def test_ui_wizard():
         for fn in w.cleanups:
             fn()
         w.root.destroy()
+
+
+# ---------------------------------------------------------------- Antigravity (підставний agy: tests/fake_agy.py)
+
+@contextmanager
+def fake_agy(**state):
+    """→ об'єкт: cli - шлях до підставного agy, log(ключ) - записи з його журналу, set(...) - змінити поведінку наступних запусків."""
+    from types import SimpleNamespace as Obj
+    from app.ai import antigravity as ag
+    folder = tempfile.mkdtemp(prefix="agy_", dir=TMP)
+    cli = os.path.join(folder, "agy.cmd")
+    with open(cli, "w", encoding="utf-8") as f:
+        f.write(f'@"{sys.executable}" -X utf8 "{os.path.join(ROOT, "tests", "fake_agy.py")}" "{folder}" %*\n')
+
+    def put(**vals):
+        state.update(vals)
+        json.dump(state, open(os.path.join(folder, "state.json"), "w", encoding="utf-8"))
+
+    def every():
+        return "".join(open(os.path.join(folder, x), encoding="utf-8").read() for x in os.listdir(folder) if x.endswith(".jsonl"))
+
+    def log(key):
+        rows = sorted((json.loads(x) for x in every().splitlines()), key=lambda r: r["at"])
+        return [r for r in rows if key in r and r.get("agent", r.get("start")) != "check" and not str(r.get("agent", r.get("start"))).startswith("missing-")]
+    put()
+    shutil.rmtree(ag.HOME, ignore_errors=True)
+    ag.forget_models()
+    try:
+        yield Obj(cli=cli, log=log, set=put, every=every)
+    finally:
+        ag.forget_models()
+
+
+def agy_answer(q, rid, wait=15):
+    """Дочекатися кінця відповіді → (текст, чим закінчилося, пояснення)."""
+    text, end = "", time.time() + wait
+    while time.time() < end:
+        try:
+            kind, r, *value = q.get(timeout=0.2)
+        except queue.Empty:
+            continue
+        if r != rid:
+            continue
+        if kind == "delta":
+            text += value[0]
+        else:
+            return text, kind, str(value[0]) if value else ""
+    raise AssertionError(f"відповіді немає, прийшло: {text!r}")
+
+
+def say_text(text):
+    return [{"type": "text", "text": text}]
+
+
+@test
+def test_agy_talk():
+    """Відповідь шматками, картинка, пам'ять, скасування, питання після нього, «/», відмова в дозволі."""
+    from app.ai import antigravity as ag
+    with fake_agy() as fake:
+        q = queue.Queue()
+        s = ag.AgySession(q, fake.cli, "f7", "Відповідай коротко.\n", "", "low", 100)
+        try:
+            s.send(1, [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}, *say_text("перше")])
+            assert agy_answer(q, 1) == ("**Скажи:** відповідь1", "done", "")
+            assert s.tokens == (120, 5) and s.heard and s.alive() and s.turns == 1
+            asked = fake.log("asked")[-1]
+            assert asked["images"] == ["image/png"] and asked["asked"] == "перше" and (asked["model"], asked["thought_level"]) == ("claude-sonnet", "low")
+            assert fake.log("start")[-1]["prompt"] == "Відповідай коротко.\n" and {r["mode"] for r in fake.log("mode")} == {"default"}
+            s.send(2, say_text("/usage"))
+            assert agy_answer(q, 2)[0].endswith("відповідь2") and fake.log("asked")[-1]["asked"].endswith("\n/usage")
+            s.send(3, say_text("  /model"))
+            assert agy_answer(q, 3)[0].endswith("відповідь3")
+            s.send(4, say_text("LONG"))
+            assert q.get(timeout=5)[0] == "delta"
+            s.interrupt()
+            s.send(5, say_text("після скасування"))
+            assert agy_answer(q, 5)[0].endswith("відповідь5") and s.turns == 5      # та сама розмова, той самий процес
+            assert len({r["pid"] for r in fake.log("asked")}) == 1
+            s.send(6, say_text("PERMISSION"))
+            assert agy_answer(q, 6) == ("no", "done", "")
+            s.send(7, say_text("WARNSIGN"))
+            assert agy_answer(q, 7) == ("⚠ обережно", "done", "")
+            s.send(8, say_text("LONG"))
+            assert q.get(timeout=5)[0] == "delta"
+            s.stop()
+            assert agy_answer(q, 8)[1] == "interrupted" and not s.alive()
+            # питання скасовано раніше, ніж процес запустився: воно не надсилається, а розмова нічого не пам'ятає
+            s.send(9, say_text("зайве"))
+            s.interrupt()
+            assert s.turns == 0
+            s.send(10, say_text("потрібне"))
+            assert agy_answer(q, 10)[1] == "done" and "зайве" not in [r["asked"] for r in fake.log("asked")]
+            s.max_turns = 1                                 # розмова задовга - починається нова
+            s.send(11, say_text("останнє"))
+            assert agy_answer(q, 11)[1] == "done" and s.turns == 0
+            s.send(12, say_text("у новій"))
+            assert agy_answer(q, 12)[0].endswith("відповідь1")
+        finally:
+            s.stop()
+        # моделі F7: Sonnet немає в тарифі - Hydrogen; вибрана людиною важливіша; рівня немає - найближчий
+        fake.set(families=["gemini-neon", "gemini-hydrogen"])
+        for model, kind, effort, want in (("", "f7", "low", ("gemini-hydrogen", "low")), ("gemini-neon", "f7", "xhigh", ("gemini-neon", "high")),
+                                          ("", "ask", "medium", ("gemini-neon", "medium")), ("зникла", "about", "low", ("gemini-hydrogen", "low"))):
+            s = ag.AgySession(q, fake.cli, kind, "x\n", model, effort, 100)
+            s.send(1, say_text("?"))
+            assert agy_answer(q, 1)[1] == "done"
+            s.stop()
+            assert (fake.log("asked")[-1]["model"], fake.log("asked")[-1]["thought_level"]) == want, (model, kind)
+
+
+@test
+def test_agy_errors():
+    """Будь-який збій - зрозумілий текст без даних акаунта, а наступне питання працює."""
+    from app.ai import antigravity as ag
+    hang, out = dict(ag.HANG), io.StringIO()
+    with fake_agy() as fake, redirect_stdout(out):
+        q = queue.Queue()
+        s = ag.AgySession(q, fake.cli, "f7", "x\n", "", "low", 100)
+        try:
+            ag.HANG["f7"] = 1.0
+            for n, (word, kind) in enumerate((("CRASH", "closed"), ("HANG", "silent"), ("LIMIT", "limit"), ("HALF", "net"), ("EMPTY", "empty"),
+                                              ("TOOL", "tool"))):
+                s.send(n, say_text(word))
+                text, end, said = agy_answer(q, n)
+                assert (end, said) == ("error", ag.ERRORS[kind]) and "example.com" not in text, (word, end, said)
+                assert not s.alive()
+            s.send(20, say_text("знову"))
+            assert agy_answer(q, 20)[1] == "done"
+            s.stop()
+            for state, kind in (({"signed": False}, "login"), ({"signed": True, "online": False}, "net")):
+                fake.set(**state)
+                s.send(21, say_text("питання"))
+                assert agy_answer(q, 21)[1:] == ("error", ag.ERRORS[kind])
+            s = ag.AgySession(q, os.path.join(TMP, "нема.exe"), "f7", "x\n", "", "low", 100)
+            s.send(22, say_text("питання"))
+            assert agy_answer(q, 22)[1:] == ("error", ag.ERRORS["missing"])
+            assert ag.is_offline(ag.AgyError("net")) and not ag.is_offline(ag.AgyError("limit"))
+            assert ag.why("Your account has been disabled for violating the Terms of Service") == "blocked"
+        finally:
+            ag.HANG.update(hang)
+            s.stop()
+    assert "example.com" not in out.getvalue() and "питання" not in out.getvalue(), out.getvalue()
+
+
+@test
+def test_agy_guard():
+    """Захист: не записався - процесу немає; не діє - питання не надсилається; нова версія agy - перевірка заново, та сама - ні."""
+    from app.ai import antigravity as ag
+    with fake_agy() as fake:
+        q = queue.Queue()
+
+        def ask(n):
+            s = ag.AgySession(q, fake.cli, "ask", "x\n", "", "low", 100)
+            s.send(n, say_text("питання"))
+            try:
+                return agy_answer(q, n)[1:]
+            finally:
+                s.stop()
+        checks = lambda: fake.every().count('"start": "check"')
+        assert ask(1) == ("done", "") and checks() == 1 and fake.every().count("missing-") >= 1
+        assert ask(2) == ("done", "") and checks() == 1
+        fake.set(version="2.0")
+        assert ask(3) == ("done", "") and checks() == 2
+        assert not os.path.exists(os.path.join(ag.HOME, "canary.txt"))
+        fake.set(version="3.0", open=True)                  # у новій версії хук уже нічого не забороняє
+        before = len(fake.log("asked"))
+        for n in (4, 5):
+            assert ask(n) == ("error", ag.ERRORS["guard"])
+        assert len(fake.log("asked")) == before and checks() == 4
+        fake.set(open=False)
+        # файл зіпсували або він не записується - процес не запускається
+        hook, starts = os.path.join(ag.HOME, ".agents", "hooks.json"), fake.every().count('"start"')
+        real, ag._read = ag._read, lambda path: b"{}" if path == hook else real(path)
+        try:
+            assert ask(6) == ("error", ag.ERRORS["files"])
+        finally:
+            ag._read = real
+        os.remove(hook)
+        os.mkdir(hook)
+        assert ask(7) == ("error", ag.ERRORS["files"]) and fake.every().count('"start"') == starts
+        os.rmdir(hook)
+        assert ask(8) == ("done", "") and json.load(open(hook, encoding="utf-8"))["no-tools"]["PreToolUse"][0]["matcher"] == "*"
+
+
+@test
+def test_agy_models():
+    """Моделі - лише ті, що назвав agy; «Antigravity» у виборі є, коли програма знайдена і вхід виконано."""
+    from app.ai import ai_models, antigravity as ag
+    old, ai_models.find_claude = ai_models.find_claude, lambda: None
+    row = lambda load=False: next((g for g in ai_models.choices(load)["groups"] if g["id"] == "antigravity"), None)
+    names = ("backend", "agy_cmd", "agy_model", "agy_listen_screen", "listen_screen")
+    with fake_agy() as fake:
+        real, ag.find_agy = ag.find_agy, lambda: None
+        try:
+            assert row() is None
+            ag.find_agy = real
+            S.update(agy_cmd=fake.cli)
+            assert ag.find_agy() == fake.cli and row()["state"] == "loading"
+            got = row(True)
+            assert got["state"] == "" and got["models"] == [["", "Как в Antigravity"], ["gemini-neon", "Gemini Neon"],
+                                                            ["gemini-hydrogen", "Gemini Hydrogen"], ["claude-sonnet", "Claude Sonnet"]], got
+            assert ag.known_models()[1]["claude-sonnet"][1] == ["low", "medium", "high"]
+            ai_models.choose("antigravity", "claude-sonnet")
+            assert (S.backend, S.agy_model, ai_models.service()) == ("antigravity", "claude-sonnet", "antigravity")
+            # знімок до F7: у кожного своє значення
+            assert ai_models.screen_key() == "agy_listen_screen" and not S.agy_listen_screen and S.listen_screen
+            assert ag.signed_in(fake.cli)
+            fake.set(signed=False)
+            assert not ag.signed_in(fake.cli)
+            assert ag.nearest(["low", "high"], "medium") in ("low", "high") and ag.nearest([], "low") == "" == ag.nearest(["low"], "")
+        finally:
+            ag.find_agy, ai_models.find_claude = real, old
+            S.reset(*names)
+
+
+@contextmanager
+def agy_window():
+    """Головне вікно, у якому відповідає підставний agy. → (app, fake, ask: спитати й дочекатися відповіді)."""
+    with fake_agy() as fake:
+        app = make_app()
+
+        def wait(what=lambda: not app.busy, secs=15):
+            end = time.time() + secs
+            pump(app, 0.1)
+            while not what():
+                assert time.time() < end, "не дочекалися"
+                pump(app, 0.05)
+
+        def ask(text, **kw):
+            app.ask(text, screen=False, **kw)
+            wait()
+            return app.web.last("finish")
+        try:
+            S.update(backend="antigravity", agy_cmd=fake.cli)
+            pump(app, 0.3)
+            yield app, fake, ask, wait
+        finally:
+            app._stop_sessions()
+            S.reset("backend", "agy_cmd", "agy_model", "agy_listen_screen", "agy_listen_model")
+            app.root.destroy()
+
+
+@test
+def test_ui_agy():
+    """«Спросить» і F7 через Antigravity: переписка сервісом пам'ятається, зміна сервісу посеред чату її не губить."""
+    if not UI:
+        return "пропущен (нужен --ui)"
+    with agy_window() as (app, fake, ask, wait):
+        web, asked = app.web, lambda: fake.log("asked")[-1]
+        assert app.agy and not app.cli and web.last("mode")["ok"] and web.last("mode")["name"].startswith("Antigravity")
+        assert ask("перше питання")["md"].endswith("1") and asked()["agent"] == "ask" and asked()["asked"] == "перше питання"
+        assert ask("друге")["md"].endswith("2") and asked()["asked"] == "друге" and app.history == []      # пам'ятає сам
+        # скасування посеред відповіді: вікно вільне, розмова та сама
+        app.ask("LONG", screen=False)
+        wait(lambda: app.cur_answer)
+        app.cancel()
+        assert not app.busy and web.last("finish")["note"]
+        assert ask("після скасування")["md"].endswith("4") and asked()["asked"] == "після скасування"
+        # помилка: текст зрозумілий, «Думаю…» немає; наступне питання - новий процес, і переписка йде з ним
+        assert ask("CRASH")["error"].startswith("Antigravity неожиданно") and not app.busy
+        assert ask("після збою")["md"].endswith("1") and "Question: перше питання" in asked()["asked"] and asked()["asked"].endswith("New question: після збою")
+        ask("ще одне")
+        assert asked()["asked"] == "ще одне"
+        # Claude → Antigravity → Claude посеред чату
+        calls = len(fake_cli_ask.calls)
+        S.update(backend="subscription")
+        pump(app, 0.4)
+        ask("тепер Claude")
+        content, sid = fake_cli_ask.calls[-1]
+        assert len(fake_cli_ask.calls) == calls + 1 and sid is None and "Question: ще одне" in content[-1]["text"] and app.agy is None
+        S.update(backend="antigravity")
+        pump(app, 0.4)
+        ask("знову Antigravity")
+        assert "Question: тепер Claude" in asked()["asked"] and asked()["n"] == 1
+        # інструкції й матеріали доходять до агента
+        S.update(answer_wishes="Відповідай віршами")
+        pump(app, 0.3)
+        ask("з новими інструкціями")
+        assert "Відповідай віршами" in fake.log("start")[-1]["prompt"] and "Question: знову Antigravity" in asked()["asked"]
+        S.reset("answer_wishes")
+        pump(app, 0.3)
+        app.attach_text("Слово-ключ: жираф", "Лекція")
+        wait()
+        assert asked()["agent"] == "f7" and all("Слово-ключ: жираф" in next(r["prompt"] for r in reversed(fake.log("start")) if r["start"] == a)
+                                                for a in ("f7", "ask"))
+        ask("про матеріали")
+        assert asked()["asked"] == "про матеріали" or "Question:" in asked()["asked"]
+        app.materials.clear()
+        app.reset()
+        ask("новий чат")
+        assert asked()["asked"] == "новий чат" and asked()["n"] == 1
+        # F7: свій процес; знімок спочатку вимкнено, його кнопка міняє лише налаштування Antigravity
+        app.listen_tr.q, app.sysaudio.hush = queue.Queue(), 1.0
+        app.guard.fully_hidden = lambda: True
+
+        def f7():
+            app.listen_start()
+            app.listen_finish()
+            shot = app.listen_jobs[app.listen_seq]["shot"]
+            wait(lambda: not app.listen_tr.q.empty())
+            app.ui_q.put(("listen_text", app.listen_tr.q.get_nowait()[0], "що таке потік?", "uk", 1.0, None))
+            wait(lambda: not app.listen_jobs)
+            wait()
+            return shot is not None, len(asked()["images"]), web.last("begin")["meta"]
+        assert web.last("listen")["screen"] is False and f7() == (False, 0, "") and asked()["agent"] == "f7" and "що таке потік?" in asked()["asked"]
+        from PIL import Image
+        app.set_pending_shot(Image.new("RGB", (40, 30), "red"))         # F10 - і при вимкненому знімку
+        assert f7() == (False, 1, "кусок экрана") and app.pending_shot is None
+        app.listen_ui("screen", "1")
+        pump(app, 0.2)
+        assert web.last("listen")["screen"] is True and S.agy_listen_screen and f7() == (True, 1, "со скриншотом")
+        S.update(backend="subscription")
+        pump(app, 0.3)
+        app.listen_ui("screen", "0")
+        pump(app, 0.2)
+        assert web.last("listen")["screen"] is False and S.agy_listen_screen and not S.listen_screen
+        S.reset("listen_screen")
+
+
+@test
+def test_ui_agy_class():
+    """«Мои пары», «О чём речь?» і конспект через Antigravity: перелік пар - раз за розмову, кожна робота - у своєму процесі."""
+    if not UI:
+        return "пропущен (нужен --ui)"
+    from app.ai import note_maker
+    with own_memory("agy_class"), agy_window() as (app, fake, ask, wait):
+        lec = add_classes()["Бази даних"]
+        app.use_classes(True)
+        asked = lambda agent: [r["asked"] for r in fake.log("asked") if r["agent"] == agent]
+        look = []
+        recall = app.recall.look
+        app.recall.look = lambda *a: look.append((a[1], recall(*a))) or look[-1][1]
+        ask("що таке нормалізація?")
+        ask("а докладніше?")
+        assert look[0][0] is not None and look[0][0] == look[1][0] and look[0][1][0] and look[1][1][0] == "", look
+        app.use_classes(False)
+        # «Про що мова?» і F7, поки йде відповідь у «Запитати»
+        app.ask("LONG", screen=False)
+        wait(lambda: app.cur_answer)
+        about = app.pair.about
+        about.rid, about.busy, about.pressed, about.shown, about.range = 1, True, time.monotonic(), 0.0, (0, 1000)
+        about.lecture_id, about.late, about.waited = lec, "", 0.0
+        about._ask("поясни останнє")
+        wait(lambda: not about.busy)
+        assert about.text.startswith("**Скажи:**") and app.busy and asked("about") == ["поясни останнє"]
+        talk = note_maker.Talk(agy=app.agy)
+        said = []
+        assert talk.ask("зроби конспект", said.append).startswith("**Скажи:**") and said and talk.tokens == [120, 5]
+        try:
+            talk.ask("LIMIT", said.append)
+            raise AssertionError("мала бути помилка")
+        except note_maker.NoteError as e:
+            assert "лимит Antigravity" in str(e) and not e.offline
+        talk.close()
+        assert app.busy
+        assert ask("F7 тим часом", listen=True)["md"].startswith("**Скажи:**")
+        assert len({r["pid"] for r in fake.log("start") if r["start"] in ("ask", "f7", "about", "note")}) >= 4
+        about.close()
 
 
 # ---------------------------------------------------------------- настоящее распознавание (--whisper)

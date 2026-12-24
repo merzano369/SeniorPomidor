@@ -10,7 +10,7 @@ import threading
 import time
 import webbrowser
 
-from ..ai import ai_models, providers
+from ..ai import ai_models, antigravity, providers
 from ..ai.ai_models import CLAUDE_MODELS
 from .. import notes
 from ..db import memory
@@ -144,6 +144,9 @@ class SettingsWindow(PageWindow):
         self.downloading = {}    # модель → {"pct", "text"}
         self.capture = None      # ждём нажатия клавиши для этой настройки
         self.model_ids = []      # список моделей провайдера
+        self.agy_in = None       # вошли ли в Antigravity: True, False, None — ещё не знаем
+        self.agy_busy = False    # узнаём это сейчас
+        self.agy_leave = False   # нажали «Выйти», ждём подтверждения
         self.diag_text = ""
         self.cmp = {}
         self.cmp_on = None
@@ -713,6 +716,7 @@ class SettingsWindow(PageWindow):
             return {"t": "card", "title": name, "note": about, "tag": "Советуем" if best else "", "on": on,
                     "btns": [["use_ai", "Выбрано" if on else "Выбрать", "pri" if on else "", cid]]}
         cards = {"sub": card("sub", "Claude", "Через Claude Code, по подписке", True),
+                 "antigravity": card("antigravity", "Antigravity", "Через аккаунт Google, по твоему тарифу Antigravity"),
                  "gemini": card("gemini", "Gemini", "Нужен ключ API, есть бесплатный уровень"),
                  "groq": card("groq", "Groq", "Нужен ключ API, есть бесплатный уровень"),
                  "ollama": card("ollama", "Локальная модель", "Работает на этом компьютере через Ollama")}
@@ -724,10 +728,10 @@ class SettingsWindow(PageWindow):
         shown = list(cards.values()) + ([rest.pop(cur)] if cur in rest else [])
         return [{"t": "p", "text": "Выбери, кто отвечает на вопросы."}, *shown,
                 {"t": "fold", "id": "ai", "labels": ["Показать все", "Скрыть остальные"], "items": list(rest.values())},
-                *getattr(self, "_conn_" + (S.backend if S.backend in ("subscription", "api") else "provider"))(k),
+                *getattr(self, "_conn_" + (S.backend if S.backend in ("subscription", "api", "antigravity") else "provider"))(k),
                 more("shot", "Снимок экрана вместе с вопросом",
                      toggle("screen_question", "Снимок к голосовым и текстовым вопросам"),
-                     toggle("listen_screen", phrase("Снимок к вопросу по {key}", key=k), "Видно слайд, задание или код на экране"),
+                     toggle(ai_models.screen_key(), phrase("Снимок к вопросу по {key}", key=k), "Видно слайд, задание или код на экране"),
                      select("monitor", "Какой монитор снимать", [("mouse", "Тот, где курсор"), ("primary", "Основной"),
                                                                  ("all", "Все сразу")]),
                      slider("max_image_side", "Размер снимка для вопросов", 800, 2560, 32, "{} пикс.",
@@ -735,6 +739,7 @@ class SettingsWindow(PageWindow):
                      slider("listen_image_side", phrase("Размер снимка для {key}", key=k), 640, 2048, 32, "{} пикс.")),
                 more("ai_fine", "Тонкая настройка",
                      text("claude_cmd", "Путь к Claude Code", "Пусто — найти самому"),
+                     text("agy_cmd", "Путь к Antigravity", "Пусто — найти самому"),
                      select("cli_image_mode", "Как передавать снимок", [("inline", "Картинкой в сообщении"),
                                                                         ("file", "Файлом")]),
                      slider("max_tokens", "Длина ответа по ключу", 512, 16000, 512, "{} токенов"),
@@ -756,6 +761,107 @@ class SettingsWindow(PageWindow):
                 select("listen_effort", phrase("Сколько думать для {key}", key=k), EFFORTS),
                 btns(("login_check", "Проверить вход в Claude"), ("login", "Войти в Claude"),
                      ("wizard", "Проверить и починить")), self.said("ai")]
+
+    def _conn_antigravity(self, k):
+        warn = [note("Google может использовать вопросы и ответы, чтобы улучшать свои продукты. Это выключается в настройках самого Antigravity"),
+                note("Лимит общий с самим Antigravity. Входить нужно в свой аккаунт: общий на несколько человек Google запрещает")]
+        if not antigravity.find_agy():
+            return [head("Antigravity", "Не установлен"),
+                    note("Поставь программу Antigravity CLI с официального сайта, потом вернись сюда и нажми «Проверить»"),
+                    btns(("open", "Открыть сайт Antigravity", "pri", antigravity.SITE), ("agy_check", "Проверить")), *warn, self.said("ai")]
+        if self.agy_in is None:
+            self._agy_look()
+            return [head("Antigravity", "Проверяю вход…"), *warn, self.said("ai")]
+        if not self.agy_in:
+            return [head("Antigravity", "Вход не выполнен"),
+                    btns(("agy_login", "Войти через Google", "pri"), ("agy_check", "Проверить")), *warn, self.said("ai")]
+        models = antigravity.known_models()[1] or {}
+
+        def model(key, title, default):
+            ids = {"": default, **{m: name for m, (name, _) in models.items()}}
+            ids.setdefault(S.get(key), S.get(key))
+            return select(key, title, list(ids.items()))
+
+        def effort(key, title, chosen):
+            """Уровни, которые есть у модели; у модели без уровней выбирать нечего."""
+            levels = models[chosen][1] if chosen in models else None
+            return [] if levels == [] else [select(key, title, [e for e in EFFORTS if levels is None or e[0] in ("", S.get(key), *levels)])]
+        leave = [note("Выйти и из самого Antigravity на этом компьютере?"), btns(("agy_logout", "Да, выйти"), ("agy_stay", "Отмена"))]
+        return [head("Antigravity", "Вход выполнен"),
+                model("agy_model", "Модель для вопросов", "Как в Antigravity"),
+                *effort("agy_effort", "Сколько думать", S.agy_model),
+                model("agy_listen_model", phrase("Модель для {key}", key=k), "Sonnet, а без неё Hydrogen"),
+                *effort("agy_listen_effort", phrase("Сколько думать для {key}", key=k),
+                        S.agy_listen_model or antigravity.pick(models, "", antigravity.F7_FAMILIES)),
+                *(leave if self.agy_leave else [btns(("agy_check", "Проверить"), ("agy_leave", "Выйти"))]), *warn, self.said("ai")]
+
+    def _agy_look(self, job=None, done=None):
+        """Узнать в рабочем потоке, вошли ли, и какие есть модели. job(путь к agy) — что сделать перед этим; done(вошли, итог job)."""
+        cli = antigravity.find_agy()
+        if self.agy_busy or not cli:
+            return
+        self.agy_busy = True
+
+        def work():
+            inside = got = None
+            try:
+                got = job and job(cli)
+                inside = antigravity.signed_in(cli)
+                if inside:
+                    antigravity.load_models(cli)
+            finally:
+                self.later(lambda: finish(bool(inside), got))
+
+        def finish(inside, got):
+            self.agy_busy, self.agy_in = False, inside
+            if done:
+                done(inside, got)
+            self.refresh()
+        threading.Thread(target=work, daemon=True, name="agy-look").start()
+
+    def do_agy_check(self):
+        if not antigravity.find_agy():
+            return self.say("ai", "Antigravity пока не найден.", "err")
+        antigravity.forget_models()
+        self.say("ai", "Проверяю…")
+
+        def done(inside, _):
+            models = antigravity.known_models()[1]
+            self.msg["ai"] = (("Вход в порядке.", "ok") if models else (antigravity.ERRORS["net"], "err")) if inside else \
+                ("Ты ещё не вошёл в Antigravity.", "err")
+            self._agy_again()
+        self._agy_look(done=done)
+
+    def do_agy_login(self):
+        self.say("ai", "Открываю вход Google в браузере. Войди там и вернись сюда.")
+
+        def done(inside, _):
+            self.msg["ai"] = ("Готово, вход выполнен.", "ok") if inside else (
+                "Войти не получилось. Попробуй ещё раз или открой терминал и выполни команду agy login.", "err")
+            self._agy_again()
+        antigravity.forget_models()
+        self._agy_look(antigravity.login, done)
+
+    def do_agy_leave(self):
+        self.agy_leave = True
+
+    def do_agy_stay(self):
+        self.agy_leave = False
+
+    def do_agy_logout(self):
+        self.agy_leave = False
+        self.say("ai", "Выхожу…")
+
+        def done(inside, _):
+            self.msg["ai"] = ("Выйти не получилось. Попробуй ещё раз.", "err") if inside else ("Ты вышел из Antigravity.", "ok")
+            self._agy_again()
+        antigravity.forget_models()
+        self._agy_look(antigravity.logout, done)
+
+    def _agy_again(self):
+        """Вход поменялся: главное окно подключается заново."""
+        if S.backend == "antigravity":
+            self.app.ui_q.put(("settings_changed", {"agy_cmd"}))
 
     def _conn_api(self, k):
         return [head("Claude по ключу"),

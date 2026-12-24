@@ -9,7 +9,7 @@ import os
 import threading
 import time
 
-from ..ai import providers
+from ..ai import antigravity, providers
 from ..ai.claude import ClaudeSession, api_ask, explain_error
 from ..ai.prompts import about_prompt, about_request
 from ..config import S, WORKDIR
@@ -57,7 +57,7 @@ class About:
         app = self.app
         if self.busy:
             return
-        if not (app.cli or app.client or app.provider):
+        if not app.connected:
             app.toast("Не настроено подключение к ИИ: настройки → «Модели ИИ»", "warn")
             return
         tail = self.pair.hear()
@@ -67,7 +67,7 @@ class About:
         self.rid += 1
         self.text, self.note, self.span = "", phrase("Дослушиваю последние секунды…"), None
         self._show()
-        if app.cli:
+        if app.remembers:
             self._warm()                        # запускається, поки розпізнається хвіст
         rid = self.rid
 
@@ -104,7 +104,7 @@ class About:
 
     def _ask(self, request):
         app, content = self.app, [{"type": "text", "text": request}]
-        if app.cli:
+        if app.remembers:
             self._warm()
             self.session.send(self.rid, content)
             return
@@ -116,8 +116,13 @@ class About:
         threading.Thread(target=job[0], args=job[1], daemon=True, name="about-ask").start()
 
     def _warm(self):
-        """Запущений Claude Code з теперішніми налаштуваннями."""
+        """Запущений Claude Code або Antigravity з теперішніми налаштуваннями."""
         prompt = about_prompt()
+        if self.app.agy:
+            self.session = antigravity.session(self.session, self, self.app.agy, "about", prompt, S.agy_listen_model, S.agy_listen_effort,
+                                               float("inf"))
+            self.config = None
+            return
         config = self.app.cli, S.listen_model, S.listen_effort, prompt
         if self.session and config != self.config:
             self.session.stop()
@@ -145,7 +150,7 @@ class About:
             self._done()
         else:
             print("[о чём речь] не вышло:", kind, value or "")
-            why = (providers.explain(str(value)) if self.app.provider else "") or explain_error(value) or value
+            why = value if self.app.agy else (providers.explain(str(value)) if self.app.provider else "") or explain_error(value) or value
             self._stop(phrase("Не получилось объяснить: {err}", err=why if isinstance(why, Phrase) else phrase(why)) if value else
                        phrase("Не получилось объяснить, попробуй ещё раз"))
 

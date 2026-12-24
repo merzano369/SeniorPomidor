@@ -103,6 +103,7 @@ html.sq3 #tabs button { padding: 0 14px; } html.sq3 #tabs button > svg { display
 #follow { height: 56px; padding: 6px 6px 6px 16px; border-radius: 20px; background: var(--well); display: flex; align-items: center; gap: 8px; }
 #fInp { flex: 1; min-width: 0; height: 44px; padding: 0; border: 0; background: transparent; font-size: 15px; outline: none !important; } #fSend { background: var(--fill); }
 #lbar { display: none; flex-wrap: wrap; gap: 10px; } #lbar .btn { height: 52px; padding: 0 16px; border-radius: 20px; font-size: 15px; gap: 10px; flex: 1 0 auto; } #lbar .grow { flex-grow: 1000; }   /* узкое окно: кнопки встают в два ряда во всю ширину */
+#lbar .shot { flex: 0 0 52px; padding: 0; color: var(--muted); } #lbar .shot[aria-pressed=true] { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); }
 #lbar kbd { padding: 2px 8px; border-radius: 7px; background: var(--well); font-size: 13px; font-weight: 400; } #lbar .pri kbd { background: color-mix(in srgb, var(--on-accent) 14%, transparent); }
 
 /* раздел «Пара»: до записи → запись → конспект готовится → конспект готов */
@@ -135,7 +136,7 @@ html.sq3 #tabs button { padding: 0 14px; } html.sq3 #tabs button > svg { display
 /* низкое окно: место — ответу, а не кнопкам */
 @media (max-height: 480px) {
   #sect { margin-top: 4px; } #sect button { height: 36px; } #foot { padding: 4px 12px 10px; gap: 6px; } #feedListen, #pair { padding-top: 10px; }
-  #lbar { flex-wrap: nowrap; gap: 6px; } #lbar .btn { height: 40px; min-width: 0; flex-shrink: 1; padding: 0 12px; border-radius: 16px; font-size: 14px; } #lbar kbd, #lbar svg, #hintsEmpty .bigkey { display: none; }
+  #lbar { flex-wrap: nowrap; gap: 6px; } #lbar .btn { height: 40px; min-width: 0; flex-shrink: 1; padding: 0 12px; border-radius: 16px; font-size: 14px; } #lbar kbd, #lbar .btn:not(.shot) svg, #hintsEmpty .bigkey { display: none; } #lbar .shot { flex-basis: 40px; padding: 0; }
   #lbar .btn span { overflow: hidden; text-overflow: ellipsis; } #follow { height: 44px; padding: 2px 2px 2px 14px; } #fInp, #fSend { height: 40px; }
 }
 

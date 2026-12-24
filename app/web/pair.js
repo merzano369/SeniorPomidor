@@ -24,6 +24,7 @@
 // запись (restart — что запустить потом); ask_space {text} — мало места, записывать ли; ask_model {text} — скачать ли модель про запас;
 // notice {text} — сообщение с «Понятно».
 // Действия: start (force — и при нехватке места), subject (выбранный или новый, можно и во время записи), note (id пары — открыть конспект, посмотреть, как он делается, или сделать), again (сделать заново открытый), cancel_note (не делать тот, что на экране), seen (id — готовый конспект увидели), back (на шаг назад: от конспекта к списку, от «Все пары» к последним), all («Все пары»), lecture_subject ([id, предмет]), delete (id: пару со всем, что о ней есть), pause, resume, finish, about, silence_ok, transcript (id пары; без него — пара открытого конспекта), model (скачать модель про запас), folder, save, copy, reveal (показать в папке),
+// screen ("1"/"0" — делать ли снимок экрана к вопросу F7; сейчас так или нет — screen в событии listen),
 // fix_text ([id пары, id абзаца, текст]), restore_text ([id пары, id абзаца]: вернуть, как было), draft (то же, что fix_text, но ещё не сохранять; null — черновика нет), text_note (сделать заново конспект пары, расшифровка которой открыта),
 // quit (завершить пару и выйти; значение — restart из ask_quit), fix (номер подсказки — исправить услышанное).
 "use strict";
@@ -111,7 +112,9 @@ function barHtml(empty) {
   const key = `<kbd>${esc(st.hotkeys.listen || "F7")}</kbd>`;
   const btn = (act, text, cls, icon) => `<button class="btn ${cls || ""}" data-do="${act}">${icon ? ic(icon) : ""}<span>${text}</span></button>`;
   const question = pri => `<button class="btn ${pri ? "pri grow" : ""}" data-listen ${st.tail ? "disabled" : ""}><span>${st.rec ? "Подсказать сейчас" : "Записать вопрос"}</span>${pri && empty ? "" : key}</button>`;
-  if (sect === "hints") return question(true);
+  // снимок экрана к вопросу F7: та же настройка, что и в «Моделях ИИ»
+  const shot = `<button class="btn shot" data-do="screen" data-v="${st.listen.screen ? 0 : 1}" aria-pressed="${!!st.listen.screen}" aria-label="Снимок экрана к вопросу" data-tip="${st.listen.screen ? "Снимок экрана уйдёт вместе с вопросом. Щёлкни, чтобы выключить" : "Снимок экрана не делается. Щёлкни, чтобы включить"}">${ic("camera")}</button>`;
+  if (sect === "hints") return question(true) + shot;
   if (PAIR.stage === "writing") return btn("cancel_note", "Отменить") + btn("transcript", "Читать расшифровку", "grow");
   if (PAIR.stage === "text") return PAIR.lines.length ? btn("copy", PAIR.copied ? "Скопировано" : "Копировать", "pri grow") + textNote(btn) : "";
   if (PAIR.stage === "ready") return btn("copy", PAIR.copied ? "Скопировано" : "Копировать") + btn("save", "Сохранить конспект", "pri grow");
